@@ -309,6 +309,13 @@ class _Turns:
                 self._cv.notify_all()
 
 
+#: How long a list's client waits to connect (TCP and TLS; httpx's connect timeout does not cover the name lookup)
+#: before the call moves on. dutiona is about 104 ms from the home gateways (infra docs/inventory.md), so a fresh
+#: connection costs one RTT or more: 250 ms is 2.4 RTT, far enough from a healthy connect not to flap. Without it a
+#: black-holed URL holds a call for the whole 120 s. memory-engine#1182 (its Decision 2) derives the same figure.
+_CONNECT_TIMEOUT = 0.25
+
+
 class _TokenizeMissing(ValidationError):
     """A server without llama-server's ``/tokenize``: with an ordered URL list, that URL's failure, not KB's (#669)."""
 
@@ -505,7 +512,9 @@ class OpenAICompatProvider:
         self._turns = tuple(_TURNS.setdefault(url, _Turns()) for url in self._urls)
         # Kept alive for the per-input counts and the embedding requests: one input per request (#614) would
         # otherwise pay a new connection, and its TLS handshake, per input.
-        self._http = httpx.Client(timeout=120, follow_redirects=False)
+        # A list gives up connecting after _CONNECT_TIMEOUT, so a black-holed URL fails over (#669); reads stay 120 s.
+        timeout = httpx.Timeout(120, connect=_CONNECT_TIMEOUT) if fallbacks else httpx.Timeout(120)
+        self._http = httpx.Client(timeout=timeout, follow_redirects=False)
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"

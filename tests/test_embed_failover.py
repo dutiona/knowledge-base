@@ -482,3 +482,50 @@ def test_the_declared_list_reaches_every_embedding_path(pair, tmp_path):
     vectors, _cuts = _embed_with_config(conn, ["hello"])
     assert vectors == [B]
     conn.close()
+
+
+# --- the connect bound (#669) ---
+
+
+def test_a_list_bounds_the_connect_phase_and_one_url_does_not():
+    from knowledge_base.embeddings import OpenAICompatProvider
+
+    listed = OpenAICompatProvider("https://a.example.test", None, fallbacks=("https://b.example.test",))
+    single = OpenAICompatProvider("https://a.example.test")
+    assert listed._http.timeout == httpx.Timeout(120, connect=0.25)  # type: ignore[attr-defined]
+    assert single._http.timeout == httpx.Timeout(120)  # type: ignore[attr-defined]
+
+
+def test_a_silent_url_fails_over_within_the_connect_bound():
+    """A loopback listener that never accepts: TCP connects and the TLS handshake never completes, a deterministic
+    black hole. The second URL is a closed port, so a bounded first URL ends in ConnectTimeout (no answer outranks a
+    refusal)."""
+    import socket
+    import threading
+
+    from knowledge_base.embeddings import OpenAICompatProvider
+
+    silent = socket.create_server(("127.0.0.1", 0))
+    closed = socket.create_server(("127.0.0.1", 0))
+    closed_port = closed.getsockname()[1]
+    closed.close()
+    provider = OpenAICompatProvider(
+        f"https://127.0.0.1:{silent.getsockname()[1]}",
+        None,
+        fallbacks=(f"http://127.0.0.1:{closed_port}",),
+        allow_loopback=True,
+    )
+    outcome: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            _embed(provider)
+        except BaseException as exc:  # the test reads whatever the call raised
+            outcome.append(exc)
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    thread.join(2)
+    silent.close()
+    assert not thread.is_alive(), "the call is still waiting on the silent URL"
+    assert isinstance(outcome[0], httpx.ConnectTimeout), outcome
