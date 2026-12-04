@@ -265,6 +265,18 @@ def test_a_bad_url_list_entry_is_refused_by_position_without_quoting_it(declare,
     assert sentinel not in message
 
 
+@pytest.mark.parametrize("entry", ["http://[::1", "http://[::1]:99999"])
+def test_an_entry_urlparse_rejects_is_refused_by_position(declare, entry):
+    declare(**_OPENAI_COMPAT, urls=f"https://a.example.test,{entry}")
+    with pytest.raises(ValidationError, match=r"^KNOWLEDGE_BASE_EMBED_URLS entry 2"):
+        load_embed_settings()
+    declare(**_OPENAI_COMPAT, url=entry)
+    with pytest.raises(ValidationError, match=r"^KNOWLEDGE_BASE_EMBED_URL "):
+        load_embed_settings()
+    declare(**_OPENAI_COMPAT, urls=f"https://a.example.test,{entry}")
+    assert "a.example.test" in declared_embed_hosts()  # never raises: the loader is what refuses the entry
+
+
 @pytest.mark.parametrize("provider", ["ollama", "onnx"])
 def test_a_url_list_is_refused_for_ollama_and_onnx(declare, provider, tmp_path, monkeypatch):
     model = tmp_path / "model.onnx"

@@ -10,6 +10,7 @@ exceptions, so any module may depend on it.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import ipaddress
 import os
@@ -121,8 +122,6 @@ class EmbedSettings:
     dim: int
     base_url: str | None
     api_key_source: str | None = None
-    #: The URLs tried after ``base_url``, in order: empty for the single URL and for a one-entry list (#669).
-    fallbacks: tuple[str, ...] = ()
     matryoshka_base_dim: int | None = None
     element_type: str = "float32"
     artifact_sha256: str | None = None
@@ -131,6 +130,8 @@ class EmbedSettings:
     max_input_tokens: int | None = None
     #: Inputs per ``/v1/embeddings`` request. One lets another client's query wait for one input, not a batch (#614).
     batch_size: int = 1
+    #: The URLs tried after ``base_url``, in order: empty for the single URL and for a one-entry list (#669).
+    fallbacks: tuple[str, ...] = ()
 
 
 def _get(name: str) -> str | None:
@@ -147,12 +148,15 @@ def normalize_embed_url(provider: str, url: str) -> str:
 def _parse_url(provider: str, raw: str, label: str | None = None) -> str:
     """The stored form of one declared URL; *label* names a list entry (``... entry N``), which is never quoted."""
     var = label or VARIABLES["base_url"]
-    parsed = urlparse(raw)
+    try:
+        parsed = urlparse(raw)
+    except ValueError:  # an unclosed IPv6 bracket, say: urlparse itself refuses it
+        raise ValidationError(f"{var} must be an http or https URL with a host") from None
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         got = "" if label else f" (got scheme {parsed.scheme!r})"
         raise ValidationError(f"{var} must be an http or https URL with a host{got}")
     if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
-        raise ValidationError(f"{var} must not carry userinfo, a query or a fragment; the key goes in {API_KEY_VAR}")
+        raise ValidationError(f"{var} must not carry userinfo, a query or a fragment; put the key in {API_KEY_VAR}")
     try:
         parsed.port  # noqa: B018  # a malformed or out-of-range port raises here, not in the request
     except ValueError:
@@ -391,7 +395,12 @@ def declared_embed_hosts() -> frozenset[str]:
     if single is not None and listed is not None:
         raise ValidationError(f"{VARIABLES['base_url']} and {URLS_VAR} are both set; set one")
     entries = listed.split(",") if listed is not None else [single or ""]
-    return frozenset(host.rstrip(".").lower() for e in entries if (host := urlparse(e.strip()).hostname))
+    hosts = set()
+    for entry in entries:
+        with contextlib.suppress(ValueError):  # the loader refuses such an entry; nothing here may raise on it
+            if host := urlparse(entry.strip()).hostname:
+                hosts.add(host.rstrip(".").lower())
+    return frozenset(hosts)
 
 
 def switch_on(var: str) -> bool:
