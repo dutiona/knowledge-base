@@ -350,6 +350,7 @@ export KNOWLEDGE_BASE_EMBED_DIM=1024
 export KNOWLEDGE_BASE_EMBED_URL=https://embedder.example.test
 export KNOWLEDGE_BASE_EMBED_API_KEY=...   # read per request; config records only env:KNOWLEDGE_BASE_EMBED_API_KEY
 # or: export KNOWLEDGE_BASE_EMBED_API_KEY_FILE=/run/secrets/embed-key  # read once at start; never both
+# or an ordered list of embedders instead of the one URL: KNOWLEDGE_BASE_EMBED_URLS=https://gateway.example.test,https://embedder.example.test
 # The served artifact (ADR-0015 §1, all four or none), as the deployment measured it:
 export KNOWLEDGE_BASE_EMBED_ARTIFACT_SHA256=06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439
 export KNOWLEDGE_BASE_EMBED_POOLING=last
@@ -374,9 +375,9 @@ embedded into or queried only when the declared endpoint can produce its vectors
 
 **SSRF safety.** Every `openai_compat` `base_url` is validated on each request (scheme,
 private/link-local/metadata/DNS-rebinding rejected; cross-host redirects refused), with one
-exception: the declared embedding host, by exact host match, so a tailnet embedder whose name
+exception: the declared embedding hosts (the one URL's, or every entry of `KNOWLEDGE_BASE_EMBED_URLS`), by exact host match, so a tailnet embedder whose name
 resolves into `100.64.0.0/10` or `fd7a:` works. A URL a tool supplies (`ingest_url`, image
-fetches, `configure_llm_tool`) always keeps the floor, the declared host included.
+fetches, `configure_llm_tool`) always keeps the floor, a declared host included.
 The floor also refuses the host's own addresses listed in `KNOWLEDGE_BASE_HOST_ADDRESSES`, and
 every URL a configure tool stores (LLM, vision, OmniParser, CDP) keeps it when written and on
 every request, which connects to the address it checked.
@@ -411,11 +412,47 @@ few more requests, each a few times the piece at most. The requests share
 one kept-alive connection. On llama.cpp b12048 a `/tokenize` call took 0.2 to 0.9 ms at the median (up to 3.8 ms)
 on loopback, and it takes no embedding slot.
 
+### Several embedder URLs
+
+`KNOWLEDGE_BASE_EMBED_URLS` declares an ordered list where `KNOWLEDGE_BASE_EMBED_URL` declares one (the two exclude
+each other; the single URL is never split, so no existing value changes meaning). It is for `openai_compat`, `openai` and
+`llama.cpp`; `ollama` and `onnx` refuse it. Every URL shares the model, the key, the served artifact and the batch
+size: that the URLs serve the same vectors is the operator's declaration (dutiona/infra#201), and KB never compares
+them. A search with every URL down raises, as with one URL: KB has no full-text fallback for it.
+
+Each embedding operation (an embed with its `/tokenize` counts and cuts, or an ingest split) runs whole on one URL and
+restarts whole on the next when the URL fails, so a vector or a count never mixes URLs.
+
+| The URL answers | What happens |
+| --------------- | ------------ |
+| A vector, or a zero-norm vector (a per-input `None`, as with one URL) | The call ends; the URL is up |
+| 400, 413 or 422 | The call ends with that answer, the input being at fault; the URL is up and no other URL is tried |
+| No connection, no answer, 401 or 403, any other non-2xx, a 2xx with no usable vector (wrong width, a wrong number of results, a NaN or an infinity), or no `/tokenize` | The URL failed: the same call tries the next URL at once |
+
+A KB-local error (the SSRF floor, a missing key source, an input nothing fits in) is the same at every URL: it ends the
+call and changes no state. A failed URL is ordered after the ones that are up, never skipped, so a call fails only after
+asking every URL once. It rests for 1 s, doubling to 60 s, and is retried by a real call, one claimed per step:
+nothing probes on its own. It leads again when it answers. A call queued behind a hung request on a URL that then fails
+gives the URL up unsent and asks the next, instead of each sending to it in turn. When every URL fails, the error that
+asks the most of a retry is raised unchanged: a rejected key, then an answer with no vector, then no answer, then no
+connection. A client with two or more URLs gives up connecting (TCP and TLS, not the name lookup) after 250 ms, so a
+black-holed URL fails over. A call that meets a failed first URL pays one round trip more (250 ms for a black hole); a
+trial costs the same once per step; a pooled connection to a host that vanished, or a gateway that accepts and never
+answers, holds the call up to the 120 s read timeout once. Gateways in front of one embedder must route `/tokenize`,
+answer 502, 503 or 504 promptly when their upstream is gone, and never answer 400, 413 or 422 for their own failures.
+
+Only state changes are logged, as a WARN: `an embedder URL failed; it is tried after the others until it answers
+again` and `an embedder URL answers again`, naming the URL by its position (`entry 1 of 2`) and `host:port`, with the
+status or the exception class and never the URL. `config` records the first URL: moving it is a `rebind` with the
+server stopped, while changing the fallbacks behind it needs only a restart. An older KB image given only
+`KNOWLEDGE_BASE_EMBED_URLS` finds no URL and exits 78; given both variables it silently uses `KNOWLEDGE_BASE_EMBED_URL`,
+so never leave both.
+
 ### How much KB sends at once
 
 With `openai_compat`, `openai` or `llama.cpp`, each `/v1/embeddings` request carries
 `KNOWLEDGE_BASE_EMBED_BATCH_SIZE` inputs (default `1`), and each KB process keeps one request in flight per
-embedder: concurrent tool calls take turns, first come first served. Each other KB process using the same embedder
+embedder URL: concurrent tool calls take turns, first come first served. Each other KB process using the same embedder
 (a `knowledge-base-ingest` run beside the server, a stdio session beside the HTTP server) adds one more. llama-server queues a request's inputs ahead of a later
 request's, so a query from another client sharing the embedder waits for the whole request in flight. Measured on a
 CPU build of llama.cpp b12048 with about 600-token chunks, a concurrent one-input query waited 219 s at the 95th

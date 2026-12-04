@@ -265,7 +265,7 @@ Additional keys set via configure tools: `llm_base_url`, `llm_api_key`, `vision_
 | Key                                          | Meaning                                                                                  |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `embed_provider`                             | Embedding API family: `openai_compat` \| `openai` \| `ollama` \| `onnx`                  |
-| `embed_base_url`                             | The declared `KNOWLEDGE_BASE_EMBED_URL`, normalized                                      |
+| `embed_base_url`                             | The declared `KNOWLEDGE_BASE_EMBED_URL`, or the first entry of `KNOWLEDGE_BASE_EMBED_URLS`, normalized |
 | `embed_api_key`                              | `env:KNOWLEDGE_BASE_EMBED_API_KEY` or `file:KNOWLEDGE_BASE_EMBED_API_KEY_FILE`, whichever declares the key; never the path or the secret |
 | `embed_model`                                | Embedding model slug — the `model` field of the embedding-identity tuple                 |
 | `llm_provider`                               | Chat API family: `openai_compat` \| `anthropic_compat` \| `ollama`                       |

@@ -1,7 +1,8 @@
 """Embedding provider abstraction.
 
 Pluggable backends by API family (ADR-0018): any OpenAI-compatible server, Ollama, ONNX
-Runtime. Embedding always goes to the declared ``KNOWLEDGE_BASE_EMBED_URL`` (#569); the
+Runtime. Embedding always goes to the declared ``KNOWLEDGE_BASE_EMBED_URL``, or the ordered list
+``KNOWLEDGE_BASE_EMBED_URLS`` with failover (#569, #669); the
 Ollama URL auto-detection below serves only the LLM and vision defaults.
 """
 
@@ -490,6 +491,11 @@ class OpenAICompatProvider:
     same normalized value is what ``validate_base_url`` checks and what the request
     targets — closing the suffix-strip smuggle gap (ADR-0018 §4/§5). ``api_key`` is
     the raw spec (inline, ``env:VARNAME`` or the declared ``file:`` source), resolved at call time, never logged.
+
+    **Failover (#669).** With ``fallbacks`` the URLs are ordered: each embedding operation or split runs whole on one
+    URL and restarts on the next when it fails (``_failover``); the rule, its schedule and the error returned when
+    every URL fails are in the ingesting guide's "Several embedder URLs". One URL has no state, no logs and today's
+    client.
     """
 
     def __init__(
