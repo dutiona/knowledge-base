@@ -676,3 +676,49 @@ def test_a_missing_key_source_is_kb_local_and_never_fails_over(pair, monkeypatch
     with pytest.raises(ValidationError, match="KNOWLEDGE_BASE_EMBED_API_KEY_FILE"):
         _embed(provider)
     assert _hosts(pair) == []
+
+
+# --- a non-finite vector is refused by every provider, and by the normalization itself (#669, review) ---
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_normalization_refuses_a_non_finite_vector_but_not_as_a_zero_norm(bad):
+    from knowledge_base.embeddings import ZeroNormError, _l2_normalize, truncate_embedding
+
+    with pytest.raises(ValueError, match="non-finite") as error:
+        _l2_normalize([bad, 0.0, 0.0, 0.0])
+    assert not isinstance(error.value, ZeroNormError), (
+        "a zero norm is a per-input None; a non-finite vector is an error"
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        truncate_embedding([1.0, bad, 1.0], 2)
+    assert truncate_embedding([1.0, 1.0, bad], 2) is not None  # the prefix kept is finite
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity"])
+def test_ollama_refuses_a_non_finite_vector(http_requests, bad):
+    from knowledge_base.embeddings import OllamaProvider
+
+    http_requests.handlers["embedder.example.test"] = lambda r: httpx.Response(
+        200, text=f'{{"embeddings": [[{bad}, 0, 0, 0]]}}'
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        OllamaProvider("http://embedder.example.test:11434").embed(["x"], model="m", expected_dim=4)
+
+
+def test_onnx_refuses_a_non_finite_vector(monkeypatch):
+    import numpy as np
+
+    from knowledge_base.embeddings import ONNXProvider
+
+    class Session:
+        def get_inputs(self):
+            return [type("Input", (), {"name": "text"})()]
+
+        def run(self, _outputs, _inputs):
+            return [np.array([[float("nan"), 0.0, 0.0, 0.0]])]
+
+    provider = ONNXProvider()
+    monkeypatch.setattr(provider, "_get_session", lambda model: Session())
+    with pytest.raises(ValueError, match="non-finite"):
+        provider.embed(["x"], model="m", expected_dim=4)

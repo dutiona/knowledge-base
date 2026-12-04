@@ -84,12 +84,23 @@ def _get_ollama_url() -> str:
     return _OLLAMA_URL
 
 
+def _finite(vector: list[float]) -> bool:
+    """Whether every component is a finite number; anything else (a string, an integer past float range) is not."""
+    try:
+        return all(isinstance(x, int | float) and math.isfinite(x) for x in vector)
+    except OverflowError:
+        return False
+
+
 def _l2_normalize(vec: list[float]) -> list[float]:
     """L2-normalize a vector to unit length.
 
     Raises ZeroNormError if the vector has zero norm (all zeros),
-    since zero vectors produce undefined cosine similarity.
+    since zero vectors produce undefined cosine similarity, and a plain ValueError for a NaN or an infinity: that is
+    no vector at all, and the norm check alone lets it through (NaN != 0), to be stored as a NaN embedding.
     """
+    if not _finite(vec):
+        raise ValueError("the embedder answered a non-finite vector")
     norm = math.sqrt(sum(x * x for x in vec))
     if norm == 0:
         raise ZeroNormError("Zero-norm embedding vector — upstream model returned all zeros")
@@ -430,14 +441,6 @@ class _Health:
                 self._retry_at[i] = attempt.previous
 
 
-def _finite(vector: list[float]) -> bool:
-    """Whether every component is a finite number; anything else (a string, an integer past float range) is not."""
-    try:
-        return all(isinstance(x, int | float) and math.isfinite(x) for x in vector)
-    except OverflowError:
-        return False
-
-
 def _is_input_rejection(exc: Exception) -> bool:
     """400, 413 or 422: the server will not embed this input as sent, whichever URL it asks."""
     return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 413, 422)
@@ -690,8 +693,6 @@ class OpenAICompatProvider:
             for emb in raw_embeddings:
                 if expected_dim is not None and len(emb) != expected_dim:
                     raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
-                if not _finite(emb):  # a NaN or an infinity is no vector: the norm check misses it
-                    raise ValueError("the embedder answered a non-finite vector")
                 results.append(_normalize_or_none(emb, "OpenAI-compat"))
         return results, cuts
 
