@@ -544,7 +544,7 @@ class OpenAICompatProvider:
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
 
-    def _failover[T](self, op: Callable[[int, Callable[[], bool] | None], T]) -> T:
+    def _failover[T](self, op: Callable[[int, Callable[[], bool] | None, Callable[[Exception], None]], T]) -> T:
         """Run *op* whole on the URLs in health order until one answers (the rule is memory-engine#1182's).
 
         An answer ends the call: a result, or an input the server rejects (400, 413, 422: the input is at fault, every
@@ -553,10 +553,12 @@ class OpenAICompatProvider:
         it ends the call and a trial's claim is given back. One request is in flight per URL, so calls queue on a URL's
         turn: a call that began while the URL was up and finds it marked down when its turn comes gives it up unsent
         (once per URL per call, no state change) and asks the next URL, instead of each sending to a dead URL in turn.
+        For that, a failure is recorded by *op* itself (its ``record``) while it still holds the turn: recorded after
+        the turn is released, the next call in the queue could run first and still find the URL up.
         """
         health = self._health
         if health is None:
-            return op(0, None)
+            return op(0, None, lambda _: None)
         tried = [False] * len(self._urls)
         gave_up: set[int] = set()
         worst: tuple[int, Exception] | None = None
@@ -564,8 +566,15 @@ class OpenAICompatProvider:
             i = attempt.index
             tried[i] = True
             may_give_up = attempt.kind is _Kind.NORMAL and i not in gave_up
+            recorded: list[Exception] = []
+
+            def record(exc: Exception, attempt: _Attempt = attempt, recorded: list[Exception] = recorded) -> None:
+                if not _is_input_rejection(exc) and _rank(exc) is not None and not recorded:
+                    recorded.append(exc)
+                    self._record_failure(health, attempt, exc)
+
             try:
-                result = op(i, (lambda i=i: health.is_down(i)) if may_give_up else None)
+                result = op(i, (lambda i=i: health.is_down(i)) if may_give_up else None, record)
             except _GaveUp:
                 gave_up.add(i)
                 tried[i] = False  # ordered after the URLs that are up, it is asked again at the end
@@ -578,15 +587,7 @@ class OpenAICompatProvider:
                 if rank is None:
                     health.release(attempt)
                     raise
-                if health.failed(attempt, self._clock()):
-                    logger.warning(
-                        "an embedder URL failed; it is tried after the others until it answers again "
-                        "(entry %d of %d, %s): %s",
-                        i + 1,
-                        len(self._urls),
-                        health.label(i),
-                        _failure_text(exc),
-                    )
+                record(exc)  # a no-op when *op* recorded it inside its turn
                 if worst is None or rank > worst[0]:
                     worst = (rank, exc)
                 continue
@@ -595,6 +596,16 @@ class OpenAICompatProvider:
         if worst is None:  # no URL at all: unreachable, the constructor takes one
             raise ValidationError("the embedder URL list is empty")
         raise worst[1]
+
+    def _record_failure(self, health: _Health, attempt: _Attempt, exc: Exception) -> None:
+        if health.failed(attempt, self._clock()):
+            logger.warning(
+                "an embedder URL failed; it is tried after the others until it answers again (entry %d of %d, %s): %s",
+                attempt.index + 1,
+                len(self._urls),
+                health.label(attempt.index),
+                _failure_text(exc),
+            )
 
     def _answered(self, health: _Health, i: int) -> None:
         if health.answered(i):
@@ -670,7 +681,7 @@ class OpenAICompatProvider:
     ) -> tuple[list[list[float] | None], Cuts]:
         if not texts:  # nothing is sent, so nothing answered: no state may change
             return [], {}
-        return self._failover(lambda i, give_up: self._embed_at(i, texts, model, expected_dim, give_up))
+        return self._failover(lambda i, give_up, record: self._embed_at(i, texts, model, expected_dim, give_up, record))
 
     def _embed_at(
         self,
@@ -679,6 +690,7 @@ class OpenAICompatProvider:
         model: str,
         expected_dim: int | None,
         give_up: Callable[[], bool] | None = None,
+        record: Callable[[Exception], None] = lambda _: None,
     ) -> tuple[list[list[float] | None], Cuts]:
         """One whole embedding call against URL *i*: its counts, its cuts, every batch."""
         texts, cuts = self._bounded(i, texts)
@@ -689,11 +701,15 @@ class OpenAICompatProvider:
             with self._turns[i].turn():
                 if give_up is not None and give_up():
                     raise _GaveUp
-                raw_embeddings = self._call_api(i, headers, batch, model, expected_dim)
-            for emb in raw_embeddings:
-                if expected_dim is not None and len(emb) != expected_dim:
-                    raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
-                results.append(_normalize_or_none(emb, "OpenAI-compat"))
+                try:
+                    raw_embeddings = self._call_api(i, headers, batch, model, expected_dim)
+                    for emb in raw_embeddings:
+                        if expected_dim is not None and len(emb) != expected_dim:
+                            raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
+                        results.append(_normalize_or_none(emb, "OpenAI-compat"))
+                except Exception as exc:
+                    record(exc)  # still holding the turn: the next call in the queue must see the URL down
+                    raise
         return results, cuts
 
     def split(self, texts: list[str]) -> list[list[str]]:
@@ -701,7 +717,7 @@ class OpenAICompatProvider:
         limit = self._max_input_tokens
         if limit is None or not texts:  # nothing to count: nothing is sent, so nothing answered
             return [[text] for text in texts]
-        return self._failover(lambda i, _: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
+        return self._failover(lambda i, *_: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
 
     def _call_api(
         self,
