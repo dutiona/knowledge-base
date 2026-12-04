@@ -481,6 +481,10 @@ def test_the_declared_list_reaches_every_embedding_path(pair, tmp_path):
     assert embed_query("q", "", "m", DIM, _provider_cfg=cfg) == B
     vectors, _cuts = _embed_with_config(conn, ["hello"])
     assert vectors == [B]
+    from knowledge_base.search import search
+
+    assert search(conn, "attention", mode="vec") == []  # an empty store, but the query embedded through the list
+    assert _hosts(pair)[-1] == BACKUP, "the primary is cooling after its failure: the query went straight to the backup"
     conn.close()
 
 
@@ -585,3 +589,30 @@ def test_calls_queued_on_a_url_that_goes_down_move_on_without_sending(pair):
         thread.join(5)
     assert results == {"a": B, "b": B, "c": B}
     assert sent == ["/v1/embeddings"], "the queued calls never sent to the dead URL"
+
+
+def test_a_due_url_is_given_to_one_call_only_over_threads(pair):
+    """The call that claims a due URL's trial holds it; a concurrent call goes to the next URL at once."""
+    import threading
+
+    answers = iter([httpx.Response(503)])
+    started, release = threading.Event(), threading.Event()
+
+    def primary(request: httpx.Request) -> httpx.Response:
+        if (answer := next(answers, None)) is not None:
+            return answer
+        started.set()
+        release.wait(5)
+        return _vectors(A)
+
+    pair.handlers[PRIMARY] = primary
+    provider = _provider()
+    assert _embed(provider) == B  # the first URL fails once: cooling
+    provider._clock.value += 1  # type: ignore[attr-defined]  # due: the next call's trial
+    trial = threading.Thread(target=lambda: _embed(provider))
+    trial.start()
+    assert started.wait(5)  # the trial is in flight at the first URL
+    assert _embed(provider) == B  # a concurrent call finds it claimed and goes to the backup
+    release.set()
+    trial.join(5)
+    assert _hosts(pair).count(PRIMARY) == 2, "the failure and the one trial; the concurrent call never asked it first"

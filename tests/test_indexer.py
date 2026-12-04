@@ -650,6 +650,22 @@ def test_cli_rebind_adopts_a_moved_endpoint(tmp_path, monkeypatch, capsys):
     assert "KNOWLEDGE_BASE_EMBED_MODEL" in capsys.readouterr().err
 
 
+def test_cli_rebind_adopts_a_url_list_s_new_first_url(tmp_path, monkeypatch):
+    """Infra's first rollout: a store under one URL, then a list led by a gateway: refused, one rebind, then opens."""
+    from knowledge_base.exceptions import KnowledgeBaseError
+
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_PROVIDER", "openai_compat")
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_URL", "https://embedder.example.test")
+    conn, db_path = _setup(tmp_path)
+    conn.close()
+    monkeypatch.delenv("KNOWLEDGE_BASE_EMBED_URL")
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_URLS", "https://gateway.example.test,https://embedder.example.test")
+    with pytest.raises(KnowledgeBaseError, match=r"embed_base_url.*KNOWLEDGE_BASE_EMBED_URLS"):
+        _plain_open(db_path)
+    main(["--db", str(db_path), "--quiet", "rebind"])
+    _plain_open(db_path)
+
+
 def test_cli_rebind_repairs_drifted_config_identity(tmp_path):
     conn, db_path = _setup(tmp_path)
     conn.execute("UPDATE config SET value = 'drifted-model' WHERE key = 'embed_model'")
