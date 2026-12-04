@@ -101,6 +101,7 @@ def _declared_environment(monkeypatch):
         monkeypatch.setenv(name, value)
     for name in (
         "EMBED_PROVIDER",
+        "KNOWLEDGE_BASE_EMBED_URLS",
         "KNOWLEDGE_BASE_EMBED_API_KEY",
         "KNOWLEDGE_BASE_EMBED_API_KEY_FILE",
         "KNOWLEDGE_BASE_LLM_API_KEY",

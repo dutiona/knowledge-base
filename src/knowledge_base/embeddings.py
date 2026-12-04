@@ -1,22 +1,26 @@
 """Embedding provider abstraction.
 
 Pluggable backends by API family (ADR-0018): any OpenAI-compatible server, Ollama, ONNX
-Runtime. Embedding always goes to the declared ``KNOWLEDGE_BASE_EMBED_URL`` (#569); the
+Runtime. Embedding always goes to the declared ``KNOWLEDGE_BASE_EMBED_URL``, or the ordered list
+``KNOWLEDGE_BASE_EMBED_URLS`` with failover (#569, #669); the
 Ollama URL auto-detection below serves only the LLM and vision defaults.
 """
 
 from __future__ import annotations
 
+import enum
 import logging
 import math
 import os
 import subprocess
 import threading
+import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
+from urllib.parse import urlparse
+from typing import TYPE_CHECKING, NamedTuple, Protocol, cast, runtime_checkable
 
 if TYPE_CHECKING:
     from onnxruntime import InferenceSession
@@ -25,7 +29,7 @@ import httpx
 
 from .exceptions import ValidationError
 from .redact import link_extents
-from .settings import VARIABLES, declared_embed_host
+from .settings import VARIABLES, declared_embed_hosts
 from .utils import _resolve_api_key, _sanitize_url, validate_base_url
 
 logger = logging.getLogger(__name__)
@@ -80,12 +84,23 @@ def _get_ollama_url() -> str:
     return _OLLAMA_URL
 
 
+def _finite(vector: list[float]) -> bool:
+    """Whether every component is a finite number; anything else (a string, an integer past float range) is not."""
+    try:
+        return all(isinstance(x, int | float) and math.isfinite(x) for x in vector)
+    except OverflowError:
+        return False
+
+
 def _l2_normalize(vec: list[float]) -> list[float]:
     """L2-normalize a vector to unit length.
 
     Raises ZeroNormError if the vector has zero norm (all zeros),
-    since zero vectors produce undefined cosine similarity.
+    since zero vectors produce undefined cosine similarity, and a plain ValueError for a NaN or an infinity: that is
+    no vector at all, and the norm check alone lets it through (NaN != 0), to be stored as a NaN embedding.
     """
+    if not _finite(vec):
+        raise ValueError("the embedder answered a non-finite vector")
     norm = math.sqrt(sum(x * x for x in vec))
     if norm == 0:
         raise ZeroNormError("Zero-norm embedding vector — upstream model returned all zeros")
@@ -132,8 +147,8 @@ class EmbeddingProvider(Protocol):
 class ProviderConfig:
     """A resolved, hashable embedding-provider identity (ADR-0018 §2).
 
-    The frozen tuple ``(family, base_url, api_key, allow_loopback, max_input_tokens, batch_size)`` is the provider
-    *cache key*, so two ``openai_compat`` configs with different ``base_url`` never
+    The frozen tuple ``(family, base_url, api_key, allow_loopback, max_input_tokens, batch_size, fallbacks)`` is the
+    provider *cache key*, so two ``openai_compat`` configs with different ``base_url`` never
     collide. ``api_key`` holds the **raw** config
     spec (inline value, ``env:VARNAME`` or the declared ``file:`` source, never a resolved secret); it is
     omitted from ``__repr__`` so no key reaches a log line.
@@ -145,11 +160,14 @@ class ProviderConfig:
     allow_loopback: bool = False
     max_input_tokens: int | None = None
     batch_size: int = 1
+    #: The URLs tried after ``base_url``, in order (#669); part of the cache key, so two lists never share a provider.
+    fallbacks: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         bu = _sanitize_url(self.base_url) if self.base_url else None
+        fallbacks = f", fallbacks={[_sanitize_url(u) for u in self.fallbacks]!r}" if self.fallbacks else ""
         return (
-            f"ProviderConfig(family={self.family!r}, base_url={bu!r}, allow_loopback={self.allow_loopback}, "
+            f"ProviderConfig(family={self.family!r}, base_url={bu!r}{fallbacks}, allow_loopback={self.allow_loopback}, "
             f"max_input_tokens={self.max_input_tokens}, batch_size={self.batch_size})"
         )
 
@@ -303,6 +321,172 @@ class _Turns:
                 self._cv.notify_all()
 
 
+#: How long a list's client waits to connect (TCP and TLS; httpx's connect timeout does not cover the name lookup)
+#: before the call moves on. dutiona is about 104 ms from the home gateways (infra docs/inventory.md), so a fresh
+#: connection costs one RTT or more: 250 ms is 2.4 RTT, far enough from a healthy connect not to flap. Without it a
+#: black-holed URL holds a call for the whole 120 s. memory-engine#1182 (its Decision 2) derives the same figure.
+_CONNECT_TIMEOUT = 0.25
+
+
+class _GaveUp(Exception):  # a signal inside a call, not an error: nothing was sent
+    """A call queued on a URL's turn found the URL marked down when its turn came, and gave it up unsent."""
+
+
+class _TokenizeMissing(ValidationError):
+    """A server without llama-server's ``/tokenize``: with an ordered URL list, that URL's failure, not KB's (#669)."""
+
+
+def _delay(failures: int) -> float:
+    """The cooldown after *failures* in a row: 1 s doubling to 60 s, the embedding queues' own schedule."""
+    return min(60.0, 2.0 ** (failures - 1))
+
+
+class _Kind(enum.Enum):
+    NORMAL = "the URL was up"
+    TRIAL = "the URL was due: this call claimed its retry"
+    LAST_RESORT = "the URL was cooling: asked only because every other one failed"
+
+
+class _Attempt(NamedTuple):
+    index: int
+    kind: _Kind
+    #: The URL's epoch when the attempt began: a failure applies only while it is unchanged.
+    epoch: int
+    #: A trial's claim: the ``retry_at`` it set and the one it replaced, for ``release``.
+    claimed: float | None = None
+    previous: float | None = None
+
+
+class _Health:
+    """The per-URL health of an ordered embedder list (#669; the rule is memory-engine#1182's).
+
+    A failed URL is ordered after the ones that are up or due, never skipped, so a call fails only after asking every
+    URL once. A due URL is retried passively: the call that reaches it claims the trial, which pushes ``retry_at``
+    out by the current step so concurrent callers find it cooling. An answer clears the state. ``epoch`` counts
+    recorded failures and answers (not claims): a failure applies only if the URL's epoch is what its attempt saw, so
+    a late failure from an older attempt never resets a later cooldown, and overlapping trials cannot make every
+    failure stale. Every method takes the instant, so the unit tests need no sleeps; one lock covers bookkeeping only.
+    """
+
+    def __init__(self, labels: Sequence[str]) -> None:
+        self._labels = tuple(labels)
+        n = len(self._labels)
+        self._failures = [0] * n
+        self._retry_at: list[float | None] = [None] * n
+        self._epoch = [0] * n
+        self._lock = threading.Lock()
+
+    def label(self, i: int) -> str:
+        return self._labels[i]
+
+    def failures(self, i: int) -> int:
+        return self._failures[i]
+
+    def retry_at(self, i: int) -> float | None:
+        return self._retry_at[i]
+
+    def is_down(self, i: int) -> bool:
+        with self._lock:
+            return self._retry_at[i] is not None
+
+    def order(self, now: float) -> list[int]:
+        """The URLs that are up or due, in list order, then the cooling ones, in list order."""
+        with self._lock:
+            return self._order(now)
+
+    def _order(self, now: float) -> list[int]:
+        ready = [i for i, at in enumerate(self._retry_at) if at is None or at <= now]
+        return ready + [i for i in range(len(self._labels)) if i not in ready]
+
+    def next(self, tried: Sequence[bool], now: float) -> _Attempt | None:
+        """The next URL a call that has tried *tried* should ask, claimed under the same lock."""
+        with self._lock:
+            i = next((i for i in self._order(now) if not tried[i]), None)
+            if i is None:
+                return None
+            at = self._retry_at[i]
+            if at is None:
+                return _Attempt(i, _Kind.NORMAL, self._epoch[i])
+            if at > now:
+                return _Attempt(i, _Kind.LAST_RESORT, self._epoch[i])
+            claimed = now + _delay(self._failures[i])
+            self._retry_at[i] = claimed
+            return _Attempt(i, _Kind.TRIAL, self._epoch[i], claimed, at)
+
+    def answered(self, i: int) -> bool:
+        """URL *i* answered: its state clears. True when it was down."""
+        with self._lock:
+            was_down = self._retry_at[i] is not None
+            self._failures[i], self._retry_at[i] = 0, None
+            self._epoch[i] += 1
+            return was_down
+
+    def failed(self, attempt: _Attempt, now: float) -> bool:
+        """An attempt failed. True when this took the URL from up to down (the one transition that is logged)."""
+        i = attempt.index
+        with self._lock:
+            if attempt.kind is _Kind.LAST_RESORT or self._epoch[i] != attempt.epoch:
+                return False
+            was_up = self._retry_at[i] is None
+            self._failures[i] = 1 if attempt.kind is _Kind.NORMAL else self._failures[i] + 1
+            self._retry_at[i] = now + _delay(self._failures[i])
+            self._epoch[i] += 1
+            return was_up
+
+    def release(self, attempt: _Attempt) -> None:
+        """A KB-local error ended a trial: give the claim back, unless another call has claimed the URL since."""
+        i = attempt.index
+        with self._lock:
+            if attempt.kind is _Kind.TRIAL and self._retry_at[i] == attempt.claimed:
+                self._retry_at[i] = attempt.previous
+
+
+def _is_input_rejection(exc: Exception) -> bool:
+    """400, 413 or 422: the server will not embed this input as sent, whichever URL it asks."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 413, 422)
+
+
+def _label(url: str) -> str:
+    """``host:port`` of *url*, the name a log line gives a URL (never the URL: it may hold a path or a key)."""
+    parsed = urlparse(url)
+    host = parsed.hostname or "unknown"
+    host = f"[{host}]" if ":" in host else host
+    return f"{host}:{parsed.port or {'http': 80, 'https': 443}.get(parsed.scheme, 0)}"
+
+
+def _failure_text(exc: Exception) -> str:
+    """What a log line says of a failure: its status or class, never ``str(exc)`` (a body error may quote upstream)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTPStatusError (HTTP {exc.response.status_code})"
+    return type(exc).__name__
+
+
+def _rank(exc: Exception) -> int | None:
+    """How much a failure asks of a retry, for the error a list returns when every URL fails; None: KB-local.
+
+    3: a rejected key (needs an operator). 2: an answer with no usable vector. 1: no answer (the input may have
+    arrived). 0: no connection. A KB-local error (the floor, a missing key source, an input nothing fits) is the same
+    at every URL: it never fails over. ``_TokenizeMissing`` is a ``ValidationError`` that does fail over, so it is
+    tested first; ``ConnectError`` is tested before the wider ``TransportError``.
+    """
+    if isinstance(exc, _TokenizeMissing):
+        return 2
+    if isinstance(
+        exc,
+        ValidationError | httpx.LocalProtocolError | httpx.UnsupportedProtocol | httpx.ProxyError | httpx.InvalidURL,
+    ):
+        return None
+    if isinstance(exc, httpx.HTTPStatusError):
+        return 3 if exc.response.status_code in (401, 403) else 2
+    if isinstance(exc, httpx.ConnectError):
+        return 0
+    if isinstance(exc, httpx.TransportError):  # timeouts (a connect timeout too), resets, broken bodies
+        return 1
+    if isinstance(exc, httpx.DecodingError | ValueError | KeyError | TypeError | IndexError):
+        return 2
+    return None
+
+
 #: One turn queue per endpoint: every provider of an embedder shares it, whatever else its configuration says.
 _TURNS: dict[str, _Turns] = {}
 
@@ -318,6 +502,11 @@ class OpenAICompatProvider:
     same normalized value is what ``validate_base_url`` checks and what the request
     targets — closing the suffix-strip smuggle gap (ADR-0018 §4/§5). ``api_key`` is
     the raw spec (inline, ``env:VARNAME`` or the declared ``file:`` source), resolved at call time, never logged.
+
+    **Failover (#669).** With ``fallbacks`` the URLs are ordered: each embedding operation or split runs whole on one
+    URL and restarts on the next when it fails (``_failover``); the rule, its schedule and the error returned when
+    every URL fails are in the ingesting guide's "Several embedder URLs". One URL has no state, no logs and today's
+    client.
     """
 
     def __init__(
@@ -325,6 +514,7 @@ class OpenAICompatProvider:
         base_url: str | None,
         api_key: str | None = None,
         *,
+        fallbacks: tuple[str, ...] = (),
         allow_loopback: bool = False,
         max_input_tokens: int | None = None,
         batch_size: int = 1,
@@ -335,37 +525,115 @@ class OpenAICompatProvider:
                 "KB never defaults to https://api.openai.com"
             )
         self._base_url = base_url.rstrip("/").removesuffix("/v1")
+        self._urls = tuple(u.rstrip("/").removesuffix("/v1") for u in (base_url, *fallbacks))
+        # Only a list has state: one URL is today's plain call, with no logs (#669).
+        self._health = _Health([_label(u) for u in self._urls]) if fallbacks else None
+        self._clock = time.monotonic
         self._api_key = api_key  # raw spec; never logged
         self._allow_loopback = allow_loopback
         self._max_input_tokens = max_input_tokens
         self._batch_size = batch_size
         # FastMCP runs every sync tool in a thread pool, so concurrent tool calls would each put a request in flight.
-        self._turns = _TURNS.setdefault(self._base_url, _Turns())
+        self._turns = tuple(_TURNS.setdefault(url, _Turns()) for url in self._urls)
         # Kept alive for the per-input counts and the embedding requests: one input per request (#614) would
         # otherwise pay a new connection, and its TLS handshake, per input.
-        self._http = httpx.Client(timeout=120, follow_redirects=False)
+        # A list gives up connecting after _CONNECT_TIMEOUT, so a black-holed URL fails over (#669); reads stay 120 s.
+        timeout = httpx.Timeout(120, connect=_CONNECT_TIMEOUT) if fallbacks else httpx.Timeout(120)
+        self._http = httpx.Client(timeout=timeout, follow_redirects=False)
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
 
-    def _headers(self) -> dict[str, str]:
-        # The floor on every call; the declared endpoint alone is exempt (#569), so a
+    def _failover[T](self, op: Callable[[int, Callable[[], bool] | None, Callable[[Exception], None]], T]) -> T:
+        """Run *op* whole on the URLs in health order until one answers (the rule is memory-engine#1182's).
+
+        An answer ends the call: a result, or an input the server rejects (400, 413, 422: the input is at fault, every
+        URL fronts the same model). A failure moves the call to the next URL at once; when every URL failed, the one
+        that asks the most of a retry is raised, unchanged. A KB-local error (``_rank`` None) is the same at every URL:
+        it ends the call and a trial's claim is given back. One embeddings request is in flight per URL, so calls queue
+        on a URL's turn: a call that began while the URL was up and finds it marked down when its turn comes gives it up
+        unsent (once per URL per call, no state change) and asks the next URL, instead of each sending to a dead URL in
+        turn.
+        For that, a failure is recorded by *op* itself (its ``record``) while it still holds the turn: recorded after
+        the turn is released, the next call in the queue could run first and still find the URL up. Only the embeddings
+        requests take the turn: the ``/tokenize`` counts of ``max_input_tokens`` do not, so a hung URL still costs a
+        queued call its count there, once per call.
+        """
+        health = self._health
+        if health is None:
+            return op(0, None, lambda _: None)
+        tried = [False] * len(self._urls)
+        gave_up: set[int] = set()
+        worst: tuple[int, Exception] | None = None
+        while (attempt := health.next(tried, self._clock())) is not None:
+            i = attempt.index
+            tried[i] = True
+            may_give_up = attempt.kind is _Kind.NORMAL and i not in gave_up
+            recorded: list[Exception] = []
+
+            def record(exc: Exception, attempt: _Attempt = attempt, recorded: list[Exception] = recorded) -> None:
+                if not _is_input_rejection(exc) and _rank(exc) is not None and not recorded:
+                    recorded.append(exc)
+                    self._record_failure(health, attempt, exc)
+
+            try:
+                result = op(i, (lambda i=i: health.is_down(i)) if may_give_up else None, record)
+            except _GaveUp:
+                gave_up.add(i)
+                tried[i] = False  # ordered after the URLs that are up, it is asked again at the end
+                continue
+            except Exception as exc:
+                if _is_input_rejection(exc):
+                    self._answered(health, i)
+                    raise
+                rank = _rank(exc)
+                if rank is None:
+                    health.release(attempt)
+                    raise
+                record(exc)  # a no-op when *op* recorded it inside its turn
+                if worst is None or rank > worst[0]:
+                    worst = (rank, exc)
+                continue
+            self._answered(health, i)
+            return result
+        if worst is None:  # no URL at all: unreachable, the constructor takes one
+            raise ValidationError("the embedder URL list is empty")
+        raise worst[1]
+
+    def _record_failure(self, health: _Health, attempt: _Attempt, exc: Exception) -> None:
+        if health.failed(attempt, self._clock()):
+            logger.warning(
+                "an embedder URL failed; it is tried after the others until it answers again (entry %d of %d, %s): %s",
+                attempt.index + 1,
+                len(self._urls),
+                health.label(attempt.index),
+                _failure_text(exc),
+            )
+
+    def _answered(self, health: _Health, i: int) -> None:
+        if health.answered(i):
+            logger.warning(
+                "an embedder URL answers again (entry %d of %d, %s)", i + 1, len(self._urls), health.label(i)
+            )
+
+    def _headers(self, i: int = 0) -> dict[str, str]:
+        # The floor on every call; the declared endpoints alone are exempt (#569, #669), so a
         # tailnet embedder works while any other private host is still refused.
-        validate_base_url(self._base_url, allow_loopback=self._allow_loopback, exempt_host=declared_embed_host())
+        validate_base_url(self._urls[i], allow_loopback=self._allow_loopback, exempt_hosts=declared_embed_hosts())
         api_key = _resolve_api_key(self._api_key)
         return {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
-    def token_counter(self) -> Callable[[str], int]:
+    def token_counter(self, i: int = 0) -> Callable[[str], int]:
         """Count a text's tokens as llama-server's embeddings call does: its ``/tokenize`` with ``add_special``.
 
         Both tokenize a string input with the same call (special tokens added and parsed), so the count
         includes the EOS the server appends (llama.cpp b12048, measured 2026-11-17 against the served model, #604).
         """
-        headers = self._headers()
+        headers = self._headers(i)
         body = {"add_special": True, "parse_special": True}
 
         def count(text: str) -> int:
-            resp = self._http.post(f"{self._base_url}/tokenize", headers=headers, json={**body, "content": text})
+            resp = self._http.post(f"{self._urls[i]}/tokenize", headers=headers, json={**body, "content": text})
             if resp.status_code not in (400, 404, 405, 422):  # what a server without llama-server's /tokenize answers
                 resp.raise_for_status()
                 try:
@@ -375,28 +643,28 @@ class OpenAICompatProvider:
                 tokens = data.get("tokens") if isinstance(data, dict) else None
                 if isinstance(tokens, list):
                     return len(tokens)
-            raise ValidationError(f"{_LIMIT_VAR} needs an embedder that counts tokens at /tokenize (llama-server)")
+            raise _TokenizeMissing(f"{_LIMIT_VAR} needs an embedder that counts tokens at /tokenize (llama-server)")
 
         return count
 
-    def _bounded(self, texts: list[str]) -> tuple[list[str], Cuts]:
+    def _bounded(self, i: int, texts: list[str]) -> tuple[list[str], Cuts]:
         limit = self._max_input_tokens
         if limit is None:
             return texts, {}
-        count = self.token_counter()
+        count = self.token_counter(i)
         bounded, cuts = [], {}
-        for i, text in enumerate(texts):
+        for pos, text in enumerate(texts):
             tokens = count(text)
             if tokens > limit:
                 cut = _fit(text, limit, count)
                 if not cut:
                     raise _nothing_fits(limit)
                 text = text[:cut]
-                cuts[i] = (tokens, count(text))
+                cuts[pos] = (tokens, count(text))
                 logger.info(
                     "an embedding input of %d tokens is truncated to %d tokens to fit %s=%d",
                     tokens,
-                    cuts[i][1],
+                    cuts[pos][1],
                     _LIMIT_VAR,
                     limit,
                 )
@@ -414,21 +682,49 @@ class OpenAICompatProvider:
     def _embed_with_cuts(
         self, texts: list[str], model: str, expected_dim: int | None
     ) -> tuple[list[list[float] | None], Cuts]:
-        texts, cuts = self._bounded(texts)
+        if not texts:  # nothing is sent, so nothing answered: no state may change
+            return [], {}
+        return self._failover(lambda i, give_up, record: self._embed_at(i, texts, model, expected_dim, give_up, record))
+
+    def _embed_at(
+        self,
+        i: int,
+        texts: list[str],
+        model: str,
+        expected_dim: int | None,
+        give_up: Callable[[], bool] | None = None,
+        record: Callable[[Exception], None] = lambda _: None,
+    ) -> tuple[list[list[float] | None], Cuts]:
+        """One whole embedding call against URL *i*: its counts, its cuts, every batch."""
+        texts, cuts = self._bounded(i, texts)
         results = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            headers = self._headers()  # the floor's check before every request, as it was when a call was one request
-            with self._turns.turn():
-                raw_embeddings = self._call_api(headers, batch, model, expected_dim)
-            for emb in raw_embeddings:
-                if expected_dim is not None and len(emb) != expected_dim:
-                    raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
-                results.append(_normalize_or_none(emb, "OpenAI-compat"))
+        for start in range(0, len(texts), self._batch_size):
+            batch = texts[start : start + self._batch_size]
+            headers = self._headers(i)  # the floor's check before every request, as it was when a call was one request
+            with self._turns[i].turn():
+                if give_up is not None and give_up():
+                    raise _GaveUp
+                try:
+                    raw_embeddings = self._call_api(i, headers, batch, model, expected_dim)
+                    for emb in raw_embeddings:
+                        if expected_dim is not None and len(emb) != expected_dim:
+                            raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
+                        results.append(_normalize_or_none(emb, "OpenAI-compat"))
+                except Exception as exc:
+                    record(exc)  # still holding the turn: the next call in the queue must see the URL down
+                    raise
         return results, cuts
+
+    def split(self, texts: list[str]) -> list[list[str]]:
+        """Each text as the pieces that fit ``max_input_tokens``, counted at the server's ``/tokenize`` (#604)."""
+        limit = self._max_input_tokens
+        if limit is None or not texts:  # nothing to count: nothing is sent, so nothing answered
+            return [[text] for text in texts]
+        return self._failover(lambda i, *_: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
 
     def _call_api(
         self,
+        i: int,
         headers: dict[str, str],
         texts: list[str],
         model: str,
@@ -437,10 +733,20 @@ class OpenAICompatProvider:
         body: dict = {"model": model, "input": texts}
         if dimensions is not None:
             body["dimensions"] = dimensions
-        resp = self._http.post(f"{self._base_url}/v1/embeddings", headers=headers, json=body)
+        resp = self._http.post(f"{self._urls[i]}/v1/embeddings", headers=headers, json=body)
         resp.raise_for_status()
         data = resp.json()["data"]
+        # An answer is usable only with exactly one result per input, indexed 0..n-1, each a list of numbers: a short,
+        # duplicated or extra list, or a body of another shape, fails inside the call (and so fails over) instead of
+        # later, where the vectors are zipped to the inputs.
+        if not isinstance(data, list) or not all(
+            isinstance(item, dict) and type(item.get("index")) is int and isinstance(item.get("embedding"), list)
+            for item in data
+        ):
+            raise ValueError("the embedder's answer is not a list of indexed embeddings")
         data.sort(key=lambda x: x["index"])
+        if [item["index"] for item in data] != list(range(len(texts))):
+            raise ValueError(f"Expected {len(texts)} results indexed 0..{len(texts) - 1}, got {len(data)}")
         return [item["embedding"] for item in data]
 
 
@@ -524,6 +830,7 @@ def _build_provider(cfg: ProviderConfig) -> EmbeddingProvider:
     return OpenAICompatProvider(
         cfg.base_url,
         cfg.api_key,
+        fallbacks=cfg.fallbacks,
         allow_loopback=cfg.allow_loopback,
         max_input_tokens=cfg.max_input_tokens,
         batch_size=cfg.batch_size,
@@ -550,12 +857,10 @@ def embed_with_cuts(
 
 def split_inputs(texts: list[str], cfg: ProviderConfig) -> list[list[str]]:
     """Each text as the pieces that fit *cfg*'s ``max_input_tokens``; one piece per text when it has none (#604)."""
-    limit = cfg.max_input_tokens
-    if limit is None:
+    if cfg.max_input_tokens is None:
         return [[text] for text in texts]
     # Settings declare a limit only for an endpoint that counts, which _build_provider makes an OpenAICompatProvider.
-    count = cast("OpenAICompatProvider", get_provider(cfg=cfg)).token_counter()
-    return [split_to_limit(text, limit, count) for text in texts]
+    return cast("OpenAICompatProvider", get_provider(cfg=cfg)).split(texts)
 
 
 def embed_query(

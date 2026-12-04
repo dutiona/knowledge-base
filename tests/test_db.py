@@ -1776,6 +1776,34 @@ def test_bind_refuses_a_disagreeing_field(tmp_path, monkeypatch, variable, value
     assert _config(conn) == before
 
 
+def test_bind_refuses_a_url_list_led_by_another_url_naming_the_list(tmp_path, monkeypatch):
+    conn = _seeded(tmp_path, monkeypatch, url=None, urls="https://moved.example.test,https://embedder.example.test")
+    before = _config(conn)
+    with pytest.raises(KnowledgeBaseError, match=r"embed_base_url.*KNOWLEDGE_BASE_EMBED_URLS.*rebind"):
+        bind_embed_config(conn, load_embed_settings())
+    assert _config(conn) == before
+
+
+def test_bind_accepts_a_url_list_led_by_the_recorded_url(tmp_path, monkeypatch):
+    """Fallbacks changed behind an unchanged first URL write nothing: only a moved first URL rebinds."""
+    conn = _seeded(tmp_path, monkeypatch, url=None, urls="https://embedder.example.test,https://backup.example.test")
+    before = _config(conn)
+    bind_embed_config(conn, load_embed_settings())
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_URLS", "https://embedder.example.test,https://other.example.test")
+    bind_embed_config(conn, load_embed_settings())
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_URLS", "https://embedder.example.test")
+    bind_embed_config(conn, load_embed_settings())
+    assert _config(conn) == before
+
+
+def test_rebind_adopts_the_first_url_of_a_list(tmp_path, monkeypatch):
+    """Infra's first rollout: the first URL moves from the direct embedder to a gateway, one rebind, no re-embed."""
+    conn = _seeded(tmp_path, monkeypatch, url=None, urls="https://gateway.example.test,https://embedder.example.test")
+    bind_embed_config(conn, load_embed_settings(), transition="rebind")
+    assert _config(conn)["embed_base_url"] == "https://gateway.example.test"
+    bind_embed_config(conn, load_embed_settings())  # a plain bind now passes
+
+
 def test_bind_accepts_a_legacy_normalized_url(tmp_path, monkeypatch):
     conn = _seeded(tmp_path, monkeypatch)
     conn.execute("UPDATE config SET value = 'https://embedder.example.test/v1' WHERE key = 'embed_base_url'")

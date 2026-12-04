@@ -76,4 +76,4 @@ Configure with `configure_browser_tool`.
 
 - **Disk**: Database grows with ingested content. Embeddings (1024-dim float32) add ~4 KB per chunk.
 - **Memory**: Ollama models require GPU or sufficient RAM (bge-m3: ~2 GB, qwen3.5:27b: ~16 GB, gemma3:27b: ~16 GB).
-- **Network**: the declared embedding endpoint (`KNOWLEDGE_BASE_EMBED_URL`) must be reachable; KB sends embedding requests nowhere else. Ollama for LLM extraction and vision (when switched on) defaults to `http://localhost:11434`, overridden by `OLLAMA_HOST`.
+- **Network**: the declared embedding endpoint (`KNOWLEDGE_BASE_EMBED_URL`, or at least one entry of `KNOWLEDGE_BASE_EMBED_URLS`) must be reachable; KB sends embedding requests nowhere else. Ollama for LLM extraction and vision (when switched on) defaults to `http://localhost:11434`, overridden by `OLLAMA_HOST`.

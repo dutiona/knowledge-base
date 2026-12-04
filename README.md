@@ -130,7 +130,8 @@ database whose store lock another process holds.
 | `KNOWLEDGE_BASE_EMBED_MATRYOSHKA_BASE_DIM` | optional | the native dimension the server embeds at before truncation to `_DIM`; greater than `_DIM` |
 | `KNOWLEDGE_BASE_EMBED_ARTIFACT_SHA256`, `_POOLING`, `_NORMALIZATION`, `_MAX_INPUT_TOKENS` | optional, all four or none; only for `llama.cpp` or `openai_compat` | the served artifact (ADR-0015 §1): the model file's sha256 (64 lowercase hex digits), the server's pooling and normalization, and its maximum input in tokens as llama-server counts it, EOS included (`2048` for ADR-0015 §5). Every input is counted at the server's `/tokenize` and kept within it: chunks are split, everything else truncated (see the ingesting guide) |
 | `KNOWLEDGE_BASE_EMBED_BATCH_SIZE` | optional; only for `openai_compat`, `openai`, `llama.cpp` | inputs per `/v1/embeddings` request, a whole number of at least 1 (default `1`), so a query from another client sharing the embedder waits for one input, not a batch; each KB process keeps one request in flight per embedder (see the ingesting guide) |
-| `KNOWLEDGE_BASE_EMBED_URL` | for `openai_compat`, `openai`, `llama.cpp`, `ollama`; refused for `onnx` | `http(s)://host[:port][/path]`, no userinfo, query or fragment |
+| `KNOWLEDGE_BASE_EMBED_URL` | for `openai_compat`, `openai`, `llama.cpp`, `ollama` (the first three may use `_URLS` instead); refused for `onnx` | `http(s)://host[:port][/path]`, no userinfo, query or fragment, a malformed port refused; one URL, never split; refused beside `_URLS` |
+| `KNOWLEDGE_BASE_EMBED_URLS` | optional; only for `openai_compat`, `openai`, `llama.cpp`; refused beside `_URL` | an ordered list of the above, comma-separated (spaces around a comma ignored; a literal comma is `%2C`), tried first to last with failover (see the ingesting guide). Each entry follows `_URL`'s rules and a bad one is refused by position, never quoted. Every URL shares the model, key and served artifact: that they serve the same vectors is your declaration. `config` records the first URL |
 | `ONNX_EMBED_MODEL_PATH` | for `onnx` | an existing model file |
 | `KNOWLEDGE_BASE_EMBED_API_KEY` | optional | the embedder's key, visible ASCII, no whitespace; refused beside `_API_KEY_FILE`; `config` records only `env:KNOWLEDGE_BASE_EMBED_API_KEY` |
 | `KNOWLEDGE_BASE_EMBED_API_KEY_FILE` | optional; refused beside `_API_KEY` | a file holding the embedder's key, read once at start with surrounding whitespace trimmed. It must hold one token of visible ASCII; an unreadable or empty file, or any other content, stops the start naming the variable. `config` records only `file:KNOWLEDGE_BASE_EMBED_API_KEY_FILE`. A new key takes a restart. |
@@ -143,7 +144,7 @@ database whose store lock another process holds.
 
 `EMBED_PROVIDER` is no longer read and is refused when set. No embedding provider has a
 default endpoint: nothing falls back to `https://api.openai.com` or to an auto-detected
-Ollama. The declared host is the one exception to the SSRF floor, on the embedding request
+Ollama. The declared hosts (the one URL's, or every entry of the list) are the one exception to the SSRF floor, on the embedding request
 only; every URL a tool supplies keeps the floor. The floor refuses every non-global address and
 the listed host addresses. It is checked on every request, redirect hops included, and each request
 connects to the address it checked. Endpoints the operator's environment declares (the embedder,
@@ -165,8 +166,10 @@ connects to the address it checked. Endpoints the operator's environment declare
   `deprecate_embed_space_tool` then `cleanup_embed_space_tool`. Rolling back a model is a
   re-embed too. A failed or killed run has already recorded the new URL: to go back to the
   previous declaration instead of rerunning, restore it and run `knowledge-base-ingest rebind`.
-- **Moving the embedder** (server stopped): set the new `KNOWLEDGE_BASE_EMBED_URL`, run
-  `knowledge-base-ingest rebind`, start the server.
+- **Moving the embedder** (server stopped): set the new `KNOWLEDGE_BASE_EMBED_URL` (or a new first entry of
+  `KNOWLEDGE_BASE_EMBED_URLS`), run `knowledge-base-ingest rebind`, start the server. Adding, removing or reordering the
+  fallbacks behind an unchanged first URL needs only a restart. Every process that opens the store (the server, each
+  `knowledge-base-ingest` run or timer, a stdio session) must carry the same declaration.
 - **Removing a document** (server stopped): `knowledge-base-ingest remove <source_uri>` deletes a URL or content
   document, or a file document whose file is gone, with its chunks and every reference to them. A passage is stored once, under the first document that held it, so a later
   document that repeated it loses it too. See

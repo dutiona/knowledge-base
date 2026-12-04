@@ -18,7 +18,7 @@ from knowledge_base.settings import (
     EmbedSettings,
     FetchLimits,
     check_environment,
-    declared_embed_host,
+    declared_embed_hosts,
     declared_identity,
     fetch_limits,
     host_networks,
@@ -36,6 +36,7 @@ _EMBED_VARS = (
     "KNOWLEDGE_BASE_EMBED_MODEL",
     "KNOWLEDGE_BASE_EMBED_DIM",
     "KNOWLEDGE_BASE_EMBED_URL",
+    "KNOWLEDGE_BASE_EMBED_URLS",
     "KNOWLEDGE_BASE_EMBED_API_KEY",
     "KNOWLEDGE_BASE_EMBED_API_KEY_FILE",
     "KNOWLEDGE_BASE_EMBED_MATRYOSHKA_BASE_DIM",
@@ -198,11 +199,98 @@ def test_check_environment_validates_the_switches(monkeypatch):
         check_environment()
 
 
-def test_declared_embed_host(declare):
+def test_declared_embed_hosts(declare):
     declare(**_OPENAI_COMPAT, url="https://Embedder.Example.Test.:8443/v1")
-    assert declared_embed_host() == "embedder.example.test"
+    assert declared_embed_hosts() == frozenset({"embedder.example.test"})
+    declare(**_OPENAI_COMPAT, urls="https://A.Example.Test.:8443/v1, http://b.example.test")
+    assert declared_embed_hosts() == frozenset({"a.example.test", "b.example.test"})
     declare(**_OPENAI_COMPAT)
-    assert declared_embed_host() is None
+    assert declared_embed_hosts() == frozenset()
+    declare(**_OPENAI_COMPAT, url="https://a.example.test", urls="https://b.example.test")
+    with pytest.raises(ValidationError, match="KNOWLEDGE_BASE_EMBED_URLS"):
+        declared_embed_hosts()
+
+
+def test_an_ordered_url_list_declares_the_first_url_and_its_fallbacks(declare):
+    declare(**_OPENAI_COMPAT, urls=" https://a.example.test/v1/ , https://b.example.test ")
+    settings = load_embed_settings()
+    assert settings.base_url == "https://a.example.test"
+    assert settings.fallbacks == ("https://b.example.test",)
+
+
+def test_a_one_entry_url_list_equals_the_single_url(declare):
+    declare(**_OPENAI_COMPAT, url="https://a.example.test/v1")
+    single = load_embed_settings()
+    declare(**_OPENAI_COMPAT, urls="https://a.example.test/v1")
+    listed = load_embed_settings()
+    assert (listed.base_url, listed.fallbacks) == (single.base_url, ())
+    assert single.fallbacks == ()
+
+
+def test_the_single_url_never_splits_on_a_comma(declare):
+    declare(**_OPENAI_COMPAT, url="https://a.example.test/v1,https://b.example.test")
+    settings = load_embed_settings()
+    assert settings.base_url == "https://a.example.test/v1,https://b.example.test"
+    assert settings.fallbacks == ()
+
+
+def test_the_url_and_the_url_list_together_are_refused_naming_both(declare):
+    declare(**_OPENAI_COMPAT, url="https://a.example.test", urls="https://b.example.test")
+    with pytest.raises(ValidationError) as error:
+        load_embed_settings()
+    assert "KNOWLEDGE_BASE_EMBED_URL " in str(error.value)
+    assert "KNOWLEDGE_BASE_EMBED_URLS" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("template", "entry"),
+    [
+        ("https://a.example.test,,{x}", 2),
+        ("https://a.example.test,ftp://{x}.example.test", 2),
+        ("https://a.example.test,https://u:{x}@b.example.test", 2),
+        ("https://a.example.test,https://b.example.test/?k={x}", 2),
+        ("https://a.example.test,https://b.example.test:invalid/{x}", 2),
+        ("https://a.example.test,https://b.example.test:99999/{x}", 2),
+        ("https://a.example.test/{x},https://A.example.test:443/{x}", 2),
+        ("{x}://,https://b.example.test", 1),
+    ],
+)
+def test_a_bad_url_list_entry_is_refused_by_position_without_quoting_it(declare, template, entry):
+    sentinel = f"s{secrets.token_hex(8)}"
+    declare(**_OPENAI_COMPAT, urls=template.replace("{x}", sentinel))
+    with pytest.raises(ValidationError) as error:
+        load_embed_settings()
+    message = str(error.value)
+    assert message.startswith(f"KNOWLEDGE_BASE_EMBED_URLS entry {entry}") or "entries" in message.split(":")[0], message
+    assert sentinel not in message
+
+
+@pytest.mark.parametrize("entry", ["http://[::1", "http://[::1]:99999"])
+def test_an_entry_urlparse_rejects_is_refused_by_position(declare, entry):
+    declare(**_OPENAI_COMPAT, urls=f"https://a.example.test,{entry}")
+    with pytest.raises(ValidationError, match=r"^KNOWLEDGE_BASE_EMBED_URLS entry 2"):
+        load_embed_settings()
+    declare(**_OPENAI_COMPAT, url=entry)
+    with pytest.raises(ValidationError, match=r"^KNOWLEDGE_BASE_EMBED_URL "):
+        load_embed_settings()
+    declare(**_OPENAI_COMPAT, urls=f"https://a.example.test,{entry}")
+    assert "a.example.test" in declared_embed_hosts()  # never raises: the loader is what refuses the entry
+
+
+@pytest.mark.parametrize("provider", ["ollama", "onnx"])
+def test_a_url_list_is_refused_for_ollama_and_onnx(declare, provider, tmp_path, monkeypatch):
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"")
+    monkeypatch.setenv("ONNX_EMBED_MODEL_PATH", str(model))
+    declare(provider=provider, model="m", dim="8", urls="https://a.example.test,https://b.example.test")
+    with pytest.raises(ValidationError, match="KNOWLEDGE_BASE_EMBED_URLS"):
+        load_embed_settings()
+
+
+def test_an_empty_url_list_is_no_url(declare):
+    declare(**_OPENAI_COMPAT, urls="  ")
+    with pytest.raises(ValidationError, match="KNOWLEDGE_BASE_EMBED_URL or KNOWLEDGE_BASE_EMBED_URLS is not set"):
+        load_embed_settings()
 
 
 @pytest.mark.parametrize("url", ["htps://user:TOKEN@h.example.test", "https://user:TOKEN@h.example.test/?q=TOKEN"])
@@ -440,6 +528,16 @@ def test_require_identity_names_every_differing_field_and_its_variable():
         ({"provider": "openai", "model": "m", "dim": "8", "url": "https://api.openai.com/proxy"}, False),
         ({"provider": "openai", "model": "m", "dim": "8", "url": "https://embedder.example.test"}, False),
         ({**_OPENAI_COMPAT, "url": "https://embedder.example.test"}, False),
+        ({"provider": "openai", "model": "m", "dim": "8", "urls": "https://api.openai.com"}, True),
+        (
+            {
+                "provider": "openai",
+                "model": "m",
+                "dim": "8",
+                "urls": "https://api.openai.com,https://mirror.example.test",
+            },
+            False,
+        ),
     ],
 )
 def test_only_a_model_routing_endpoint_serves_other_models(declare, values, routes):

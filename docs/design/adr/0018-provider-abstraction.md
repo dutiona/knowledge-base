@@ -416,6 +416,16 @@ provider cut to fit; queries go through `embed_query`. §2's "mocks that `@patch
 working" no longer holds: tests fake the embedder where the provider is built (`embeddings._build_provider`, through
 the `stub_document_embedder` fixture), so the shape of the embedding path is no longer pinned by the tests.
 
+## Amendment (2026-12-04, #669): an ordered list of embedder URLs
+
+The declaration may be a list: `KNOWLEDGE_BASE_EMBED_URLS`, beside the unchanged `KNOWLEDGE_BASE_EMBED_URL`, for one
+identity (dutiona/infra#219: a gateway, a backup gateway, then the direct embedder). The #569 amendment's one floor
+exemption becomes every declared host and nothing else (`settings.declared_embed_hosts`, read from the environment at
+each request). §2's cache key gains `fallbacks`. The store records the first URL, so moving it is a rebind and changing
+the fallbacks behind it is not. The failover rule is memory-engine#1182's, shared so infra configures both layers the
+same way; #614's one request in flight holds per URL. The rule and its schedule are in
+[the ingesting guide](../../usage/ingesting-documents.md#several-embedder-urls).
+
 ## References
 
 - Current code: `src/knowledge_base/embeddings.py` (`EmbeddingProvider` Protocol,

@@ -187,7 +187,16 @@ def test_the_floor_rejects_a_tailnet_name(fake_dns):
 
 
 def test_the_exact_declared_host_is_exempt_without_a_lookup(fake_dns):
-    validate_base_url("https://EMBEDDER.example.test.:8443/v1", exempt_host="embedder.example.test")
+    validate_base_url("https://EMBEDDER.example.test.:8443/v1", exempt_hosts=frozenset({"embedder.example.test"}))
+
+
+def test_only_the_declared_hosts_are_exempt(fake_dns):
+    hosts = frozenset({"a.example.test", "b.example.test"})
+    fake_dns["c.example.test"] = _TAILNET
+    for exempt in ("https://a.example.test", "http://B.example.test.:8080/v1"):
+        validate_base_url(exempt, exempt_hosts=hosts)  # no lookup: fake_dns has no entry for them
+    with pytest.raises(ValidationError, match="private"):
+        validate_base_url("https://c.example.test", exempt_hosts=hosts)
 
 
 @pytest.mark.parametrize(
@@ -209,7 +218,7 @@ def test_look_alikes_keep_the_floor(fake_dns, url):
     ):
         fake_dns[host] = _TAILNET
     with pytest.raises(ValidationError):
-        validate_base_url(url, exempt_host="embedder.example.test")
+        validate_base_url(url, exempt_hosts=frozenset({"embedder.example.test"}))
 
 
 # --- #572: the floor refuses the host's own addresses ---
