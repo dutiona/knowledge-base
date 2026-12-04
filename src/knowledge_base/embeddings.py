@@ -316,6 +316,10 @@ class _Turns:
 _CONNECT_TIMEOUT = 0.25
 
 
+class _GaveUp(Exception):  # a signal inside a call, not an error: nothing was sent
+    """A call queued on a URL's turn found the URL marked down when its turn came, and gave it up unsent."""
+
+
 class _TokenizeMissing(ValidationError):
     """A server without llama-server's ``/tokenize``: with an ordered URL list, that URL's failure, not KB's (#669)."""
 
@@ -368,6 +372,10 @@ class _Health:
 
     def retry_at(self, i: int) -> float | None:
         return self._retry_at[i]
+
+    def is_down(self, i: int) -> bool:
+        with self._lock:
+            return self._retry_at[i] is not None
 
     def order(self, now: float) -> list[int]:
         """The URLs that are up or due, in list order, then the cooling ones, in list order."""
@@ -519,24 +527,32 @@ class OpenAICompatProvider:
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
 
-    def _failover[T](self, op: Callable[[int], T]) -> T:
+    def _failover[T](self, op: Callable[[int, Callable[[], bool] | None], T]) -> T:
         """Run *op* whole on the URLs in health order until one answers (the rule is memory-engine#1182's).
 
         An answer ends the call: a result, or an input the server rejects (400, 413, 422: the input is at fault, every
         URL fronts the same model). A failure moves the call to the next URL at once; when every URL failed, the one
         that asks the most of a retry is raised, unchanged. A KB-local error (``_rank`` None) is the same at every URL:
-        it ends the call and a trial's claim is given back.
+        it ends the call and a trial's claim is given back. One request is in flight per URL, so calls queue on a URL's
+        turn: a call that began while the URL was up and finds it marked down when its turn comes gives it up unsent
+        (once per URL per call, no state change) and asks the next URL, instead of each sending to a dead URL in turn.
         """
         health = self._health
         if health is None:
-            return op(0)
+            return op(0, None)
         tried = [False] * len(self._urls)
+        gave_up: set[int] = set()
         worst: tuple[int, Exception] | None = None
         while (attempt := health.next(tried, self._clock())) is not None:
             i = attempt.index
             tried[i] = True
+            may_give_up = attempt.kind is _Kind.NORMAL and i not in gave_up
             try:
-                result = op(i)
+                result = op(i, (lambda i=i: health.is_down(i)) if may_give_up else None)
+            except _GaveUp:
+                gave_up.add(i)
+                tried[i] = False  # ordered after the URLs that are up, it is asked again at the end
+                continue
             except Exception as exc:
                 if _is_input_rejection(exc):
                     self._answered(health, i)
@@ -635,10 +651,15 @@ class OpenAICompatProvider:
     def _embed_with_cuts(
         self, texts: list[str], model: str, expected_dim: int | None
     ) -> tuple[list[list[float] | None], Cuts]:
-        return self._failover(lambda i: self._embed_at(i, texts, model, expected_dim))
+        return self._failover(lambda i, give_up: self._embed_at(i, texts, model, expected_dim, give_up))
 
     def _embed_at(
-        self, i: int, texts: list[str], model: str, expected_dim: int | None
+        self,
+        i: int,
+        texts: list[str],
+        model: str,
+        expected_dim: int | None,
+        give_up: Callable[[], bool] | None = None,
     ) -> tuple[list[list[float] | None], Cuts]:
         """One whole embedding call against URL *i*: its counts, its cuts, every batch."""
         texts, cuts = self._bounded(i, texts)
@@ -647,6 +668,8 @@ class OpenAICompatProvider:
             batch = texts[start : start + self._batch_size]
             headers = self._headers(i)  # the floor's check before every request, as it was when a call was one request
             with self._turns[i].turn():
+                if give_up is not None and give_up():
+                    raise _GaveUp
                 raw_embeddings = self._call_api(i, headers, batch, model, expected_dim)
             for emb in raw_embeddings:
                 if expected_dim is not None and len(emb) != expected_dim:
@@ -663,7 +686,7 @@ class OpenAICompatProvider:
         limit = self._max_input_tokens
         if limit is None:
             return [[text] for text in texts]
-        return self._failover(lambda i: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
+        return self._failover(lambda i, _: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
 
     def _call_api(
         self,

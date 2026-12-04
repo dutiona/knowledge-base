@@ -543,3 +543,45 @@ def test_a_non_finite_vector_is_an_unusable_answer(pair, bad):
     assert _embed(_provider()) == B and _hosts(pair) == [PRIMARY, BACKUP]
     with pytest.raises(ValueError, match="non-finite"):
         _embed(OpenAICompatProvider(f"https://{PRIMARY}"))
+
+
+# --- calls queued on a URL that went down move on unsent (#669, folded) ---
+
+
+def test_calls_queued_on_a_url_that_goes_down_move_on_without_sending(pair):
+    """One request in flight per URL: while it hangs, other calls queue on the URL's turn. When it fails, the queued
+    calls must not each send to the dead URL in turn (up to k x 120 s): they give it up unsent and ask the next."""
+    import threading
+    import time
+
+    started, release = threading.Event(), threading.Event()
+    sent: list[str] = []
+
+    def primary(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path)
+        started.set()
+        release.wait(5)
+        return httpx.Response(503)
+
+    pair.handlers[PRIMARY] = primary
+    provider = _provider()
+    results: dict[str, list[float] | None] = {}
+
+    def call(name: str) -> None:
+        results[name] = _embed(provider, name)
+
+    first = threading.Thread(target=call, args=("a",))
+    first.start()
+    assert started.wait(5)
+    others = [threading.Thread(target=call, args=(name,)) for name in ("b", "c")]
+    for thread in others:
+        thread.start()
+    deadline = time.monotonic() + 5
+    while len(provider._turns[0]._queue) < 3:  # type: ignore[attr-defined]
+        assert time.monotonic() < deadline, "the waiters never queued"
+        time.sleep(0.001)
+    release.set()
+    for thread in (first, *others):
+        thread.join(5)
+    assert results == {"a": B, "b": B, "c": B}
+    assert sent == ["/v1/embeddings"], "the queued calls never sent to the dead URL"
