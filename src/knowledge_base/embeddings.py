@@ -7,16 +7,17 @@ Ollama URL auto-detection below serves only the LLM and vision defaults.
 
 from __future__ import annotations
 
+import enum
 import logging
 import math
 import os
 import subprocess
 import threading
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, NamedTuple, Protocol, cast, runtime_checkable
 
 if TYPE_CHECKING:
     from onnxruntime import InferenceSession
@@ -303,6 +304,137 @@ class _Turns:
                 self._cv.notify_all()
 
 
+class _TokenizeMissing(ValidationError):
+    """A server without llama-server's ``/tokenize``: with an ordered URL list, that URL's failure, not KB's (#669)."""
+
+
+def _delay(failures: int) -> float:
+    """The cooldown after *failures* in a row: 1 s doubling to 60 s, the embedding queues' own schedule."""
+    return min(60.0, 2.0 ** (failures - 1))
+
+
+class _Kind(enum.Enum):
+    NORMAL = "the URL was up"
+    TRIAL = "the URL was due: this call claimed its retry"
+    LAST_RESORT = "the URL was cooling: asked only because every other one failed"
+
+
+class _Attempt(NamedTuple):
+    index: int
+    kind: _Kind
+    #: The URL's epoch when the attempt began: a failure applies only while it is unchanged.
+    epoch: int
+    #: A trial's claim: the ``retry_at`` it set and the one it replaced, for ``release``.
+    claimed: float | None = None
+    previous: float | None = None
+
+
+class _Health:
+    """The per-URL health of an ordered embedder list (#669; the rule is memory-engine#1182's).
+
+    A failed URL is ordered after the ones that are up or due, never skipped, so a call fails only after asking every
+    URL once. A due URL is retried passively: the call that reaches it claims the trial, which pushes ``retry_at``
+    out by the current step so concurrent callers find it cooling. An answer clears the state. ``epoch`` counts
+    recorded failures and answers (not claims): a failure applies only if the URL's epoch is what its attempt saw, so
+    a late failure from an older attempt never resets a later cooldown, and overlapping trials cannot make every
+    failure stale. Every method takes the instant, so the unit tests need no sleeps; one lock covers bookkeeping only.
+    """
+
+    def __init__(self, labels: Sequence[str]) -> None:
+        self._labels = tuple(labels)
+        n = len(self._labels)
+        self._failures = [0] * n
+        self._retry_at: list[float | None] = [None] * n
+        self._epoch = [0] * n
+        self._lock = threading.Lock()
+
+    def label(self, i: int) -> str:
+        return self._labels[i]
+
+    def failures(self, i: int) -> int:
+        return self._failures[i]
+
+    def retry_at(self, i: int) -> float | None:
+        return self._retry_at[i]
+
+    def order(self, now: float) -> list[int]:
+        """The URLs that are up or due, in list order, then the cooling ones, in list order."""
+        with self._lock:
+            return self._order(now)
+
+    def _order(self, now: float) -> list[int]:
+        ready = [i for i, at in enumerate(self._retry_at) if at is None or at <= now]
+        return ready + [i for i in range(len(self._labels)) if i not in ready]
+
+    def next(self, tried: Sequence[bool], now: float) -> _Attempt | None:
+        """The next URL a call that has tried *tried* should ask, claimed under the same lock."""
+        with self._lock:
+            i = next((i for i in self._order(now) if not tried[i]), None)
+            if i is None:
+                return None
+            at = self._retry_at[i]
+            if at is None:
+                return _Attempt(i, _Kind.NORMAL, self._epoch[i])
+            if at > now:
+                return _Attempt(i, _Kind.LAST_RESORT, self._epoch[i])
+            claimed = now + _delay(self._failures[i])
+            self._retry_at[i] = claimed
+            return _Attempt(i, _Kind.TRIAL, self._epoch[i], claimed, at)
+
+    def answered(self, i: int) -> bool:
+        """URL *i* answered: its state clears. True when it was down."""
+        with self._lock:
+            was_down = self._retry_at[i] is not None
+            self._failures[i], self._retry_at[i] = 0, None
+            self._epoch[i] += 1
+            return was_down
+
+    def failed(self, attempt: _Attempt, now: float) -> bool:
+        """An attempt failed. True when this took the URL from up to down (the one transition that is logged)."""
+        i = attempt.index
+        with self._lock:
+            if attempt.kind is _Kind.LAST_RESORT or self._epoch[i] != attempt.epoch:
+                return False
+            was_up = self._retry_at[i] is None
+            self._failures[i] = 1 if attempt.kind is _Kind.NORMAL else self._failures[i] + 1
+            self._retry_at[i] = now + _delay(self._failures[i])
+            self._epoch[i] += 1
+            return was_up
+
+    def release(self, attempt: _Attempt) -> None:
+        """A KB-local error ended a trial: give the claim back, unless another call has claimed the URL since."""
+        i = attempt.index
+        with self._lock:
+            if attempt.kind is _Kind.TRIAL and self._retry_at[i] == attempt.claimed:
+                self._retry_at[i] = attempt.previous
+
+
+def _rank(exc: Exception) -> int | None:
+    """How much a failure asks of a retry, for the error a list returns when every URL fails; None: KB-local.
+
+    3: a rejected key (needs an operator). 2: an answer with no usable vector. 1: no answer (the input may have
+    arrived). 0: no connection. A KB-local error (the floor, a missing key source, an input nothing fits) is the same
+    at every URL: it never fails over. ``_TokenizeMissing`` is a ``ValidationError`` that does fail over, so it is
+    tested first; ``ConnectError`` is tested before the wider ``TransportError``.
+    """
+    if isinstance(exc, _TokenizeMissing):
+        return 2
+    if isinstance(
+        exc,
+        ValidationError | httpx.LocalProtocolError | httpx.UnsupportedProtocol | httpx.ProxyError | httpx.InvalidURL,
+    ):
+        return None
+    if isinstance(exc, httpx.HTTPStatusError):
+        return 3 if exc.response.status_code in (401, 403) else 2
+    if isinstance(exc, httpx.ConnectError):
+        return 0
+    if isinstance(exc, httpx.TransportError):  # timeouts (a connect timeout too), resets, broken bodies
+        return 1
+    if isinstance(exc, httpx.DecodingError | ValueError | KeyError | TypeError | IndexError):
+        return 2
+    return None
+
+
 #: One turn queue per endpoint: every provider of an embedder shares it, whatever else its configuration says.
 _TURNS: dict[str, _Turns] = {}
 
@@ -376,7 +508,7 @@ class OpenAICompatProvider:
                 tokens = data.get("tokens") if isinstance(data, dict) else None
                 if isinstance(tokens, list):
                     return len(tokens)
-            raise ValidationError(f"{_LIMIT_VAR} needs an embedder that counts tokens at /tokenize (llama-server)")
+            raise _TokenizeMissing(f"{_LIMIT_VAR} needs an embedder that counts tokens at /tokenize (llama-server)")
 
         return count
 
