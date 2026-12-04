@@ -727,7 +727,7 @@ def test_onnx_refuses_a_non_finite_vector(monkeypatch):
 # --- the failure is recorded before the turn is released (#669, review) ---
 
 
-def test_the_failure_is_recorded_before_the_turn_is_released(pair):
+def test_the_failure_is_recorded_before_the_turn_is_released(pair, monkeypatch):
     """A call queued on the URL's turn must find the URL down when its turn comes: the failure is recorded inside the
     turn, not after it is released (else the waiter can run first, find the URL up and send to it)."""
     from contextlib import contextmanager
@@ -746,6 +746,6 @@ def test_the_failure_is_recorded_before_the_turn_is_released(pair):
             finally:  # the body is over, the turn is not yet released
                 seen.append(provider._health.is_down(0))  # type: ignore[attr-defined]
 
-    turns.turn = watched
+    monkeypatch.setattr(turns, "turn", watched)  # the queue is process-wide: undone at teardown
     assert _embed(provider) == B
     assert seen == [True]
