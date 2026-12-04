@@ -24,6 +24,7 @@ from .settings import (
     declared_identity,
     identity_mismatch,
     load_embed_settings,
+    URLS_VAR,
     normalize_embed_url,
     require_identity,
 )
@@ -1409,7 +1410,7 @@ def bind_embed_config(
         "embed_provider": VARIABLES["provider"],
         "embed_model": VARIABLES["model"],
         "embed_dim": VARIABLES["dim"],
-        "embed_base_url": VARIABLES["base_url"],
+        "embed_base_url": f"{VARIABLES['base_url']} (or the first entry of {URLS_VAR})",
     }
 
     def _show(key: str, value: str | None) -> str:
