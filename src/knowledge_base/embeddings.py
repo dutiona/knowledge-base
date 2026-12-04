@@ -550,11 +550,14 @@ class OpenAICompatProvider:
         An answer ends the call: a result, or an input the server rejects (400, 413, 422: the input is at fault, every
         URL fronts the same model). A failure moves the call to the next URL at once; when every URL failed, the one
         that asks the most of a retry is raised, unchanged. A KB-local error (``_rank`` None) is the same at every URL:
-        it ends the call and a trial's claim is given back. One request is in flight per URL, so calls queue on a URL's
-        turn: a call that began while the URL was up and finds it marked down when its turn comes gives it up unsent
-        (once per URL per call, no state change) and asks the next URL, instead of each sending to a dead URL in turn.
+        it ends the call and a trial's claim is given back. One embeddings request is in flight per URL, so calls queue
+        on a URL's turn: a call that began while the URL was up and finds it marked down when its turn comes gives it up
+        unsent (once per URL per call, no state change) and asks the next URL, instead of each sending to a dead URL in
+        turn.
         For that, a failure is recorded by *op* itself (its ``record``) while it still holds the turn: recorded after
-        the turn is released, the next call in the queue could run first and still find the URL up.
+        the turn is released, the next call in the queue could run first and still find the URL up. Only the embeddings
+        requests take the turn: the ``/tokenize`` counts of ``max_input_tokens`` do not, so a hung URL still costs a
+        queued call its count there, once per call.
         """
         health = self._health
         if health is None:
