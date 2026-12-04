@@ -529,3 +529,17 @@ def test_a_silent_url_fails_over_within_the_connect_bound():
     silent.close()
     assert not thread.is_alive(), "the call is still waiting on the silent URL"
     assert isinstance(outcome[0], httpx.ConnectTimeout), outcome
+
+
+# --- a non-finite vector is an unusable answer (#669, folded) ---
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_vector_is_an_unusable_answer(pair, bad):
+    """sqlite-vec would be handed it as a vector: it is the URL's failure, and a single URL raises."""
+    from knowledge_base.embeddings import OpenAICompatProvider
+
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(200, text=f'{{"data":[{{"index":0,"embedding":[{bad},0,0,0]}}]}}')
+    assert _embed(_provider()) == B and _hosts(pair) == [PRIMARY, BACKUP]
+    with pytest.raises(ValueError, match="non-finite"):
+        _embed(OpenAICompatProvider(f"https://{PRIMARY}"))

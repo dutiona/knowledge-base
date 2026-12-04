@@ -651,6 +651,10 @@ class OpenAICompatProvider:
             for emb in raw_embeddings:
                 if expected_dim is not None and len(emb) != expected_dim:
                     raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
+                if not all(
+                    math.isfinite(x) for x in emb
+                ):  # a NaN or an infinity is no vector: the norm check misses it
+                    raise ValueError("the embedder answered a non-finite vector")
                 results.append(_normalize_or_none(emb, "OpenAI-compat"))
         return results, cuts
 
