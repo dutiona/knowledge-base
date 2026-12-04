@@ -23,9 +23,11 @@ class TestHealth:
     """Pure: every method takes the instant, so no test sleeps."""
 
     @staticmethod
-    def _down(health: _Health, i: int, now: float = T0) -> None:
-        attempt = health.next([False] * 3, now) if i == 0 else None
-        assert attempt is not None
+    def _down(health: _Health, i: int = 0, now: float = T0) -> None:
+        """Fail URL *i* as a NORMAL attempt (the others untried)."""
+        tried = [j != i for j in range(3)]
+        attempt = health.next(tried, now)
+        assert attempt is not None and attempt.index == i
         health.failed(attempt, now)
 
     def test_order_follows_list_order_while_every_url_is_up(self):
@@ -500,7 +502,7 @@ def test_a_list_bounds_the_connect_phase_and_one_url_does_not():
     assert single._http.timeout == httpx.Timeout(120)  # type: ignore[attr-defined]
 
 
-def test_a_silent_url_fails_over_within_the_connect_bound():
+def test_a_silent_url_fails_over_within_the_connect_bound(monkeypatch):
     """A loopback listener that never accepts: TCP connects and the TLS handshake never completes, a deterministic
     black hole. The second URL is a closed port, so a bounded first URL ends in ConnectTimeout (no answer outranks a
     refusal)."""
@@ -509,6 +511,8 @@ def test_a_silent_url_fails_over_within_the_connect_bound():
 
     from knowledge_base.embeddings import OpenAICompatProvider
 
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)  # a proxy would answer instead of the black hole
     silent = socket.create_server(("127.0.0.1", 0))
     closed = socket.create_server(("127.0.0.1", 0))
     closed_port = closed.getsockname()[1]
@@ -616,3 +620,59 @@ def test_a_due_url_is_given_to_one_call_only_over_threads(pair):
     release.set()
     trial.join(5)
     assert _hosts(pair).count(PRIMARY) == 2, "the failure and the one trial; the concurrent call never asked it first"
+
+
+# --- review findings (#669) ---
+
+
+def test_an_operation_that_sends_nothing_is_no_answer(pair, caplog):
+    """An unchanged re-ingest splits and embeds nothing: it must not claim a due URL's trial and report it answering."""
+    provider = _provider(max_input_tokens=8)
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(503)
+    pair.handlers[BACKUP] = _tokenizer(1, then=lambda r: _vectors(B))
+    assert _embed(provider) == B  # the primary fails: cooling
+    provider._clock.value += 1  # type: ignore[attr-defined]  # due
+    with caplog.at_level(logging.WARNING, logger="knowledge_base.embeddings"):
+        assert provider.split([]) == [] and provider.embed([], model="m", expected_dim=DIM) == []
+    assert not [r for r in caplog.records if "an embedder URL answers again" in r.getMessage()]
+    assert provider._health.retry_at(0) is not None  # type: ignore[attr-defined]  # still down, still due
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"data": null}',
+        '{"data": "x"}',
+        '{"data": [1]}',
+        '{"data": [{"index": "0", "embedding": [1, 0, 0, 0]}]}',
+        '{"data": [{"index": 0, "embedding": null}]}',
+        '{"data": [{"index": 0, "embedding": [1, 0, 0, 1' + "0" * 400 + "]}]}",
+        '{"data": [{"index": 0, "embedding": ["a", 0, 0, 0]}]}',
+    ],
+)
+def test_a_malformed_2xx_body_fails_over(pair, body):
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(200, text=body)
+    assert _embed(_provider()) == B and _hosts(pair) == [PRIMARY, BACKUP]
+
+
+def test_a_body_error_never_puts_upstream_text_in_the_log(pair, caplog):
+    sentinel = "sentinel-https://leak.example.test/?k=secret"
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(
+        200, text=f'{{"data": [{{"index": 0, "embedding": "{sentinel}"}}]}}'
+    )
+    with caplog.at_level(logging.WARNING, logger="knowledge_base.embeddings"):
+        assert _embed(_provider()) == B
+    assert "secret" not in caplog.text and "leak.example" not in caplog.text
+
+
+def test_a_missing_key_source_is_kb_local_and_never_fails_over(pair, monkeypatch):
+    from knowledge_base.embeddings import OpenAICompatProvider
+    from knowledge_base.exceptions import ValidationError
+
+    monkeypatch.delenv("KNOWLEDGE_BASE_EMBED_API_KEY_FILE", raising=False)
+    provider = OpenAICompatProvider(
+        f"https://{PRIMARY}", "file:KNOWLEDGE_BASE_EMBED_API_KEY_FILE", fallbacks=(f"https://{BACKUP}",)
+    )
+    with pytest.raises(ValidationError, match="KNOWLEDGE_BASE_EMBED_API_KEY_FILE"):
+        _embed(provider)
+    assert _hosts(pair) == []

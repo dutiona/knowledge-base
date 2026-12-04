@@ -430,6 +430,14 @@ class _Health:
                 self._retry_at[i] = attempt.previous
 
 
+def _finite(vector: list[float]) -> bool:
+    """Whether every component is a finite number; anything else (a string, an integer past float range) is not."""
+    try:
+        return all(isinstance(x, int | float) and math.isfinite(x) for x in vector)
+    except OverflowError:
+        return False
+
+
 def _is_input_rejection(exc: Exception) -> bool:
     """400, 413 or 422: the server will not embed this input as sent, whichever URL it asks."""
     return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 413, 422)
@@ -628,18 +636,18 @@ class OpenAICompatProvider:
             return texts, {}
         count = self.token_counter(i)
         bounded, cuts = [], {}
-        for i, text in enumerate(texts):
+        for pos, text in enumerate(texts):
             tokens = count(text)
             if tokens > limit:
                 cut = _fit(text, limit, count)
                 if not cut:
                     raise _nothing_fits(limit)
                 text = text[:cut]
-                cuts[i] = (tokens, count(text))
+                cuts[pos] = (tokens, count(text))
                 logger.info(
                     "an embedding input of %d tokens is truncated to %d tokens to fit %s=%d",
                     tokens,
-                    cuts[i][1],
+                    cuts[pos][1],
                     _LIMIT_VAR,
                     limit,
                 )
@@ -657,6 +665,8 @@ class OpenAICompatProvider:
     def _embed_with_cuts(
         self, texts: list[str], model: str, expected_dim: int | None
     ) -> tuple[list[list[float] | None], Cuts]:
+        if not texts:  # nothing is sent, so nothing answered: no state may change
+            return [], {}
         return self._failover(lambda i, give_up: self._embed_at(i, texts, model, expected_dim, give_up))
 
     def _embed_at(
@@ -680,9 +690,7 @@ class OpenAICompatProvider:
             for emb in raw_embeddings:
                 if expected_dim is not None and len(emb) != expected_dim:
                     raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
-                if not all(
-                    math.isfinite(x) for x in emb
-                ):  # a NaN or an infinity is no vector: the norm check misses it
+                if not _finite(emb):  # a NaN or an infinity is no vector: the norm check misses it
                     raise ValueError("the embedder answered a non-finite vector")
                 results.append(_normalize_or_none(emb, "OpenAI-compat"))
         return results, cuts
@@ -690,7 +698,7 @@ class OpenAICompatProvider:
     def split(self, texts: list[str]) -> list[list[str]]:
         """Each text as the pieces that fit ``max_input_tokens``, counted at the server's ``/tokenize`` (#604)."""
         limit = self._max_input_tokens
-        if limit is None:
+        if limit is None or not texts:  # nothing to count: nothing is sent, so nothing answered
             return [[text] for text in texts]
         return self._failover(lambda i, _: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
 
@@ -708,9 +716,15 @@ class OpenAICompatProvider:
         resp = self._http.post(f"{self._urls[i]}/v1/embeddings", headers=headers, json=body)
         resp.raise_for_status()
         data = resp.json()["data"]
+        # An answer is usable only with exactly one result per input, indexed 0..n-1, each a list of numbers: a short,
+        # duplicated or extra list, or a body of another shape, fails inside the call (and so fails over) instead of
+        # later, where the vectors are zipped to the inputs.
+        if not isinstance(data, list) or not all(
+            isinstance(item, dict) and type(item.get("index")) is int and isinstance(item.get("embedding"), list)
+            for item in data
+        ):
+            raise ValueError("the embedder's answer is not a list of indexed embeddings")
         data.sort(key=lambda x: x["index"])
-        # An answer is usable only with exactly one result per input, indexed 0..n-1: a short, duplicated or extra
-        # list fails inside the call (and so fails over) instead of later, where the vectors are zipped to the inputs.
         if [item["index"] for item in data] != list(range(len(texts))):
             raise ValueError(f"Expected {len(texts)} results indexed 0..{len(texts) - 1}, got {len(data)}")
         return [item["embedding"] for item in data]
