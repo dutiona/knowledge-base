@@ -930,7 +930,7 @@ class TestOneRequestInFlight:
         import time
 
         deadline = time.monotonic() + 5
-        while len(provider._turns._queue) < n:
+        while len(provider._turns[0]._queue) < n:
             assert time.monotonic() < deadline, "the waiter never queued"
             time.sleep(0.001)
 
@@ -1000,7 +1000,7 @@ class TestOneRequestInFlight:
         b.join(5)
         assert failures == [500]
         assert len(result) == 1
-        assert len(provider._turns._queue) == 0
+        assert len(provider._turns[0]._queue) == 0
 
     def test_a_waiter_whose_wait_raises_leaves_the_queue(self):
         import threading
@@ -1053,9 +1053,9 @@ class TestOneRequestInFlight:
             get_provider(cfg=cfg(batch_size=8)),
         ]
         assert len({id(p) for p in providers}) == 3
-        assert len({id(p._turns) for p in providers}) == 1  # type: ignore[attr-defined]
+        assert len({id(p._turns[0]) for p in providers}) == 1  # type: ignore[attr-defined]
         other = get_provider(cfg=ProviderConfig(family="llama.cpp", base_url="https://other.example.test"))
-        assert other._turns is not providers[0]._turns  # type: ignore[attr-defined]
+        assert other._turns[0] is not providers[0]._turns[0]  # type: ignore[attr-defined]
 
     def test_concurrent_first_calls_build_one_provider(self, monkeypatch):
         import threading

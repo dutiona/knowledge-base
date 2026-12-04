@@ -335,12 +335,13 @@ class OpenAICompatProvider:
                 "KB never defaults to https://api.openai.com"
             )
         self._base_url = base_url.rstrip("/").removesuffix("/v1")
+        self._urls = (self._base_url,)
         self._api_key = api_key  # raw spec; never logged
         self._allow_loopback = allow_loopback
         self._max_input_tokens = max_input_tokens
         self._batch_size = batch_size
         # FastMCP runs every sync tool in a thread pool, so concurrent tool calls would each put a request in flight.
-        self._turns = _TURNS.setdefault(self._base_url, _Turns())
+        self._turns = tuple(_TURNS.setdefault(url, _Turns()) for url in self._urls)
         # Kept alive for the per-input counts and the embedding requests: one input per request (#614) would
         # otherwise pay a new connection, and its TLS handshake, per input.
         self._http = httpx.Client(timeout=120, follow_redirects=False)
@@ -348,24 +349,24 @@ class OpenAICompatProvider:
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
 
-    def _headers(self) -> dict[str, str]:
-        # The floor on every call; the declared endpoint alone is exempt (#569), so a
+    def _headers(self, i: int = 0) -> dict[str, str]:
+        # The floor on every call; the declared endpoints alone are exempt (#569, #669), so a
         # tailnet embedder works while any other private host is still refused.
-        validate_base_url(self._base_url, allow_loopback=self._allow_loopback, exempt_hosts=declared_embed_hosts())
+        validate_base_url(self._urls[i], allow_loopback=self._allow_loopback, exempt_hosts=declared_embed_hosts())
         api_key = _resolve_api_key(self._api_key)
         return {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
-    def token_counter(self) -> Callable[[str], int]:
+    def token_counter(self, i: int = 0) -> Callable[[str], int]:
         """Count a text's tokens as llama-server's embeddings call does: its ``/tokenize`` with ``add_special``.
 
         Both tokenize a string input with the same call (special tokens added and parsed), so the count
         includes the EOS the server appends (llama.cpp b12048, measured 2026-11-17 against the served model, #604).
         """
-        headers = self._headers()
+        headers = self._headers(i)
         body = {"add_special": True, "parse_special": True}
 
         def count(text: str) -> int:
-            resp = self._http.post(f"{self._base_url}/tokenize", headers=headers, json={**body, "content": text})
+            resp = self._http.post(f"{self._urls[i]}/tokenize", headers=headers, json={**body, "content": text})
             if resp.status_code not in (400, 404, 405, 422):  # what a server without llama-server's /tokenize answers
                 resp.raise_for_status()
                 try:
@@ -379,11 +380,11 @@ class OpenAICompatProvider:
 
         return count
 
-    def _bounded(self, texts: list[str]) -> tuple[list[str], Cuts]:
+    def _bounded(self, i: int, texts: list[str]) -> tuple[list[str], Cuts]:
         limit = self._max_input_tokens
         if limit is None:
             return texts, {}
-        count = self.token_counter()
+        count = self.token_counter(i)
         bounded, cuts = [], {}
         for i, text in enumerate(texts):
             tokens = count(text)
@@ -414,21 +415,36 @@ class OpenAICompatProvider:
     def _embed_with_cuts(
         self, texts: list[str], model: str, expected_dim: int | None
     ) -> tuple[list[list[float] | None], Cuts]:
-        texts, cuts = self._bounded(texts)
+        return self._embed_at(0, texts, model, expected_dim)
+
+    def _embed_at(
+        self, i: int, texts: list[str], model: str, expected_dim: int | None
+    ) -> tuple[list[list[float] | None], Cuts]:
+        """One whole embedding call against URL *i*: its counts, its cuts, every batch."""
+        texts, cuts = self._bounded(i, texts)
         results = []
-        for i in range(0, len(texts), self._batch_size):
-            batch = texts[i : i + self._batch_size]
-            headers = self._headers()  # the floor's check before every request, as it was when a call was one request
-            with self._turns.turn():
-                raw_embeddings = self._call_api(headers, batch, model, expected_dim)
+        for start in range(0, len(texts), self._batch_size):
+            batch = texts[start : start + self._batch_size]
+            headers = self._headers(i)  # the floor's check before every request, as it was when a call was one request
+            with self._turns[i].turn():
+                raw_embeddings = self._call_api(i, headers, batch, model, expected_dim)
             for emb in raw_embeddings:
                 if expected_dim is not None and len(emb) != expected_dim:
                     raise ValueError(f"Expected {expected_dim} dims, got {len(emb)}")
                 results.append(_normalize_or_none(emb, "OpenAI-compat"))
         return results, cuts
 
+    def split(self, texts: list[str]) -> list[list[str]]:
+        """Each text as the pieces that fit ``max_input_tokens``, counted at the server's ``/tokenize`` (#604)."""
+        limit = self._max_input_tokens
+        if limit is None:
+            return [[text] for text in texts]
+        count = self.token_counter(0)
+        return [split_to_limit(text, limit, count) for text in texts]
+
     def _call_api(
         self,
+        i: int,
         headers: dict[str, str],
         texts: list[str],
         model: str,
@@ -437,7 +453,7 @@ class OpenAICompatProvider:
         body: dict = {"model": model, "input": texts}
         if dimensions is not None:
             body["dimensions"] = dimensions
-        resp = self._http.post(f"{self._base_url}/v1/embeddings", headers=headers, json=body)
+        resp = self._http.post(f"{self._urls[i]}/v1/embeddings", headers=headers, json=body)
         resp.raise_for_status()
         data = resp.json()["data"]
         data.sort(key=lambda x: x["index"])
@@ -550,12 +566,10 @@ def embed_with_cuts(
 
 def split_inputs(texts: list[str], cfg: ProviderConfig) -> list[list[str]]:
     """Each text as the pieces that fit *cfg*'s ``max_input_tokens``; one piece per text when it has none (#604)."""
-    limit = cfg.max_input_tokens
-    if limit is None:
+    if cfg.max_input_tokens is None:
         return [[text] for text in texts]
     # Settings declare a limit only for an endpoint that counts, which _build_provider makes an OpenAICompatProvider.
-    count = cast("OpenAICompatProvider", get_provider(cfg=cfg)).token_counter()
-    return [split_to_limit(text, limit, count) for text in texts]
+    return cast("OpenAICompatProvider", get_provider(cfg=cfg)).split(texts)
 
 
 def embed_query(
