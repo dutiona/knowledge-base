@@ -25,7 +25,7 @@ import httpx
 
 from .exceptions import ValidationError
 from .redact import link_extents
-from .settings import VARIABLES, declared_embed_host
+from .settings import VARIABLES, declared_embed_hosts
 from .utils import _resolve_api_key, _sanitize_url, validate_base_url
 
 logger = logging.getLogger(__name__)
@@ -351,7 +351,7 @@ class OpenAICompatProvider:
     def _headers(self) -> dict[str, str]:
         # The floor on every call; the declared endpoint alone is exempt (#569), so a
         # tailnet embedder works while any other private host is still refused.
-        validate_base_url(self._base_url, allow_loopback=self._allow_loopback, exempt_host=declared_embed_host())
+        validate_base_url(self._base_url, allow_loopback=self._allow_loopback, exempt_hosts=declared_embed_hosts())
         api_key = _resolve_api_key(self._api_key)
         return {"Authorization": f"Bearer {api_key}"} if api_key else {}
 

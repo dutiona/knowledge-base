@@ -33,12 +33,13 @@ __all__ = [
     "IDENTITY_FIELDS",
     "LLM_API_KEY_VAR",
     "LLM_VAR",
+    "URLS_VAR",
     "VARIABLES",
     "VISION_VAR",
     "EmbedSettings",
     "FetchLimits",
     "check_environment",
-    "declared_embed_host",
+    "declared_embed_hosts",
     "declared_identity",
     "embed_key_from_file",
     "fetch_limits",
@@ -80,6 +81,8 @@ IDENTITY_FIELDS = (
     "max_input_tokens",
 )
 _SERVED_FIELDS = IDENTITY_FIELDS[5:]
+#: The ordered list of embedder URLs (#669), beside ``KNOWLEDGE_BASE_EMBED_URL``: comma-separated, never both.
+URLS_VAR = "KNOWLEDGE_BASE_EMBED_URLS"
 API_KEY_VAR = "KNOWLEDGE_BASE_EMBED_API_KEY"
 API_KEY_FILE_VAR = "KNOWLEDGE_BASE_EMBED_API_KEY_FILE"
 LLM_API_KEY_VAR = "KNOWLEDGE_BASE_LLM_API_KEY"
@@ -118,6 +121,8 @@ class EmbedSettings:
     dim: int
     base_url: str | None
     api_key_source: str | None = None
+    #: The URLs tried after ``base_url``, in order: empty for the single URL and for a one-entry list (#669).
+    fallbacks: tuple[str, ...] = ()
     matryoshka_base_dim: int | None = None
     element_type: str = "float32"
     artifact_sha256: str | None = None
@@ -139,14 +144,54 @@ def normalize_embed_url(provider: str, url: str) -> str:
     return url.removesuffix("/v1") if provider in _OPENAI_FAMILIES else url
 
 
-def _parse_url(provider: str, raw: str) -> str:
-    var = VARIABLES["base_url"]
+def _parse_url(provider: str, raw: str, label: str | None = None) -> str:
+    """The stored form of one declared URL; *label* names a list entry (``... entry N``), which is never quoted."""
+    var = label or VARIABLES["base_url"]
     parsed = urlparse(raw)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValidationError(f"{var} must be an http or https URL with a host (got scheme {parsed.scheme!r})")
+        got = "" if label else f" (got scheme {parsed.scheme!r})"
+        raise ValidationError(f"{var} must be an http or https URL with a host{got}")
     if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
-        raise ValidationError(f"{var} must not carry userinfo, a query or a fragment; put the key in {API_KEY_VAR}")
+        raise ValidationError(f"{var} must not carry userinfo, a query or a fragment; the key goes in {API_KEY_VAR}")
+    try:
+        parsed.port  # noqa: B018  # a malformed or out-of-range port raises here, not in the request
+    except ValueError:
+        raise ValidationError(f"{var} has a port that is not a number from 0 to 65535") from None
     return normalize_embed_url(provider, raw)
+
+
+def _endpoint_key(url: str) -> tuple[str, str, int | None, str]:
+    """What makes two list entries one endpoint: scheme, host (lowercased, no trailing dot), effective port, path."""
+    parsed = urlparse(url)
+    port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
+    return parsed.scheme, (parsed.hostname or "").rstrip(".").lower(), port, parsed.path.rstrip("/")
+
+
+def _declared_urls(provider: str) -> list[str]:
+    """The parsed declared URLs, the first first: ``_URL`` is one, ``_URLS`` an ordered list; both set is refused."""
+    single, listed = _get(VARIABLES["base_url"]), _get(URLS_VAR)
+    if single is not None and listed is not None:
+        raise ValidationError(f"{VARIABLES['base_url']} and {URLS_VAR} are both set; set one")
+    if single is not None:
+        return [_parse_url(provider, single)]
+    if listed is None:
+        return []
+    if provider not in _OPENAI_FAMILIES:
+        raise ValidationError(
+            f"{URLS_VAR} applies to {', '.join(_OPENAI_FAMILIES)}; got {VARIABLES['provider']}={provider}"
+        )
+    urls: list[str] = []
+    for n, raw in enumerate(listed.split(","), 1):
+        entry = raw.strip()
+        if not entry:
+            raise ValidationError(f"{URLS_VAR} entry {n} is empty")
+        urls.append(_parse_url(provider, entry, f"{URLS_VAR} entry {n}"))
+    keys = [_endpoint_key(u) for u in urls]
+    for n, key in enumerate(keys, 1):
+        first = keys.index(key) + 1
+        if first != n:
+            raise ValidationError(f"{URLS_VAR} entries {first} and {n} name the same endpoint")
+    return urls
 
 
 def _positive_int(field: str) -> int | None:
@@ -243,20 +288,21 @@ def load_embed_settings() -> EmbedSettings:
         raise ValidationError(f"{VARIABLES['dim']} is not set")
     if not _DIM_RE.fullmatch(dim_raw) or not dim_raw.isascii():
         raise ValidationError(f"{VARIABLES['dim']} must be a positive integer, got {dim_raw!r}")
-    url_raw = _get(VARIABLES["base_url"])
     if provider == "onnx":
-        if url_raw is not None:
-            raise ValidationError(f"{VARIABLES['base_url']} must be unset for onnx, which embeds locally")
+        for var in (VARIABLES["base_url"], URLS_VAR):
+            if _get(var) is not None:
+                raise ValidationError(f"{var} must be unset for onnx, which embeds locally")
         model_path = _get(_ONNX_MODEL_VAR)
         if model_path is None or not Path(model_path).is_file():
             raise ValidationError(f"{_ONNX_MODEL_VAR} must name an existing model file for the onnx provider")
-        base_url = None
+        base_url, fallbacks = None, ()
     else:
-        if url_raw is None:
+        urls = _declared_urls(provider)
+        if not urls:
             raise ValidationError(
-                f"{VARIABLES['base_url']} is not set; the {provider} provider has no default endpoint"
+                f"{VARIABLES['base_url']} or {URLS_VAR} is not set; the {provider} provider has no default endpoint"
             )
-        base_url = _parse_url(provider, url_raw)
+        base_url, fallbacks = urls[0], tuple(urls[1:])
     dim = int(dim_raw)
     base_dim = _positive_int("matryoshka_base_dim")
     if base_dim is not None and base_dim <= dim:
@@ -281,6 +327,7 @@ def load_embed_settings() -> EmbedSettings:
         model=model,
         dim=dim,
         base_url=base_url,
+        fallbacks=fallbacks,
         api_key_source=api_key_source,
         matryoshka_base_dim=base_dim,
         batch_size=batch_size or 1,
@@ -296,11 +343,14 @@ def declared_identity(declared: EmbedSettings) -> dict[str, object]:
 def routes_by_model(declared: EmbedSettings) -> bool:
     """Whether the declared endpoint serves the model a request names, so a space of another model can be served.
 
-    Only Ollama, and OpenAI at exactly its canonical origin, are known to; ``llama.cpp`` serves one file, ``onnx``
-    loads one, and an ``openai_compat`` (or another ``openai``) backend may ignore the name. A served artifact,
-    declared only for ``llama.cpp`` or ``openai_compat``, so pins its model. Anything else fails closed.
+    Only Ollama, and OpenAI at exactly its canonical origin and alone (a fallback may ignore the model name), are
+    known to; ``llama.cpp`` serves one file, ``onnx`` loads one, and an ``openai_compat`` (or another ``openai``)
+    backend may ignore the name. A served artifact, declared only for ``llama.cpp`` or ``openai_compat``, so pins its
+    model. Anything else fails closed.
     """
-    return declared.provider == "ollama" or (declared.provider == "openai" and declared.base_url == _OPENAI_ORIGIN)
+    return declared.provider == "ollama" or (
+        declared.provider == "openai" and declared.base_url == _OPENAI_ORIGIN and not declared.fallbacks
+    )
 
 
 def serving_identity(declared: EmbedSettings, space: Mapping[str, object]) -> dict[str, object]:
@@ -331,11 +381,17 @@ def require_identity(
         raise EmbeddingModelMismatchError(f"{subject} records {clauses}; {remedy}")
 
 
-def declared_embed_host() -> str | None:
-    """The declared endpoint's host, lowercased without a trailing dot; None when undeclared."""
-    url = _get(VARIABLES["base_url"])
-    host = urlparse(url).hostname if url else None
-    return host.rstrip(".").lower() if host else None
+def declared_embed_hosts() -> frozenset[str]:
+    """The declared endpoints' hosts, lowercased without a trailing dot: the one URL's, or every entry's of the list.
+
+    Read from the environment at call time, as the declaration is; empty when undeclared. The SSRF floor exempts
+    exactly these (#569, #669), so nothing but the operator's own declaration can widen it.
+    """
+    single, listed = _get(VARIABLES["base_url"]), _get(URLS_VAR)
+    if single is not None and listed is not None:
+        raise ValidationError(f"{VARIABLES['base_url']} and {URLS_VAR} are both set; set one")
+    entries = listed.split(",") if listed is not None else [single or ""]
+    return frozenset(host.rstrip(".").lower() for e in entries if (host := urlparse(e.strip()).hostname))
 
 
 def switch_on(var: str) -> bool:

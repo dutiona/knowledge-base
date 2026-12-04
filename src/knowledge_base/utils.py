@@ -126,7 +126,7 @@ def _is_allowed_loopback(host: str) -> bool:
         return False
 
 
-def validate_base_url(url: str, *, allow_loopback: bool = False, exempt_host: str | None = None) -> None:
+def validate_base_url(url: str, *, allow_loopback: bool = False, exempt_hosts: frozenset[str] = frozenset()) -> None:
     """Validate a base URL for scheme and SSRF safety.
 
     The non-loopback SSRF floor (private, link-local, metadata, DNS-rebinding) is
@@ -136,9 +136,9 @@ def validate_base_url(url: str, *, allow_loopback: bool = False, exempt_host: st
     Every other host (including names that merely *resolve* to loopback) still goes
     through :func:`is_private_ip`.
 
-    *exempt_host* is the operator-declared embedding host (#569): a parsed host exactly
-    equal to it (both lowercased, one trailing dot stripped; port and path ignored) is
-    accepted before any DNS lookup. Only the embedding request path passes it; every
+    *exempt_hosts* are the operator-declared embedding hosts (#569, #669: one, or every entry of the declared
+    list): a parsed host exactly equal to one of them (both lowercased, one trailing dot stripped; port and
+    path ignored) is accepted before any DNS lookup. Only the embedding request path passes it; every
     tool-supplied URL keeps the floor.
 
     Raises :class:`~knowledge_base.exceptions.ValidationError` on failure.
@@ -150,7 +150,7 @@ def validate_base_url(url: str, *, allow_loopback: bool = False, exempt_host: st
         raise ValidationError("URL must include a hostname.")
     if allow_loopback and _is_allowed_loopback(parsed.hostname):
         return  # opt-in satisfied — accept without DNS resolution
-    if exempt_host is not None and parsed.hostname.rstrip(".").lower() == exempt_host.rstrip(".").lower():
+    if parsed.hostname.rstrip(".").lower() in exempt_hosts:
         return  # the declared embedding endpoint (#569)
     if is_private_ip(parsed.hostname):
         raise RequestFloorError(_refusal_message(parsed.hostname), host=parsed.hostname, reason=_REFUSED)

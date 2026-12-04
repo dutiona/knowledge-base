@@ -526,6 +526,61 @@ class TestDeclaredEndpointExemption:
         assert http_requests == []
 
 
+class TestDeclaredUrlList:
+    """#669: every host of the declared list is exempt from the SSRF floor on the embedding path, and no other."""
+
+    @pytest.fixture
+    def listed(self, monkeypatch, fake_dns, tmp_path):
+        from knowledge_base.db import open_declared_db
+
+        tailnet = ["100.64.0.10", "fd7a:115c:a1e0::10"]
+        for host in ("embedder.example.test", "backup.example.test", "other.example.test"):
+            fake_dns[host] = tailnet
+        for name, value in {
+            "KNOWLEDGE_BASE_EMBED_PROVIDER": "openai_compat",
+            "KNOWLEDGE_BASE_EMBED_MODEL": "qwen3-embedding",
+            "KNOWLEDGE_BASE_EMBED_DIM": "8",
+            "KNOWLEDGE_BASE_EMBED_URLS": "https://embedder.example.test,https://backup.example.test",
+        }.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv("KNOWLEDGE_BASE_EMBED_URL", raising=False)
+        conn = open_declared_db(tmp_path / "kb.db")
+        yield conn
+        conn.close()
+
+    def test_every_listed_host_passes_the_floor(self, listed, http_requests):
+        import httpx
+
+        from knowledge_base.embeddings import OpenAICompatProvider
+
+        http_requests.handlers["backup.example.test"] = lambda request: httpx.Response(
+            200, json={"data": [{"index": 0, "embedding": [1.0] + [0.0] * 7}]}
+        )
+        provider = OpenAICompatProvider("https://backup.example.test")
+        assert len(provider.embed(["x"], model="m", expected_dim=8)) == 1
+
+    def test_a_host_outside_the_list_keeps_the_floor(self, listed, http_requests):
+        from knowledge_base.embeddings import OpenAICompatProvider
+        from knowledge_base.exceptions import ValidationError
+
+        with pytest.raises(ValidationError, match="private"):
+            OpenAICompatProvider("https://other.example.test").embed(["x"], model="m", expected_dim=8)
+        assert http_requests == []
+
+    def test_tool_urls_on_every_listed_host_keep_the_floor(self, listed, http_requests):
+        from knowledge_base.exceptions import ValidationError
+        from knowledge_base.llm import configure_llm
+        from knowledge_base.web import _validate_image_url, ingest_url
+
+        for host in ("embedder.example.test", "backup.example.test"):
+            with pytest.raises(ValidationError, match="private"):
+                ingest_url(listed, f"https://{host}/doc")
+            assert _validate_image_url(f"https://{host}/a.png") is False
+            with pytest.raises(ValidationError, match="private"):
+                configure_llm(listed, "openai_compat", f"https://{host}")
+        assert http_requests == []
+
+
 def test_the_key_comes_from_the_declaration_not_the_config_row(monkeypatch, fake_dns, tmp_path, http_requests):
     """#569: a foreign key row written by another process never reaches the request."""
     import httpx
