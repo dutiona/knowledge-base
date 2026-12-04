@@ -13,10 +13,12 @@ import math
 import os
 import subprocess
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from urllib.parse import urlparse
 from typing import TYPE_CHECKING, NamedTuple, Protocol, cast, runtime_checkable
 
 if TYPE_CHECKING:
@@ -133,8 +135,8 @@ class EmbeddingProvider(Protocol):
 class ProviderConfig:
     """A resolved, hashable embedding-provider identity (ADR-0018 §2).
 
-    The frozen tuple ``(family, base_url, api_key, allow_loopback, max_input_tokens, batch_size)`` is the provider
-    *cache key*, so two ``openai_compat`` configs with different ``base_url`` never
+    The frozen tuple ``(family, base_url, api_key, allow_loopback, max_input_tokens, batch_size, fallbacks)`` is the
+    provider *cache key*, so two ``openai_compat`` configs with different ``base_url`` never
     collide. ``api_key`` holds the **raw** config
     spec (inline value, ``env:VARNAME`` or the declared ``file:`` source, never a resolved secret); it is
     omitted from ``__repr__`` so no key reaches a log line.
@@ -146,11 +148,14 @@ class ProviderConfig:
     allow_loopback: bool = False
     max_input_tokens: int | None = None
     batch_size: int = 1
+    #: The URLs tried after ``base_url``, in order (#669); part of the cache key, so two lists never share a provider.
+    fallbacks: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         bu = _sanitize_url(self.base_url) if self.base_url else None
+        fallbacks = f", fallbacks={[_sanitize_url(u) for u in self.fallbacks]!r}" if self.fallbacks else ""
         return (
-            f"ProviderConfig(family={self.family!r}, base_url={bu!r}, allow_loopback={self.allow_loopback}, "
+            f"ProviderConfig(family={self.family!r}, base_url={bu!r}{fallbacks}, allow_loopback={self.allow_loopback}, "
             f"max_input_tokens={self.max_input_tokens}, batch_size={self.batch_size})"
         )
 
@@ -409,6 +414,26 @@ class _Health:
                 self._retry_at[i] = attempt.previous
 
 
+def _is_input_rejection(exc: Exception) -> bool:
+    """400, 413 or 422: the server will not embed this input as sent, whichever URL it asks."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 413, 422)
+
+
+def _label(url: str) -> str:
+    """``host:port`` of *url*, the name a log line gives a URL (never the URL: it may hold a path or a key)."""
+    parsed = urlparse(url)
+    host = parsed.hostname or "unknown"
+    host = f"[{host}]" if ":" in host else host
+    return f"{host}:{parsed.port or {'http': 80, 'https': 443}.get(parsed.scheme, 0)}"
+
+
+def _failure_text(exc: Exception) -> str:
+    """What a log line says of a failure: its status or class, never ``str(exc)`` (a body error may quote upstream)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTPStatusError (HTTP {exc.response.status_code})"
+    return type(exc).__name__
+
+
 def _rank(exc: Exception) -> int | None:
     """How much a failure asks of a retry, for the error a list returns when every URL fails; None: KB-local.
 
@@ -457,6 +482,7 @@ class OpenAICompatProvider:
         base_url: str | None,
         api_key: str | None = None,
         *,
+        fallbacks: tuple[str, ...] = (),
         allow_loopback: bool = False,
         max_input_tokens: int | None = None,
         batch_size: int = 1,
@@ -467,7 +493,10 @@ class OpenAICompatProvider:
                 "KB never defaults to https://api.openai.com"
             )
         self._base_url = base_url.rstrip("/").removesuffix("/v1")
-        self._urls = (self._base_url,)
+        self._urls = tuple(u.rstrip("/").removesuffix("/v1") for u in (base_url, *fallbacks))
+        # Only a list has state: one URL is today's plain call, with no logs (#669).
+        self._health = _Health([_label(u) for u in self._urls]) if fallbacks else None
+        self._clock = time.monotonic
         self._api_key = api_key  # raw spec; never logged
         self._allow_loopback = allow_loopback
         self._max_input_tokens = max_input_tokens
@@ -480,6 +509,56 @@ class OpenAICompatProvider:
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
+
+    def _failover[T](self, op: Callable[[int], T]) -> T:
+        """Run *op* whole on the URLs in health order until one answers (the rule is memory-engine#1182's).
+
+        An answer ends the call: a result, or an input the server rejects (400, 413, 422: the input is at fault, every
+        URL fronts the same model). A failure moves the call to the next URL at once; when every URL failed, the one
+        that asks the most of a retry is raised, unchanged. A KB-local error (``_rank`` None) is the same at every URL:
+        it ends the call and a trial's claim is given back.
+        """
+        health = self._health
+        if health is None:
+            return op(0)
+        tried = [False] * len(self._urls)
+        worst: tuple[int, Exception] | None = None
+        while (attempt := health.next(tried, self._clock())) is not None:
+            i = attempt.index
+            tried[i] = True
+            try:
+                result = op(i)
+            except Exception as exc:
+                if _is_input_rejection(exc):
+                    self._answered(health, i)
+                    raise
+                rank = _rank(exc)
+                if rank is None:
+                    health.release(attempt)
+                    raise
+                if health.failed(attempt, self._clock()):
+                    logger.warning(
+                        "an embedder URL failed; it is tried after the others until it answers again "
+                        "(entry %d of %d, %s): %s",
+                        i + 1,
+                        len(self._urls),
+                        health.label(i),
+                        _failure_text(exc),
+                    )
+                if worst is None or rank > worst[0]:
+                    worst = (rank, exc)
+                continue
+            self._answered(health, i)
+            return result
+        if worst is None:  # no URL at all: unreachable, the constructor takes one
+            raise ValidationError("the embedder URL list is empty")
+        raise worst[1]
+
+    def _answered(self, health: _Health, i: int) -> None:
+        if health.answered(i):
+            logger.warning(
+                "an embedder URL answers again (entry %d of %d, %s)", i + 1, len(self._urls), health.label(i)
+            )
 
     def _headers(self, i: int = 0) -> dict[str, str]:
         # The floor on every call; the declared endpoints alone are exempt (#569, #669), so a
@@ -547,7 +626,7 @@ class OpenAICompatProvider:
     def _embed_with_cuts(
         self, texts: list[str], model: str, expected_dim: int | None
     ) -> tuple[list[list[float] | None], Cuts]:
-        return self._embed_at(0, texts, model, expected_dim)
+        return self._failover(lambda i: self._embed_at(i, texts, model, expected_dim))
 
     def _embed_at(
         self, i: int, texts: list[str], model: str, expected_dim: int | None
@@ -571,8 +650,7 @@ class OpenAICompatProvider:
         limit = self._max_input_tokens
         if limit is None:
             return [[text] for text in texts]
-        count = self.token_counter(0)
-        return [split_to_limit(text, limit, count) for text in texts]
+        return self._failover(lambda i: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
 
     def _call_api(
         self,
@@ -589,6 +667,10 @@ class OpenAICompatProvider:
         resp.raise_for_status()
         data = resp.json()["data"]
         data.sort(key=lambda x: x["index"])
+        # An answer is usable only with exactly one result per input, indexed 0..n-1: a short, duplicated or extra
+        # list fails inside the call (and so fails over) instead of later, where the vectors are zipped to the inputs.
+        if [item["index"] for item in data] != list(range(len(texts))):
+            raise ValueError(f"Expected {len(texts)} results indexed 0..{len(texts) - 1}, got {len(data)}")
         return [item["embedding"] for item in data]
 
 
@@ -672,6 +754,7 @@ def _build_provider(cfg: ProviderConfig) -> EmbeddingProvider:
     return OpenAICompatProvider(
         cfg.base_url,
         cfg.api_key,
+        fallbacks=cfg.fallbacks,
         allow_loopback=cfg.allow_loopback,
         max_input_tokens=cfg.max_input_tokens,
         batch_size=cfg.batch_size,

@@ -3,7 +3,10 @@ over the repository's fake transport, order, failover, recovery and the one-URL 
 
 from __future__ import annotations
 
+import logging
+
 import httpx
+import pytest
 
 from knowledge_base.embeddings import _delay, _Health, _Kind, _rank, _TokenizeMissing
 from knowledge_base.exceptions import ValidationError
@@ -188,3 +191,294 @@ def test_rank_orders_the_errors_that_ask_most_of_a_retry():
         RuntimeError("x"),
     ):
         assert _rank(exc) is None, exc
+
+
+# --- the provider over a list (#669) ---
+
+DIM = 4
+PRIMARY, BACKUP = "primary.example.test", "backup.example.test"
+A, B = [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]
+
+
+def _vectors(vector: list[float], n: int = 1) -> httpx.Response:
+    return httpx.Response(200, json={"data": [{"index": i, "embedding": vector} for i in range(n)]})
+
+
+def _refused(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("refused", request=request)
+
+
+def _timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("slow", request=request)
+
+
+class Now:
+    """The test clock the provider reads."""
+
+    def __init__(self) -> None:
+        self.value = 1000.0
+
+    def __call__(self) -> float:
+        return self.value
+
+
+@pytest.fixture
+def pair(monkeypatch, http_requests):
+    """A declared list of two hosts, each answering its own vector; ``pair.primary`` and ``.backup`` are replaceable."""
+    for name, value in {
+        "KNOWLEDGE_BASE_EMBED_PROVIDER": "openai_compat",
+        "KNOWLEDGE_BASE_EMBED_MODEL": "m",
+        "KNOWLEDGE_BASE_EMBED_DIM": str(DIM),
+        "KNOWLEDGE_BASE_EMBED_URLS": f"https://{PRIMARY},https://{BACKUP}",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("KNOWLEDGE_BASE_EMBED_URL", raising=False)
+    http_requests.handlers[PRIMARY] = lambda request: _vectors(A)
+    http_requests.handlers[BACKUP] = lambda request: _vectors(B)
+    return http_requests
+
+
+def _provider(**options):
+    from knowledge_base.embeddings import OpenAICompatProvider
+
+    provider = OpenAICompatProvider(f"https://{PRIMARY}", None, fallbacks=(f"https://{BACKUP}",), **options)
+    provider._clock = Now()  # type: ignore[attr-defined]
+    return provider
+
+
+def _embed(provider, text: str = "x"):
+    return provider.embed([text], model="m", expected_dim=DIM)[0]
+
+
+def _hosts(recorder) -> list[str]:
+    return recorder.hosts()
+
+
+def test_the_first_url_serves_while_it_answers(pair):
+    provider = _provider()
+    assert [_embed(provider) for _ in range(3)] == [A, A, A]
+    assert set(_hosts(pair)) == {PRIMARY}
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        _refused,
+        _timeout,
+        lambda r: (_ for _ in ()).throw(httpx.RemoteProtocolError("reset", request=r)),
+        *[lambda r, c=c: httpx.Response(c) for c in (302, 404, 429, 500, 502, 503, 401, 403)],
+        lambda r: httpx.Response(200, text="not json"),
+        lambda r: httpx.Response(200, json={}),
+        lambda r: httpx.Response(200, json={"data": []}),
+        lambda r: httpx.Response(200, json={"data": [{"index": 1, "embedding": A}]}),
+        lambda r: httpx.Response(200, json={"data": [{"index": 0, "embedding": A}, {"index": 0, "embedding": A}]}),
+        lambda r: _vectors(A, 2),
+        lambda r: _vectors([1.0, 0.0, 0.0]),
+        lambda r: _vectors(["a", "b", "c", "d"]),  # type: ignore[list-item]
+    ],
+)
+def test_each_failure_moves_to_the_next_url(pair, caplog, first):
+    pair.handlers[PRIMARY] = first
+    with caplog.at_level(logging.WARNING, logger="knowledge_base.embeddings"):
+        assert _embed(_provider()) == B
+    assert _hosts(pair) == [PRIMARY, BACKUP]
+    (record,) = [r for r in caplog.records if "an embedder URL failed" in r.getMessage()]
+    assert f"entry 1 of 2, {PRIMARY}:443" in record.getMessage()
+    assert "://" not in record.getMessage() and record.exc_info is None
+
+
+@pytest.mark.parametrize("code", [400, 413, 422])
+def test_an_input_rejection_ends_the_call_at_that_url(pair, code):
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(code)
+    provider = _provider()
+    for _ in range(2):
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            _embed(provider)
+        assert error.value.response.status_code == code
+    assert set(_hosts(pair)) == {PRIMARY}, "the input is at fault: the backup is never asked, the primary never rests"
+
+
+def test_a_trial_answered_with_an_input_rejection_leaves_the_url_up(pair):
+    answers = iter([httpx.Response(503), httpx.Response(400), httpx.Response(400)])
+    pair.handlers[PRIMARY] = lambda r: next(answers)
+    provider = _provider()
+    assert _embed(provider) == B
+    provider._clock.value += 1  # type: ignore[attr-defined]
+    for _ in range(2):  # the trial's 400 is an answer: the URL leads again and is asked first
+        with pytest.raises(httpx.HTTPStatusError):
+            _embed(provider)
+    assert _hosts(pair) == [PRIMARY, BACKUP, PRIMARY, PRIMARY]
+
+
+def test_a_zero_norm_answer_is_an_answer(pair):
+    pair.handlers[PRIMARY] = lambda r: _vectors([0.0] * DIM)
+    assert _embed(_provider()) is None
+    assert set(_hosts(pair)) == {PRIMARY}
+
+
+def test_a_failed_url_is_retried_after_its_cooldown_and_leads_again(pair, caplog):
+    answers = iter([httpx.Response(503)])
+    pair.handlers[PRIMARY] = lambda r: next(answers, None) or _vectors(A)
+    provider = _provider()
+    with caplog.at_level(logging.WARNING, logger="knowledge_base.embeddings"):
+        assert [_embed(provider), _embed(provider)] == [B, B]  # at once: the first URL is cooling
+        assert _hosts(pair) == [PRIMARY, BACKUP, BACKUP]
+        provider._clock.value += 1  # type: ignore[attr-defined]
+        assert [_embed(provider), _embed(provider)] == [A, A]
+    assert _hosts(pair)[3:] == [PRIMARY, PRIMARY]
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("an embedder URL failed" in m for m in messages) == 1
+    assert sum("an embedder URL answers again" in m for m in messages) == 1
+
+
+def test_every_url_failing_raises_the_error_that_asks_most_of_a_retry(pair):
+    def status(code):
+        return lambda r: httpx.Response(code)
+
+    cases = [
+        (_refused, _refused, httpx.ConnectError),  # the tie goes to the earliest attempt
+        (status(503), _refused, httpx.HTTPStatusError),
+        (_refused, status(401), httpx.HTTPStatusError),
+        (_timeout, _refused, httpx.ReadTimeout),
+        (status(503), status(502), httpx.HTTPStatusError),
+    ]
+    raised = []
+    for first, second, expected in cases:
+        pair.handlers[PRIMARY], pair.handlers[BACKUP] = first, second
+        with pytest.raises(expected) as error:
+            _embed(_provider())
+        raised.append(error.value)
+    assert raised[0].request.url.host == PRIMARY  # type: ignore[attr-defined]
+    assert [e.response.status_code for e in raised if isinstance(e, httpx.HTTPStatusError)] == [503, 401, 503]
+
+
+def _tokenizer(per_word: int, then=None):
+    """A llama-server: /tokenize counts *per_word* tokens a word plus the EOS; embeddings answer *then* or vector A."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/tokenize":
+            import json
+
+            words = len(json.loads(request.content)["content"].split())
+            return httpx.Response(200, json={"tokens": [0] * (per_word * words + 1)})
+        return then(request) if then else _vectors(A)
+
+    return handle
+
+
+def test_a_bounded_call_counts_and_embeds_at_one_url(pair):
+    """The first URL counts the text and fits it, then answers 503: the backup counts, cuts and embeds it all itself."""
+    import json
+
+    from knowledge_base.embeddings import embed_with_cuts
+
+    pair.handlers[PRIMARY] = _tokenizer(1, then=lambda r: httpx.Response(503))
+    pair.handlers[BACKUP] = _tokenizer(2, then=lambda r: _vectors(B))
+    provider = _provider(max_input_tokens=8)
+    vectors, cuts = embed_with_cuts(provider, ["one two three four five"], "m", DIM)
+    assert vectors == [B] and list(cuts) == [0], (
+        "11 tokens at the backup, 6 at the primary: it was counted at the backup"
+    )
+    sent = [
+        json.loads(r.content)["input"]
+        for r, host in zip(pair, pair.hosts(), strict=True)
+        if host == BACKUP and r.url.path == "/v1/embeddings"
+    ]
+    assert len(sent) == 1 and len(sent[0][0].split()) < 5, "and embedded there, cut"
+
+
+def test_a_split_fails_over_whole(pair):
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(503)
+    pair.handlers[BACKUP] = _tokenizer(2)
+    text = "one two three four five six seven eight nine"
+    (pieces,) = _provider(max_input_tokens=8).split([text])
+    assert len(pieces) > 1 and "".join(pieces) == text
+    counted = {host for r, host in zip(pair, pair.hosts(), strict=True) if r.url.path == "/tokenize"}
+    assert counted == {PRIMARY, BACKUP}
+
+
+def test_a_url_without_tokenize_fails_over(pair):
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(404)
+    pair.handlers[BACKUP] = _tokenizer(1)
+    assert _provider(max_input_tokens=8).split(["one two"]) == [["one two"]]
+    assert PRIMARY in _hosts(pair) and BACKUP in _hosts(pair)
+
+
+def test_kb_local_errors_never_fail_over(pair, caplog):
+    from knowledge_base.exceptions import ValidationError
+
+    # An embedding input nothing fits in: the same at every URL.
+    pair.handlers[PRIMARY] = pair.handlers[BACKUP] = _tokenizer(1)
+    provider = _provider(max_input_tokens=1)
+    with (
+        caplog.at_level(logging.WARNING, logger="knowledge_base.embeddings"),
+        pytest.raises(ValidationError, match="not even one character"),
+    ):
+        _embed(provider, "one two")
+    assert set(_hosts(pair)) == {PRIMARY}
+    assert not [r for r in caplog.records if "embedder URL" in r.getMessage()]
+
+
+def test_a_kb_local_error_on_a_due_trial_leaves_the_url_due(pair):
+    from knowledge_base.exceptions import ValidationError
+
+    refuse_once = iter([httpx.Response(503)])
+
+    def primary(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/tokenize" and (answer := next(refuse_once, None)):
+            return answer
+        return _tokenizer(1)(request)
+
+    pair.handlers[PRIMARY], pair.handlers[BACKUP] = primary, _tokenizer(1)
+    provider = _provider(max_input_tokens=1)
+    with pytest.raises(ValidationError):  # the primary's count fails over; nothing fits at the backup either
+        _embed(provider, "one two")
+    due = provider._health.retry_at(0)  # type: ignore[attr-defined]
+    provider._clock.value += 1  # type: ignore[attr-defined]
+    with pytest.raises(ValidationError):  # the trial at the primary: nothing fits, a KB-local error
+        _embed(provider, "one two")
+    assert provider._health.retry_at(0) == due, "the claim was given back"  # type: ignore[attr-defined]
+
+
+def test_an_undeclared_entry_keeps_the_floor(pair, fake_dns):
+    from knowledge_base.embeddings import OpenAICompatProvider
+    from knowledge_base.exceptions import RequestFloorError
+
+    fake_dns["undeclared.example.test"] = ["100.64.0.10"]
+    pair.handlers[PRIMARY] = _refused
+    provider = OpenAICompatProvider(f"https://{PRIMARY}", None, fallbacks=("https://undeclared.example.test",))
+    with pytest.raises(RequestFloorError):
+        _embed(provider)
+    assert "undeclared.example.test" not in _hosts(pair)
+
+
+def test_one_url_behaves_as_before(pair, caplog):
+    from knowledge_base.embeddings import OpenAICompatProvider
+
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(503)
+    provider = OpenAICompatProvider(f"https://{PRIMARY}")
+    assert provider._health is None  # type: ignore[attr-defined]
+    assert provider._http.timeout == httpx.Timeout(120)  # type: ignore[attr-defined]
+    with caplog.at_level(logging.WARNING, logger="knowledge_base.embeddings"):
+        for _ in range(2):
+            with pytest.raises(httpx.HTTPStatusError):
+                _embed(provider)
+    assert _hosts(pair) == [PRIMARY, PRIMARY] and not caplog.records
+
+
+def test_the_declared_list_reaches_every_embedding_path(pair, tmp_path):
+    from knowledge_base.db import get_active_space, open_declared_db
+    from knowledge_base.embed_swap import declared_provider_config
+    from knowledge_base.embeddings import embed_query
+    from knowledge_base.ingest import _embed_with_config
+
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(503)
+    conn = open_declared_db(tmp_path / "kb.db")
+    space = get_active_space(conn)
+    assert space is not None
+    cfg = declared_provider_config(conn, space)
+    assert cfg.fallbacks == (f"https://{BACKUP}",)
+    assert embed_query("q", "", "m", DIM, _provider_cfg=cfg) == B
+    vectors, _cuts = _embed_with_config(conn, ["hello"])
+    assert vectors == [B]
+    conn.close()
