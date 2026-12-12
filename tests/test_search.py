@@ -227,6 +227,18 @@ def test_search_hybrid_reports_a_lexical_hit_for_an_identifier(tmp_path):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
+def test_search_hybrid_keeps_the_rare_term_chunk_above_a_stopword_only_chunk(tmp_path):
+    # The stopword chunk is ingested first, so it heads the (constant-embedding) vec leg's ties and also enters the FTS
+    # leg through "the": only the rare term can put the other chunk first.
+    conn = _store_with(tmp_path, "The the the the.", "The attention head weighs tokens.", "Rivers flow to the sea.")
+
+    results = search(conn, "the attention", mode="hybrid")
+
+    assert "attention" in results[0].content
+    assert results[0].match_type == "hybrid"
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
 @pytest.mark.parametrize("mode", ["fts", "hybrid"])
 def test_search_surfaces_a_missing_fts_index(tmp_path, mode):
     conn = _store_with(tmp_path, _IDENTIFIERS)
