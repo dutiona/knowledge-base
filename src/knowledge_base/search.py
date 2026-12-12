@@ -55,9 +55,6 @@ FOLDER_BOOST_MIN_DISTANCE = 1e-6
 # Over-fetch multiplier: fetch more candidates than top_k for RRF merge quality
 SEARCH_OVERFETCH_MULTIPLIER = 3
 
-# Strategy-filtered searches need even more over-fetching
-STRATEGY_OVERFETCH_MULTIPLIER = 5
-
 # Folder boost window: consider this many top results for re-ranking
 BOOST_WINDOW_MULTIPLIER = 2
 
@@ -71,25 +68,34 @@ VALID_SOURCE_TYPES = frozenset({"pdf", "markdown", "code", "web", "note", "figur
 VALID_CHUNK_STRATEGIES = frozenset({"mechanical", "semantic"})
 
 
+def _eligibility(source_type: str | None, chunk_strategy: str | None) -> tuple[str, list[str]]:
+    """The SQL condition on ``chunks`` a candidate must pass, with its parameters; ``("", [])`` without a filter."""
+    given = [
+        (column, value) for column, value in (("source_type", source_type), ("chunk_strategy", chunk_strategy)) if value
+    ]
+    return " AND ".join(f"{column} = ?" for column, _ in given), [value for _, value in given]
+
+
 def _fts_search(
     conn: sqlite3.Connection,
     query: str,
     limit: int,
+    source_type: str | None = None,
     chunk_strategy: str | None = None,
 ) -> list[tuple[int, float]]:
     """BM25 full-text search. Returns (chunk_id, bm25_score) pairs.
 
-    When *chunk_strategy* is given, only chunks matching that strategy are
-    returned (requires the ``chunk_strategy`` column on ``chunks``).
+    Only chunks passing *source_type* and *chunk_strategy* are returned.
     """
-    if chunk_strategy is not None:
+    condition, params = _eligibility(source_type, chunk_strategy)
+    if condition:
         rows = conn.execute(
-            "SELECT c.id AS rowid, bm25(chunks_fts) AS score"
+            "SELECT c.id AS rowid, bm25(chunks_fts) AS score"  # noqa: S608  # the condition is built from fixed column names
             " FROM chunks_fts"
             " JOIN chunks c ON c.id = chunks_fts.rowid"
-            " WHERE chunks_fts MATCH ? AND c.chunk_strategy = ?"
+            f" WHERE chunks_fts MATCH ? AND {condition}"
             " ORDER BY score LIMIT ?",
-            (query, chunk_strategy, limit),
+            (query, *params, limit),
         ).fetchall()
     else:
         rows = conn.execute(
@@ -104,11 +110,20 @@ def _vec_search(
     query_embedding: list[float],
     limit: int,
     table_name: str,
+    source_type: str | None = None,
+    chunk_strategy: str | None = None,
 ) -> list[tuple[int, float]]:
-    """Vector similarity search in *table_name*. Returns (chunk_id, distance) pairs."""
+    """Vector similarity search in *table_name*. Returns (chunk_id, distance) pairs.
+
+    Only chunks passing *source_type* and *chunk_strategy* are returned.
+    """
+    condition, params = _eligibility(source_type, chunk_strategy)
+    # sqlite-vec applies a rowid IN during the KNN, so LIMIT counts eligible rows; a JOIN would filter after the
+    # LIMIT. Every vec writer stores rowid = chunk_id, and the subquery binds no id list (no variable limit).
+    eligible = f" AND rowid IN (SELECT id FROM chunks WHERE {condition})" if condition else ""  # noqa: S608  # fixed column names
     rows = conn.execute(
-        f"SELECT chunk_id, distance FROM [{table_name}] WHERE embedding MATCH ? ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier, not user input
-        (_serialize_f32(query_embedding), limit),
+        f"SELECT chunk_id, distance FROM [{table_name}] WHERE embedding MATCH ?{eligible} ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier and fixed column names, not user input
+        (_serialize_f32(query_embedding), *params, limit),
     ).fetchall()
     return [(row["chunk_id"], row["distance"]) for row in rows]
 
@@ -218,6 +233,7 @@ def search(
             meaning.
         top_k: Number of results to return.
         source_type: Filter by source type (pdf, markdown, code, web, note, figure).
+            Filters are applied inside both retrieval legs, before fusion.
         mode: 'hybrid' (default), 'fts' (keyword only), 'vec' (semantic only).
         keyword_prefilter: Match the FTS leg on at most 5 intent keywords,
             with stopwords and filler stripped, instead of every word of the
@@ -271,9 +287,6 @@ def search(
             queried = dict(active if active is not None else require_active_space(conn))
         query_provider_cfg = declared_provider_config(conn, queried)
 
-    # Strategy filtering: only apply when the caller explicitly requests it.
-    strategy_fetch_limit = fetch_limit * STRATEGY_OVERFETCH_MULTIPLIER if chunk_strategy else fetch_limit
-
     fts_results: list[tuple[int, float]] = []
     vec_results: list[tuple[int, float]] = []
     query_embedding: list[float] | None = None
@@ -285,7 +298,7 @@ def search(
         else:
             fts_query = compile_fts_query(query)
         if fts_query:
-            fts_results = _fts_search(conn, fts_query, strategy_fetch_limit, chunk_strategy=chunk_strategy)
+            fts_results = _fts_search(conn, fts_query, fetch_limit, source_type, chunk_strategy)
 
     if queried is not None:
         base_dim = queried["matryoshka_base_dim"]
@@ -299,23 +312,9 @@ def search(
         if query_embedding is not None and base_dim:
             query_embedding = truncate_embedding(query_embedding, queried["dim"])
         if query_embedding is not None:
-            vec_results = _vec_search(conn, query_embedding, strategy_fetch_limit, table_name=queried["table_name"])
-
-    # --- chunk_strategy filter (pre-RRF) ---
-    if chunk_strategy:
-        # Filter both result sets by joining against chunks table (batched
-        # to stay under SQLite's 999 variable limit for large candidate sets)
-        all_candidate_ids = list({cid for cid, _ in fts_results} | {cid for cid, _ in vec_results})
-        if all_candidate_ids:
-            valid_rows = _batched_select(
-                conn,
-                "SELECT id FROM chunks WHERE id IN ({ph}) AND chunk_strategy = ?",
-                all_candidate_ids,
-                extra_params=[chunk_strategy],
+            vec_results = _vec_search(
+                conn, query_embedding, fetch_limit, queried["table_name"], source_type, chunk_strategy
             )
-            valid_ids = {row["id"] for row in valid_rows}
-            fts_results = [(cid, s) for cid, s in fts_results if cid in valid_ids]
-            vec_results = [(cid, s) for cid, s in vec_results if cid in valid_ids]
 
     # Merge
     if mode == "hybrid" and fts_results and vec_results:
@@ -348,29 +347,7 @@ def search(
         try:
             from .reranker import rerank as rerank_fn
 
-            # Pre-filter rerank pool by source_type and chunk_strategy so
-            # we don't waste reranker budget on candidates that will be
-            # excluded in the final fetch.  Filter in Python using the
-            # chunk metadata we already need to fetch for content anyway.
-            pool_ids = [cid for cid, _ in ranked]
-            if (source_type or chunk_strategy) and pool_ids:
-                rows = _batched_select(
-                    conn,
-                    "SELECT id, source_type, chunk_strategy FROM chunks WHERE id IN ({ph})",
-                    pool_ids,
-                )
-                valid_ids: set[int] = set()
-                for row in rows:
-                    if source_type and row["source_type"] != source_type:
-                        continue
-                    if chunk_strategy and row["chunk_strategy"] != chunk_strategy:
-                        continue
-                    valid_ids.add(row["id"])
-                rerank_candidates = [(cid, s) for cid, s in ranked if cid in valid_ids][:rerank_top_n]
-            else:
-                rerank_candidates = ranked[:rerank_top_n]
-
-            rerank_cids = [cid for cid, _ in rerank_candidates]
+            rerank_cids = [cid for cid, _ in ranked[:rerank_top_n]]
             if rerank_cids:
                 contents = _fetch_chunk_contents(conn, rerank_cids)
                 fetchable_cids = [cid for cid in rerank_cids if cid in contents]
@@ -402,23 +379,11 @@ def search(
     if not chunk_ids:
         return []
 
-    # Fetch chunk details
-    placeholders = ",".join("?" * len(chunk_ids))
-    type_filter = ""
-    params: list = list(chunk_ids)
-    if source_type:
-        type_filter = " AND source_type = ?"
-        params.append(source_type)
-    strategy_filter = ""
-    if chunk_strategy:
-        strategy_filter = " AND chunk_strategy = ?"
-        params.append(chunk_strategy)
-
-    rows = conn.execute(
-        f"SELECT id, content, source_type, source_uri, chunk_index"  # noqa: S608  # trusted internal identifier, not user input
-        f" FROM chunks WHERE id IN ({placeholders}){type_filter}{strategy_filter}",
-        params,
-    ).fetchall()
+    # No filter here: the legs returned only eligible chunks, and a leg that lost its predicate shows up as a
+    # wrong-type hit instead of a silent under-fill (how #423 hid).
+    rows = _batched_select(
+        conn, "SELECT id, content, source_type, source_uri, chunk_index FROM chunks WHERE id IN ({ph})", chunk_ids
+    )
 
     # Build lookup
     chunk_map = {row["id"]: row for row in rows}

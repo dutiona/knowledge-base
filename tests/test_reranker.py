@@ -365,10 +365,10 @@ def test_rerank_preserves_result_count(tmp_path):
 def test_rerank_tiering_with_source_type_filter(tmp_path):
     """Filtered pool: reranked hits stay above the filter-passing tail (#387).
 
-    With a source_type filter, only filter-passing candidates reach the
-    reranker; filter-failing tail chunks are dropped at the final fetch. A
-    poor cross-encoder score must not sink the reranked hits below the
-    surviving tail.
+    With a source_type filter, filter-failing chunks never become
+    candidates, so only filter-passing ones reach the reranker or the tail.
+    A poor cross-encoder score must not sink the reranked hits below the
+    filter-passing tail.
     """
     conn = _setup_db(tmp_path)
     # 3 pdf chunks (graded relevance) + 2 markdown decoys that rank well

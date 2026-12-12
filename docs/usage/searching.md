@@ -190,7 +190,7 @@ Restrict results to a specific content type:
 
 Valid source types: `pdf`, `markdown`, `code`, `web`, `note`, `figure`.
 
-Filtering is applied after RRF merging, which means the final result count may be less than `top_k` if many top results are of other types.
+Filters apply inside both retrieval legs, before fusion, so a filtered search returns `top_k` results whenever that many matching chunks exist.
 
 ## Result Format
 
