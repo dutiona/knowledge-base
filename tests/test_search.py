@@ -5,12 +5,13 @@ from unittest.mock import patch
 
 import pytest
 
-from knowledge_base.db import get_connection, init_schema
+from knowledge_base.db import get_connection, init_schema, insert_chunk_vec
+from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
 from knowledge_base.search import search, _rrf_merge
-from tests.declared_env import TEST_EMBED_DIM
+from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 
 def _fake_embed_single(text, model="bge-m3", **_kwargs):
@@ -457,3 +458,39 @@ def test_an_unknown_space_is_refused_with_its_reason(tmp_path):
         pytest.raises(ToolError, match="nope"),
     ):
         search_index("q", space_name="nope")
+
+
+def _chunk(conn, content, source_type="pdf", chunk_strategy="mechanical", source_uri=None) -> int:
+    (chunk_id,) = conn.execute(
+        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy)"
+        " VALUES (?, ?, ?, ?, 0, ?) RETURNING id",
+        (content, content, source_type, source_uri or f"/{content}/doc.{source_type}", chunk_strategy),
+    ).fetchone()
+    conn.commit()
+    return chunk_id
+
+
+_QUERY_VECTOR = [1.0] + [0.0] * (TEST_EMBED_DIM - 1)
+
+
+def test_vec_search_queries_the_space_it_embedded_for(tmp_path, stub_document_embedder):
+    """A promotion between the query embedding and the vec leg must not switch the table the leg reads."""
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+    y = _chunk(conn, "y")
+    x = _chunk(conn, "x")
+    insert_chunk_vec(conn, y, _QUERY_VECTOR)
+    second = create_space(conn, "second", TEST_EMBED_MODEL, TEST_EMBED_DIM)
+    insert_chunk_vec(conn, x, _QUERY_VECTOR, table_name=second["table_name"])
+    conn.commit()
+
+    def _promote_while_embedding(texts, model=None, expected_dim=None):
+        other = get_connection(tmp_path / "test.db")
+        other.execute("UPDATE embed_spaces SET status = 'deprecated' WHERE status = 'active'")
+        other.execute("UPDATE embed_spaces SET status = 'active' WHERE name = 'second'")
+        other.commit()
+        other.close()
+        return [_QUERY_VECTOR for _ in texts]
+
+    stub_document_embedder.answer = _promote_while_embedding
+    assert [r.chunk_id for r in search(conn, "q", mode="vec")] == [y]

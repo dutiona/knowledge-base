@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from .db import (
     _batched_select,
     get_active_space,
-    get_vec_table_name,
     require_active_space,
     space_query_instruction,
 )
@@ -104,12 +103,11 @@ def _vec_search(
     conn: sqlite3.Connection,
     query_embedding: list[float],
     limit: int,
-    table_name: str | None = None,
+    table_name: str,
 ) -> list[tuple[int, float]]:
-    """Vector similarity search. Returns (chunk_id, distance) pairs."""
-    vec_table = table_name or get_vec_table_name(conn)
+    """Vector similarity search in *table_name*. Returns (chunk_id, distance) pairs."""
     rows = conn.execute(
-        f"SELECT chunk_id, distance FROM [{vec_table}] WHERE embedding MATCH ? ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier, not user input
+        f"SELECT chunk_id, distance FROM [{table_name}] WHERE embedding MATCH ? ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier, not user input
         (_serialize_f32(query_embedding), limit),
     ).fetchall()
     return [(row["chunk_id"], row["distance"]) for row in rows]
@@ -263,13 +261,11 @@ def search(
     # checked before either leg runs. folder_summaries_vec is always at the active space's dim, so the
     # folder boost applies only when the active space is queried. fts mode resolves and checks nothing.
     queried: dict | None = None
-    vec_table: str | None = None
     skip_folder_boost = False
     if mode in ("hybrid", "vec"):
         active = get_active_space(conn)
         if space_name:
             queried = get_space(conn, space_name)
-            vec_table = queried["table_name"]
             skip_folder_boost = active is None or queried["name"] != active["name"]
         else:
             queried = dict(active if active is not None else require_active_space(conn))
@@ -303,7 +299,7 @@ def search(
         if query_embedding is not None and base_dim:
             query_embedding = truncate_embedding(query_embedding, queried["dim"])
         if query_embedding is not None:
-            vec_results = _vec_search(conn, query_embedding, strategy_fetch_limit, table_name=vec_table)
+            vec_results = _vec_search(conn, query_embedding, strategy_fetch_limit, table_name=queried["table_name"])
 
     # --- chunk_strategy filter (pre-RRF) ---
     if chunk_strategy:
