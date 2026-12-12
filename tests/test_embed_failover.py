@@ -333,6 +333,29 @@ def test_a_failed_url_is_retried_after_its_cooldown_and_leads_again(pair, caplog
     assert sum("an embedder URL answers again" in m for m in messages) == 1
 
 
+@pytest.mark.parametrize("failures", [7, 8, 1024, 1025, 10**6])
+def test_the_cooldown_saturates_at_sixty_seconds_however_long_the_outage(failures):
+    assert _delay(failures) == 60.0
+
+
+def test_the_backup_keeps_serving_through_an_outage_longer_than_the_float_exponent_range(pair):
+    """1,025 failures in a row raised OverflowError (2.0 ** 1024) before the cap applied, and with it every call."""
+    primary_up = False
+    pair.handlers[PRIMARY] = lambda r: _vectors(A) if primary_up else _refused(r)
+    provider = _provider()
+    for _ in range(1101):  # past 1,100 calls, one per due trial: each fails the primary and is served by the backup
+        assert _embed(provider) == B
+        provider._clock.value += 60  # type: ignore[attr-defined]
+    health = provider._health  # type: ignore[attr-defined]
+    assert health is not None
+    assert health.failures(0) > 1024 and health.retry_at(0) is not None
+
+    primary_up = True
+    assert _embed(provider) == A, "the trial finds the primary back"
+    assert health.failures(0) == 0 and health.retry_at(0) is None
+    assert _embed(provider) == A, "and it leads again"
+
+
 def test_every_url_failing_raises_the_error_that_asks_most_of_a_retry(pair):
     def status(code):
         return lambda r: httpx.Response(code)
