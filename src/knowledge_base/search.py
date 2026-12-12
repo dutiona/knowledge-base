@@ -215,13 +215,15 @@ def search(
 
     Args:
         conn: Open SQLite connection to the knowledge-base DB.
-        query: Natural language search query.
+        query: Natural language search query. Its words are matched as plain
+            terms (OR-joined, ranked by BM25); FTS5 operators have no special
+            meaning.
         top_k: Number of results to return.
         source_type: Filter by source type (pdf, markdown, code, web, note, figure).
         mode: 'hybrid' (default), 'fts' (keyword only), 'vec' (semantic only).
-        keyword_prefilter: Extract intent keywords for FTS leg instead of
-            using the raw query. Reduces noise from stopwords and context-
-            specific filler. Only affects hybrid and fts modes.
+        keyword_prefilter: Match the FTS leg on at most 5 intent keywords,
+            with stopwords and filler stripped, instead of every word of the
+            query. Only affects hybrid and fts modes.
         chunk_strategy: Filter by chunk strategy ('mechanical' or 'semantic').
             None (default) returns all chunks regardless of strategy.
         space_name: Search against a specific embedding space instead of the

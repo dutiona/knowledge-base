@@ -209,11 +209,11 @@ errors (see Surfaces); while the embedder is down, `mode="fts"` still answers.
 
 | Parameter        | Type          | Required | Default    | Description                                                                  |
 | ---------------- | ------------- | -------- | ---------- | ---------------------------------------------------------------------------- |
-| `query`          | `str`         | yes      | --         | Natural language search query                                                |
+| `query`          | `str`         | yes      | --         | Natural language search query; its words are matched as plain terms (FTS5 operators have no special meaning) |
 | `top_k`          | `int`         | no       | `10`       | Number of results to return                                                  |
 | `source_type`    | `str \| None` | no       | `None`     | Filter results by type (`pdf`, `markdown`, `code`, `web`, `note`, `figure`)  |
 | `mode`           | `str`         | no       | `"hybrid"` | Search mode: `hybrid`, `fts` (keyword only), `vec` (semantic only)           |
-| `keyword_prefilter` | `bool`     | no       | `false`    | Match FTS on intent keywords extracted from the query instead of the raw query (strips stopwords and filler from verbose queries) |
+| `keyword_prefilter` | `bool`     | no       | `false`    | Match FTS on at most 5 intent keywords extracted from the query, with stopwords and filler stripped, instead of every word of the query |
 | `chunk_strategy` | `str \| None` | no       | `None`     | Filter by chunking strategy (`mechanical` or `semantic`). None returns all.  |
 | `space_name`     | `str \| None` | no       | `None`     | Search a specific embedding space instead of the active one; one the declared endpoint cannot serve is refused naming the field. |
 | `rerank`         | `bool`        | no       | `false`    | Enable cross-encoder reranking. Needs the reranker installed on the server; without it, results come back in fused order (`match_type` is not `reranked`). |

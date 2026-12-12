@@ -32,13 +32,13 @@ def search_index(
     """Search the knowledge base using hybrid semantic + keyword search.
 
     Args:
-        query: Natural language search query.
+        query: Natural language search query. Its words are matched as plain terms:
+            FTS5 operators have no special meaning and punctuation cannot break it.
         top_k: Number of results to return (default 10).
         source_type: Filter results by type (pdf, markdown, code, web, note, figure).
         mode: Search mode - 'hybrid' (default), 'fts' (keyword only), 'vec' (semantic only).
-        keyword_prefilter: Extract intent keywords for FTS matching instead of
-            using the raw query. Improves precision for verbose natural language
-            queries by stripping stopwords and filler. Default false.
+        keyword_prefilter: Match FTS on at most 5 intent keywords, with stopwords
+            and filler stripped, instead of every word of the query. Default false.
         chunk_strategy: Filter by chunking strategy ('mechanical' or 'semantic').
             None (default) returns all chunks regardless of strategy.
         space_name: Search a specific embedding space instead of the active one.
