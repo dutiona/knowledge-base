@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import posixpath
 import sqlite3
@@ -18,7 +17,7 @@ from .db import (
 from .embed_swap import declared_provider_config, get_space
 from .embeddings import embed_query, truncate_embedding
 from .exceptions import ValidationError
-from .keywords import build_fts_query, extract_keywords
+from .keywords import build_fts_query, compile_fts_query, extract_keywords
 from .utils import serialize_f32 as _serialize_f32
 
 logger = logging.getLogger(__name__)
@@ -216,13 +215,15 @@ def search(
 
     Args:
         conn: Open SQLite connection to the knowledge-base DB.
-        query: Natural language search query.
+        query: Natural language search query. Its words are matched as plain
+            terms (OR-joined, ranked by BM25); FTS5 operators have no special
+            meaning.
         top_k: Number of results to return.
         source_type: Filter by source type (pdf, markdown, code, web, note, figure).
         mode: 'hybrid' (default), 'fts' (keyword only), 'vec' (semantic only).
-        keyword_prefilter: Extract intent keywords for FTS leg instead of
-            using the raw query. Reduces noise from stopwords and context-
-            specific filler. Only affects hybrid and fts modes.
+        keyword_prefilter: Match the FTS leg on at most 5 intent keywords,
+            with stopwords and filler stripped, instead of every word of the
+            query. Only affects hybrid and fts modes.
         chunk_strategy: Filter by chunk strategy ('mechanical' or 'semantic').
             None (default) returns all chunks regardless of strategy.
         space_name: Search against a specific embedding space instead of the
@@ -244,6 +245,8 @@ def search(
     Raises:
         ValidationError: If mode, source_type, or chunk_strategy are invalid,
             or top_k is not in [1, MAX_TOP_K].
+        sqlite3.OperationalError: If the full-text index is unusable (for
+            example ``chunks_fts`` is missing).
     """
     if mode not in VALID_MODES:
         raise ValidationError(f"mode must be one of {sorted(VALID_MODES)}, got {mode!r}")
@@ -284,11 +287,9 @@ def search(
             keywords = extract_keywords(query)
             fts_query = build_fts_query(keywords)
         else:
-            fts_query = query
+            fts_query = compile_fts_query(query)
         if fts_query:
-            # FTS query syntax error — skip FTS leg
-            with contextlib.suppress(sqlite3.OperationalError):
-                fts_results = _fts_search(conn, fts_query, strategy_fetch_limit, chunk_strategy=chunk_strategy)
+            fts_results = _fts_search(conn, fts_query, strategy_fetch_limit, chunk_strategy=chunk_strategy)
 
     if queried is not None:
         base_dim = queried["matryoshka_base_dim"]

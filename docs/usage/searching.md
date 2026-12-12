@@ -18,7 +18,7 @@ Both legs over-fetch 3x the requested `top_k` results, then RRF merges them into
 
 ## FTS-Only Mode
 
-Keyword search only. Uses FTS5 BM25 scoring. Useful when you want exact term matching without semantic expansion.
+Keyword search only. Uses FTS5 BM25 scoring. Useful when you want term matching without semantic expansion.
 
 ```json
 {
@@ -27,7 +27,9 @@ Keyword search only. Uses FTS5 BM25 scoring. Useful when you want exact term mat
 }
 ```
 
-If the FTS query contains syntax errors (e.g., unbalanced quotes), the FTS leg silently returns zero results rather than raising an error.
+The query is matched as plain terms: each whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for any chunk holding at least one of the three words (a phrase can no longer be required), and an unbalanced quote or a `?` cannot break the query. The tokenizer still drops punctuation inside a term, so `C++` also matches a chunk that only contains `C`.
+
+When the FTS leg runs, a broken full-text index (for example a missing `chunks_fts` table) is an error, not an empty result. A blank query, or one whose every keyword `keyword_prefilter` strips, never runs it.
 
 ## Vec-Only Mode
 
@@ -47,11 +49,11 @@ Semantic search only. Embeds the query and finds the nearest neighbors by cosine
 
 RRF merges ranked lists without requiring score normalization. For each result at 1-based rank `r`, its RRF contribution is `1 / (k + r)` where `k = 60`. Results appearing in both FTS and vec lists accumulate scores from both, pushing them higher in the merged ranking.
 
-If only one leg returns results (e.g., FTS query syntax error causes FTS to return nothing), the other leg's results are used directly with RRF-style scoring.
+If only one leg returns results (e.g., no chunk shares a word with the query), the other leg's results are used directly with RRF-style scoring. A broken full-text index is not such a case: whenever the FTS leg runs, the search fails, in hybrid mode too, instead of leaving a vector-only answer.
 
 ## Keyword Pre-filter
 
-When `keyword_prefilter` is set to `true`, the search engine extracts high-level intent keywords from the query before running the FTS5 leg. This strips stopwords, context-specific filler, and query phrasing artifacts, producing a focused OR query of content terms.
+By default every word of the query reaches the FTS5 leg. When `keyword_prefilter` is set to `true`, the search engine instead extracts high-level intent keywords from the query before running that leg. This strips stopwords, context-specific filler, and query phrasing artifacts, and keeps at most 5 content terms.
 
 This is based on research from **Agentic Plan Caching** (Zhang et al., Stanford, NeurIPS 2025, arXiv:2506.14852, §3.2): keyword-based matching on extracted intent outperforms full-query semantic similarity for identifying relevant documents. Full queries overemphasize entity names and context-specific details rather than broader intent — their Figure 3 shows lower false positive AND false negative rates with keyword extraction at all similarity thresholds.
 
@@ -75,7 +77,7 @@ The above query extracts keywords like `rust`, `error`, `async`, `practices` and
 **When NOT to use:**
 
 - Short, precise queries ("ResNet-50 ImageNet accuracy") — these are already mostly keywords
-- FTS-only mode with exact term requirements — the raw query gives more control
+- FTS-only mode where every word should count — the prefilter drops stopwords and keeps at most 5 terms
 
 ## Folder Context Boosting
 

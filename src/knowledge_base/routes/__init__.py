@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import sqlite3
 from collections.abc import Callable
 from typing import TypeVar
 
@@ -48,7 +49,8 @@ def tool(mcp: FastMCP) -> Callable[[F], F]:
     """Register a tool on *mcp* through the call boundary: every call ends with no transaction open (#597).
 
     A ``KnowledgeBaseError`` the tool lets through becomes a tool error carrying its message (#598), so no tool
-    returns a failure as a result.
+    returns a failure as a result. So does an ``OperationalError`` naming ``chunks_fts``: a missing or broken
+    full-text index reads as one sentence, never as SQLite's text (#319).
 
     The boundary runs on the tool's own thread, where its connection lives. A call that raises leaves no partial
     write for that thread's next commit and no write lock against other threads; a call that returns with a
@@ -63,6 +65,11 @@ def tool(mcp: FastMCP) -> Callable[[F], F]:
             except KnowledgeBaseError as e:  # a domain refusal reads as its own text on both hubs (#543 D6, #598)
                 _end_open_transaction()
                 raise ToolError(str(e)) from e
+            except sqlite3.OperationalError as e:
+                _end_open_transaction()
+                if "chunks_fts" not in str(e):  # a lock or any other database failure is not the index's to explain
+                    raise
+                raise ToolError("the full-text index is unusable") from e
             except BaseException:
                 _end_open_transaction()
                 raise

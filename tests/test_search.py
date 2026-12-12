@@ -1,5 +1,6 @@
 """Tests for hybrid search (embeddings mocked)."""
 
+import sqlite3
 from unittest.mock import patch
 
 import pytest
@@ -14,6 +15,17 @@ from tests.declared_env import TEST_EMBED_DIM
 
 def _fake_embed_single(text, model="bge-m3", **_kwargs):
     return [0.1] * TEST_EMBED_DIM
+
+
+def _store_with(tmp_path, *texts):
+    """A store holding one markdown document per text (real chunks and ``chunks_fts``)."""
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+    for i, text in enumerate(texts):
+        doc = tmp_path / f"doc{i}.md"
+        doc.write_text(text + "\n")
+        ingest_file(conn, doc)
+    return conn
 
 
 def test_rrf_merge():
@@ -121,8 +133,8 @@ def test_search_keyword_prefilter_stopword_only_query(tmp_path):
         mode="hybrid",
         keyword_prefilter=True,
     )
-    # Should not crash — vec leg provides results even if FTS leg is empty
-    assert isinstance(results, list)
+    assert results
+    assert {r.match_type for r in results} == {"vec"}
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -144,6 +156,103 @@ def test_search_fts_with_keyword_prefilter(tmp_path):
         keyword_prefilter=True,
     )
     assert len(results) >= 1
+
+
+# --- the query is compiled into valid FTS5 (#319, #427) ---
+
+_IDENTIFIERS = "Compiled with C++ and trained as ResNet-50. Attention is naïve about Gödel."
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    "query",
+    ["C++", "ResNet-50", "attention?", "what is attention", "naive godel", "AND OR NOT attention", "attention*"],
+)
+def test_search_fts_finds_a_query_that_is_not_fts5_grammar(tmp_path, query):
+    conn = _store_with(tmp_path, _IDENTIFIERS)
+
+    results = search(conn, query, mode="fts")
+
+    assert [r.match_type for r in results] == ["fts"]
+    assert "ResNet-50" in results[0].content
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_search_fts_an_unbalanced_quote_finds_its_document(tmp_path):
+    conn = _store_with(tmp_path, "An unbalanced bracket is not a quote.", "Unrelated text about rivers.")
+
+    results = search(conn, '"unbalanced quote', mode="fts")
+
+    assert [r.match_type for r in results] == ["fts"]
+    assert "unbalanced" in results[0].content
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("query", ["(", '"', "^", "a*", "col:foo", "NEAR(a b)", "a\x00b", "\x00", "?!.,;"])
+def test_search_fts_raises_nothing_for_a_hostile_query(tmp_path, query):
+    conn = _store_with(tmp_path, _IDENTIFIERS)
+
+    assert isinstance(search(conn, query, mode="fts"), list)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_search_fts_raises_nothing_for_any_bmp_code_point(tmp_path):
+    conn = _store_with(tmp_path, _IDENTIFIERS)
+
+    for code in range(0x10000):
+        if 0xD800 <= code <= 0xDFFF:  # a lone surrogate cannot be bound as a parameter
+            continue
+        char = chr(code)
+        search(conn, char, mode="fts")
+        search(conn, f"a{char}b {char}", mode="fts")
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_search_fts_ranks_the_rare_term_above_stopword_filler(tmp_path):
+    filler = [f"What is the thing number {i}? It is the one that is what it is." for i in range(8)]
+    conn = _store_with(tmp_path, *filler, "The attention head weighs tokens.")
+
+    results = search(conn, "what is the attention", mode="fts")
+
+    assert "attention" in results[0].content
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_search_hybrid_reports_a_lexical_hit_for_an_identifier(tmp_path):
+    conn = _store_with(tmp_path, _IDENTIFIERS)
+
+    results = search(conn, "C++", mode="hybrid")
+
+    assert [r.match_type for r in results] == ["hybrid"]
+
+
+def test_search_hybrid_keeps_the_rare_term_chunk_above_a_stopword_only_chunk(tmp_path, stub_document_embedder):
+    # Strictly separated scores: the vectors make the attention chunk the only near neighbour of the query, so no tie
+    # order decides the result.
+    stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [
+        [1.0 if "attention" in t else 0.0, 0.0 if "attention" in t else 1.0]
+        + [0.0] * ((expected_dim or TEST_EMBED_DIM) - 2)
+        for t in texts
+    ]
+    conn = _store_with(tmp_path, "The the the the.", "The attention head weighs tokens.", "Rivers flow to the sea.")
+
+    fts = search(conn, "the attention", mode="fts")
+    hybrid = search(conn, "the attention", mode="hybrid")
+
+    assert len(fts) == 3  # OR: a chunk holding only "the" is a lexical hit, ranked below the rare term's
+    assert "attention" in fts[0].content
+    assert "attention" in hybrid[0].content
+    assert hybrid[0].match_type == "hybrid"
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("mode", ["fts", "hybrid"])
+def test_search_surfaces_a_missing_fts_index(tmp_path, mode):
+    conn = _store_with(tmp_path, _IDENTIFIERS)
+    conn.execute("DROP TABLE chunks_fts")
+
+    with pytest.raises(sqlite3.OperationalError, match="chunks_fts"):
+        search(conn, "attention", mode=mode)
 
 
 # --- chunk_strategy filter tests ---
@@ -265,6 +374,54 @@ def test_search_index_tool_raises_a_tool_error(tmp_path):
         pytest.raises(ToolError, match="mode must be one of"),
     ):
         search_index("test", mode="invalid")
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("mode", ["fts", "hybrid"])
+def test_search_index_reports_a_missing_fts_index_as_a_tool_error(tmp_path, mode):
+    from fastmcp.exceptions import ToolError
+
+    conn = _store_with(tmp_path, _IDENTIFIERS)
+    conn.execute("DROP TABLE chunks_fts")
+
+    with (
+        patch("knowledge_base.routes.search._get_conn", return_value=conn),
+        pytest.raises(ToolError, match="the full-text index is unusable") as raised,
+    ):
+        search_index("attention", mode=mode)
+
+    assert "no such table" not in str(raised.value)
+
+
+def test_compare_spaces_reports_a_missing_fts_index_as_a_tool_error(tmp_path):
+    from fastmcp.exceptions import ToolError
+
+    from knowledge_base.routes.embeddings import compare_spaces_tool
+
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+
+    with (
+        patch("knowledge_base.routes.embeddings._get_conn", return_value=conn),
+        patch(
+            "knowledge_base.routes.embeddings.compare_spaces",
+            side_effect=sqlite3.OperationalError("no such table: main.chunks_fts"),
+        ),
+        pytest.raises(ToolError, match="the full-text index is unusable"),
+    ):
+        compare_spaces_tool("q", "a", "b", mode="fts")
+
+
+def test_search_index_does_not_explain_another_database_failure(tmp_path):
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+
+    with (
+        patch("knowledge_base.routes.search._get_conn", return_value=conn),
+        patch("knowledge_base.routes.search.search", side_effect=sqlite3.OperationalError("database is locked")),
+        pytest.raises(sqlite3.OperationalError, match="locked"),
+    ):
+        search_index("q")
 
 
 @pytest.mark.parametrize(("status", "retry"), [(503, True), (429, True), (401, False)])
