@@ -7,7 +7,7 @@ The default search mode combines two retrieval strategies and merges results usi
 1. **FTS5 BM25** -- keyword matching via SQLite's full-text search with Porter stemming and Unicode tokenization.
 2. **sqlite-vec cosine** -- semantic similarity using the query's embedding against stored chunk embeddings.
 
-Each leg fetches 3x the larger of `top_k` and, with `rerank`, `rerank_top_n`, keeping only chunks that pass `source_type` and `chunk_strategy`. RRF merges them into a single ranked list; fusion, the folder boost and the reranker see that whole pool, and `top_k` is cut last.
+Each leg fetches 3x the larger of `top_k` and, with `rerank`, `rerank_top_n`, keeping only chunks that pass `source_type` and `chunk_strategy`. RRF merges them into a single ranked list; fusion and the folder boost keep that whole pool, the reranker scores its first `rerank_top_n`, and `top_k` is cut last.
 
 ```json
 {
@@ -192,7 +192,7 @@ Restrict results to a specific content type:
 
 Valid source types: `pdf`, `markdown`, `code`, `web`, `note`, `figure`.
 
-Filters apply inside both retrieval legs, before fusion, so a filtered search returns `top_k` results whenever that many matching chunks exist.
+Filters apply inside both retrieval legs, before fusion, so a filtered search returns `top_k` results whenever that many matching chunks are retrievable by the legs that run: in `vec` mode only chunks with a vector in the queried space count, in `fts` mode only chunks the query matches.
 
 ## Result Format
 
