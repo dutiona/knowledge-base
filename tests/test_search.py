@@ -226,16 +226,23 @@ def test_search_hybrid_reports_a_lexical_hit_for_an_identifier(tmp_path):
     assert [r.match_type for r in results] == ["hybrid"]
 
 
-@pytest.mark.usefixtures("stub_document_embedder")
-def test_search_hybrid_keeps_the_rare_term_chunk_above_a_stopword_only_chunk(tmp_path):
-    # The stopword chunk is ingested first, so it heads the (constant-embedding) vec leg's ties and also enters the FTS
-    # leg through "the": only the rare term can put the other chunk first.
+def test_search_hybrid_keeps_the_rare_term_chunk_above_a_stopword_only_chunk(tmp_path, stub_document_embedder):
+    # Strictly separated scores: the vectors make the attention chunk the only near neighbour of the query, so no tie
+    # order decides the result.
+    stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [
+        [1.0 if "attention" in t else 0.0, 0.0 if "attention" in t else 1.0]
+        + [0.0] * ((expected_dim or TEST_EMBED_DIM) - 2)
+        for t in texts
+    ]
     conn = _store_with(tmp_path, "The the the the.", "The attention head weighs tokens.", "Rivers flow to the sea.")
 
-    results = search(conn, "the attention", mode="hybrid")
+    fts = search(conn, "the attention", mode="fts")
+    hybrid = search(conn, "the attention", mode="hybrid")
 
-    assert "attention" in results[0].content
-    assert results[0].match_type == "hybrid"
+    assert len(fts) == 3  # OR: a chunk holding only "the" is a lexical hit, ranked below the rare term's
+    assert "attention" in fts[0].content
+    assert "attention" in hybrid[0].content
+    assert hybrid[0].match_type == "hybrid"
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
