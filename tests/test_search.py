@@ -376,6 +376,35 @@ def test_search_index_tool_raises_a_tool_error(tmp_path):
         search_index("test", mode="invalid")
 
 
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("mode", ["fts", "hybrid"])
+def test_search_index_reports_a_missing_fts_index_as_a_tool_error(tmp_path, mode):
+    from fastmcp.exceptions import ToolError
+
+    conn = _store_with(tmp_path, _IDENTIFIERS)
+    conn.execute("DROP TABLE chunks_fts")
+
+    with (
+        patch("knowledge_base.routes.search._get_conn", return_value=conn),
+        pytest.raises(ToolError, match="the full-text index is unusable") as raised,
+    ):
+        search_index("attention", mode=mode)
+
+    assert "no such table" not in str(raised.value)
+
+
+def test_search_index_does_not_explain_another_database_failure(tmp_path):
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+
+    with (
+        patch("knowledge_base.routes.search._get_conn", return_value=conn),
+        patch("knowledge_base.routes.search.search", side_effect=sqlite3.OperationalError("database is locked")),
+        pytest.raises(sqlite3.OperationalError, match="locked"),
+    ):
+        search_index("q")
+
+
 @pytest.mark.parametrize(("status", "retry"), [(503, True), (429, True), (401, False)])
 def test_an_embedder_failure_never_names_the_embedder(tmp_path, status, retry):
 
