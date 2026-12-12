@@ -162,7 +162,7 @@ whatever `top_k` is.
 | Cross-encoder      | ~100 ms         |
 | **Total (rerank)** | **~155 ms**     |
 
-Without reranking the pipeline completes in ~55 ms. The cross-encoder adds ~100 ms but operates only on the top-k candidates, not the full index.
+Without reranking the pipeline completes in ~55 ms. The cross-encoder adds ~100 ms but operates only on the first `rerank_top_n` fused candidates (20 by default, always 20 through `search_index`), not the full index.
 
 ### When to Use
 
@@ -198,15 +198,15 @@ Filters apply inside both retrieval legs, before fusion, so a filtered search re
 
 Each result contains:
 
-| Field         | Description                                                           |
-| ------------- | --------------------------------------------------------------------- |
-| `chunk_id`    | Unique chunk identifier                                               |
-| `content`     | Full chunk text                                                       |
-| `source_type` | One of: pdf, markdown, code, web, note, figure                        |
-| `source_uri`  | File path or URL the chunk was ingested from                          |
-| `chunk_index` | Position within the source (0-based for text; 1,000,000+ for figures) |
-| `score`       | RRF score (rounded to 6 decimal places)                               |
-| `match_type`  | `hybrid`, `fts`, or `vec` depending on which legs contributed         |
+| Field         | Description                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| `chunk_id`    | Unique chunk identifier                                                                           |
+| `content`     | Full chunk text                                                                                   |
+| `source_type` | One of: pdf, markdown, code, web, note, figure                                                    |
+| `source_uri`  | File path or URL the chunk was ingested from                                                      |
+| `chunk_index` | Position within the source (0-based for text; 1,000,000+ for figures)                             |
+| `score`       | Fused score, folder-boosted; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
+| `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`                       |
 
 ## Query Tips
 
