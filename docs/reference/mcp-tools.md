@@ -205,8 +205,8 @@ Tools for querying the index.
 ### search_index
 
 Search the research index using hybrid semantic + keyword search. Served over stdio and HTTP. Failures are tool
-errors (see Surfaces); while the embedder is down, `mode="fts"` still answers. A missing or unusable full-text
-index fails the call with "the full-text index is unusable", in `hybrid` mode too.
+errors (see Surfaces); while the embedder is down, `mode="fts"` still answers. When the call runs the FTS leg
+(`fts` or `hybrid` mode, a query with terms), a missing full-text index fails it with "the full-text index is unusable".
 
 | Parameter        | Type          | Required | Default    | Description                                                                  |
 | ---------------- | ------------- | -------- | ---------- | ---------------------------------------------------------------------------- |
