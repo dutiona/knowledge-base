@@ -343,7 +343,7 @@ def test_the_backup_keeps_serving_through_an_outage_longer_than_the_float_expone
     primary_up = False
     pair.handlers[PRIMARY] = lambda r: _vectors(A) if primary_up else _refused(r)
     provider = _provider()
-    for _ in range(1100):  # one call per due trial: each tries the primary, fails, and is served by the backup
+    for _ in range(1101):  # past 1,100 calls, one per due trial: each fails the primary and is served by the backup
         assert _embed(provider) == B
         provider._clock.value += 60  # type: ignore[attr-defined]
     health = provider._health  # type: ignore[attr-defined]
