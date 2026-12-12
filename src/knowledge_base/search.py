@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import posixpath
 import sqlite3
@@ -18,7 +17,7 @@ from .db import (
 from .embed_swap import declared_provider_config, get_space
 from .embeddings import embed_query, truncate_embedding
 from .exceptions import ValidationError
-from .keywords import build_fts_query, extract_keywords
+from .keywords import build_fts_query, compile_fts_query, extract_keywords
 from .utils import serialize_f32 as _serialize_f32
 
 logger = logging.getLogger(__name__)
@@ -244,6 +243,8 @@ def search(
     Raises:
         ValidationError: If mode, source_type, or chunk_strategy are invalid,
             or top_k is not in [1, MAX_TOP_K].
+        sqlite3.OperationalError: If the full-text index is unusable (for
+            example ``chunks_fts`` is missing).
     """
     if mode not in VALID_MODES:
         raise ValidationError(f"mode must be one of {sorted(VALID_MODES)}, got {mode!r}")
@@ -284,11 +285,9 @@ def search(
             keywords = extract_keywords(query)
             fts_query = build_fts_query(keywords)
         else:
-            fts_query = query
+            fts_query = compile_fts_query(query)
         if fts_query:
-            # FTS query syntax error — skip FTS leg
-            with contextlib.suppress(sqlite3.OperationalError):
-                fts_results = _fts_search(conn, fts_query, strategy_fetch_limit, chunk_strategy=chunk_strategy)
+            fts_results = _fts_search(conn, fts_query, strategy_fetch_limit, chunk_strategy=chunk_strategy)
 
     if queried is not None:
         base_dim = queried["matryoshka_base_dim"]
