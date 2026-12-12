@@ -358,6 +358,8 @@ N:M join table mapping chunks to ingestion sessions. Introduced in #139 to repla
 | `embedding` | float[N] | Vector embedding (N = configured `embed_dim`, default 1024) |
 | `chunk_id`  | INTEGER  | Auxiliary column linking to `chunks.id`                     |
 
+Each row's `rowid` equals its `chunk_id`: a filtered vector search restricts the KNN with `rowid IN (SELECT id FROM chunks WHERE …)`, which relies on it.
+
 Dimension is read from `config.embed_dim` at schema creation time. A re-embed creates a new space table rather than recreating this one.
 
 ---

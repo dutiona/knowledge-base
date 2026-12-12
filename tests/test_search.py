@@ -1,16 +1,20 @@
 """Tests for hybrid search (embeddings mocked)."""
 
+import json
 import sqlite3
+from collections.abc import Set
 from unittest.mock import patch
 
 import pytest
 
-from knowledge_base.db import get_connection, init_schema
+from knowledge_base.db import delete_chunks_cascade, get_connection, init_schema, insert_chunk_vec
+from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
-from knowledge_base.search import search, _rrf_merge
-from tests.declared_env import TEST_EMBED_DIM
+from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, search, _rrf_merge
+from knowledge_base.utils import serialize_f32
+from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 
 def _fake_embed_single(text, model="bge-m3", **_kwargs):
@@ -349,6 +353,8 @@ def test_search_explicit_strategy_filter_both_directions(tmp_path):
         ("top_k", -1, "top_k"),
         ("top_k", 0, "top_k"),
         ("top_k", 501, "top_k"),
+        ("rerank_top_n", 0, "rerank_top_n"),
+        ("rerank_top_n", 501, "rerank_top_n"),
         ("source_type", "invalid_type", "source_type"),
         ("chunk_strategy", "invalid_strategy", "chunk_strategy"),
     ],
@@ -457,3 +463,289 @@ def test_an_unknown_space_is_refused_with_its_reason(tmp_path):
         pytest.raises(ToolError, match="nope"),
     ):
         search_index("q", space_name="nope")
+
+
+def _chunk(conn, content, source_type="pdf", chunk_strategy="mechanical", source_uri=None) -> int:
+    (chunk_id,) = conn.execute(
+        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy)"
+        " VALUES (?, ?, ?, ?, 0, ?) RETURNING id",
+        (content, content, source_type, source_uri or f"/{content}/doc.{source_type}", chunk_strategy),
+    ).fetchone()
+    conn.commit()
+    return chunk_id
+
+
+_QUERY_VECTOR = [1.0] + [0.0] * (TEST_EMBED_DIM - 1)
+
+
+def test_vec_search_queries_the_space_it_embedded_for(tmp_path, stub_document_embedder):
+    """A promotion between the query embedding and the vec leg must not switch the table the leg reads."""
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+    y = _chunk(conn, "y")
+    x = _chunk(conn, "x")
+    insert_chunk_vec(conn, y, _QUERY_VECTOR)
+    second = create_space(conn, "second", TEST_EMBED_MODEL, TEST_EMBED_DIM)
+    insert_chunk_vec(conn, x, _QUERY_VECTOR, table_name=second["table_name"])
+    conn.commit()
+
+    def _promote_while_embedding(texts, model=None, expected_dim=None):
+        other = get_connection(tmp_path / "test.db")
+        other.execute("UPDATE embed_spaces SET status = 'deprecated' WHERE status = 'active'")
+        other.execute("UPDATE embed_spaces SET status = 'active' WHERE name = 'second'")
+        other.commit()
+        other.close()
+        return [_QUERY_VECTOR for _ in texts]
+
+    stub_document_embedder.answer = _promote_while_embedding
+    assert [r.chunk_id for r in search(conn, "q", mode="vec")] == [y]
+
+
+# --- The eligible candidate pool (#423, #545, #546) ---
+#
+# _graded makes BM25 and L2 agree, so the fused order is insertion order in every mode: the oracle of each test below
+# is the eligible ids, in order, cut to top_k.
+
+
+def _graded(
+    conn,
+    kinds: list[tuple[str, str]],
+    *,
+    unmatched: Set[int] = frozenset(),
+    unvectored: Set[int] = frozenset(),
+) -> list[int]:
+    """One chunk per ``(source_type, chunk_strategy)``, strongest first, each in its own folder.
+
+    Chunk ``i`` repeats the query term ``n - i`` times (``unmatched``: never) and has the vector ``[1, 0.01 (i + 1)]``
+    (``unvectored``: none) against the query vector ``[1, 0]``.
+    """
+    n = len(kinds)
+    ids = []
+    for i, (source_type, chunk_strategy) in enumerate(kinds):
+        content = f"filler{i}" if i in unmatched else "attention " * (n - i) + f"filler{i}"
+        chunk_id = _chunk(conn, content, source_type, chunk_strategy, source_uri=f"/graded/{i}/doc.{source_type}")
+        if i not in unvectored:
+            insert_chunk_vec(conn, chunk_id, [1.0, 0.01 * (i + 1)] + [0.0] * (TEST_EMBED_DIM - 2))
+        ids.append(chunk_id)
+    conn.commit()
+    return ids
+
+
+# The decoys outnumber every leg's depth when top_k and rerank_top_n are at most 5, so a leg that filters after its
+# LIMIT finds nothing; the mixed tail separates each filter from their conjunction.
+DEEP = [("web", "mechanical")] * (SEARCH_OVERFETCH_MULTIPLIER * 5 + 1) + [
+    ("pdf", "mechanical"),
+    ("web", "semantic"),
+    ("pdf", "semantic"),
+] * 2
+WEAKER_PDF = [("web", "mechanical"), ("pdf", "mechanical")]
+MODES = ["fts", "vec", "hybrid"]
+FILTERS = {
+    "pdf": {"source_type": "pdf"},
+    "semantic": {"chunk_strategy": "semantic"},
+    "pdf+semantic": {"source_type": "pdf", "chunk_strategy": "semantic"},
+    "code": {"source_type": "code"},
+}
+
+
+def _eligible(ids, kinds, filters):
+    return [
+        cid
+        for cid, (source_type, chunk_strategy) in zip(ids, kinds, strict=True)
+        if filters.get("source_type", source_type) == source_type
+        and filters.get("chunk_strategy", chunk_strategy) == chunk_strategy
+    ]
+
+
+class _Recorder:
+    """A reranker that records each call's texts and keeps their order (strictly decreasing scores)."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, query, candidates, **_kwargs):
+        self.calls.append(list(candidates))
+        return [1.0 - i / (len(candidates) + 1) for i in range(len(candidates))]
+
+
+def _failing_rerank(query, candidates, **_kwargs):
+    raise RuntimeError("reranker down")
+
+
+@pytest.fixture
+def graded_store(tmp_path, stub_document_embedder):
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+    stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [_QUERY_VECTOR for _ in texts]
+    return conn
+
+
+@pytest.mark.parametrize("rerank", [False, True], ids=["plain", "rerank"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_filtered_top_1_returns_the_weaker_pdf(graded_store, mode, rerank):
+    web, pdf = _graded(graded_store, WEAKER_PDF)
+    with patch("knowledge_base.reranker.rerank", _Recorder()):
+        assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode=mode, rerank=rerank)] == [web]
+        results = search(graded_store, "attention", top_k=1, source_type="pdf", mode=mode, rerank=rerank)
+
+    assert [r.chunk_id for r in results] == [pdf]
+    assert results[0].match_type == ("reranked" if rerank else mode)
+
+
+@pytest.mark.parametrize("filter_name", list(FILTERS))
+@pytest.mark.parametrize("reranker", ["off", "recorder", "failing"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_filtered_search_returns_min_top_k_eligible_in_fused_order(graded_store, mode, reranker, filter_name):
+    ids = _graded(graded_store, DEEP)
+    filters = FILTERS[filter_name]
+    rerank_fn = _failing_rerank if reranker == "failing" else _Recorder()
+    with patch("knowledge_base.reranker.rerank", rerank_fn):
+        results = search(
+            graded_store,
+            "attention",
+            top_k=3,
+            source_type=filters.get("source_type"),
+            mode=mode,
+            chunk_strategy=filters.get("chunk_strategy"),
+            rerank=reranker != "off",
+            rerank_top_n=3,
+        )
+
+    assert [r.chunk_id for r in results] == _eligible(ids, DEEP, filters)[:3]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_min_top_k_eligible_counts_the_chunks_a_running_leg_retrieves(graded_store, mode):
+    """A chunk the query does not match is the vec leg's alone; one without a vector, the FTS leg's alone."""
+    kinds = DEEP + [("pdf", "mechanical")] * 2
+    ids = _graded(graded_store, kinds, unmatched={len(DEEP)}, unvectored={len(DEEP) + 1})
+    both = _eligible(ids[: len(DEEP)], DEEP, {"source_type": "pdf"})
+    unmatched, unvectored = ids[len(DEEP)], ids[len(DEEP) + 1]
+
+    found = [r.chunk_id for r in search(graded_store, "attention", top_k=10, source_type="pdf", mode=mode)]
+
+    if mode == "fts":
+        assert found == [*both, unvectored]
+    elif mode == "vec":
+        assert found == [*both, unmatched]
+    else:  # the two single-leg chunks tie on RRF score
+        assert found[: len(both)] == both
+        assert set(found[len(both) :]) == {unmatched, unvectored}
+        assert len(found) == len(both) + 2
+
+
+@pytest.mark.parametrize("mode", ["vec", "hybrid"])
+def test_min_top_k_eligible_with_a_zero_norm_query_embedding(graded_store, stub_document_embedder, mode):
+    """A zero-norm query embedding skips the vec leg, as before; hybrid still answers from the FTS leg."""
+    _, pdf = _graded(graded_store, WEAKER_PDF)
+    stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [None for _ in texts]
+
+    found = [r.chunk_id for r in search(graded_store, "attention", top_k=1, source_type="pdf", mode=mode)]
+
+    assert found == ([] if mode == "vec" else [pdf])
+
+
+def test_search_index_returns_the_weaker_pdf(graded_store):
+    """The live tool forwards the filter, so its MCP and HTTP callers get the eligible pool too."""
+    _, pdf = _graded(graded_store, WEAKER_PDF)
+    with patch("knowledge_base.routes.search._get_conn", return_value=graded_store):
+        hits = json.loads(search_index("attention", top_k=1, source_type="pdf", mode="fts"))
+
+    assert [hit["chunk_id"] for hit in hits] == [pdf]
+
+
+@pytest.mark.parametrize("mode", ["vec", "hybrid"])
+def test_the_deepest_vector_leg_stays_under_the_knn_cap(graded_store, mode):
+    """sqlite-vec refuses a KNN deeper than 4096 rows; the deepest search must stay under it."""
+    _graded(graded_store, WEAKER_PDF)
+
+    assert len(search(graded_store, "attention", top_k=MAX_TOP_K, mode=mode, chunk_strategy="mechanical")) == 2
+    with patch("knowledge_base.reranker.rerank", _Recorder()):
+        deepest = search(graded_store, "attention", top_k=MAX_TOP_K, mode=mode, rerank=True, rerank_top_n=MAX_TOP_K)
+    assert len(deepest) == 2
+
+
+@pytest.mark.parametrize("filter_name", ["none", "pdf"])
+@pytest.mark.parametrize("rerank_top_n", [3, 20])
+@pytest.mark.parametrize("top_k", [1, 5])
+@pytest.mark.parametrize("mode", MODES)
+def test_the_reranker_sees_min_rerank_top_n_eligible_candidates(graded_store, mode, top_k, rerank_top_n, filter_name):
+    ids = _graded(graded_store, DEEP)
+    filters = {"source_type": "pdf"} if filter_name == "pdf" else {}
+    content = {row["id"]: row["content"] for row in graded_store.execute("SELECT id, content FROM chunks")}
+    recorder = _Recorder()
+    with patch("knowledge_base.reranker.rerank", recorder):
+        search(
+            graded_store,
+            "attention",
+            top_k=top_k,
+            source_type=filters.get("source_type"),
+            mode=mode,
+            rerank=True,
+            rerank_top_n=rerank_top_n,
+        )
+
+    assert recorder.calls == [[content[cid] for cid in _eligible(ids, DEEP, filters)[:rerank_top_n]]]
+
+
+def test_the_folder_boost_ranks_the_whole_pool(graded_store):
+    """A boosted chunk beyond 2 * top_k still wins: 1.15 / 63 at rank 3 beats 1 / 61 at rank 1."""
+    ids = _graded(graded_store, [("web", "mechanical")] * 3)
+    graded_store.execute(
+        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
+        (serialize_f32(_QUERY_VECTOR), "/graded/2"),
+    )
+    graded_store.commit()
+
+    assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[2]]
+
+
+@pytest.mark.parametrize("dim", [TEST_EMBED_DIM, 8], ids=["same-dim", "other-dim"])
+def test_a_promotion_during_the_query_never_applies_the_new_spaces_folder_boost(
+    graded_store, stub_document_embedder, tmp_path, dim
+):
+    """A promotion swaps the active space and rebuilds folder_summaries_vec in one transaction while the query embeds.
+
+    The boost belongs to the space the query was embedded for: the new space's folder summaries never boost it, and
+    at another dimension never fail it.
+    """
+    ids = _graded(graded_store, [("web", "mechanical")] * 3)
+    create_space(graded_store, "second", TEST_EMBED_MODEL, TEST_EMBED_DIM)
+
+    def _promote_while_embedding(texts, model=None, expected_dim=None):
+        other = get_connection(tmp_path / "test.db")
+        other.execute("UPDATE embed_spaces SET status = 'deprecated' WHERE status = 'active'")
+        other.execute("UPDATE embed_spaces SET status = 'active' WHERE name = 'second'")
+        other.execute("DROP TABLE folder_summaries_vec")
+        other.execute(
+            f"CREATE VIRTUAL TABLE folder_summaries_vec USING vec0(embedding float[{dim}], +folder_path TEXT)"
+        )
+        other.execute(
+            "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
+            (serialize_f32([1.0] + [0.0] * (dim - 1)), "/graded/2"),
+        )
+        other.commit()
+        other.close()
+        return [_QUERY_VECTOR for _ in texts]
+
+    stub_document_embedder.answer = _promote_while_embedding
+    assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[0]]
+
+
+def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_store, tmp_path):
+    """A re-ingest that deletes a candidate while the query runs costs a hit only if the ranked pool runs out."""
+    ids = _graded(graded_store, [("pdf", "mechanical")] * 5)
+
+    def _deleting_rerank(query, candidates, **_kwargs):
+        other = get_connection(tmp_path / "test.db")
+        delete_chunks_cascade(other, [ids[0]])
+        other.commit()
+        other.close()
+        return [1.0] * len(candidates)
+
+    with patch("knowledge_base.reranker.rerank", _deleting_rerank):
+        found = [
+            r.chunk_id for r in search(graded_store, "attention", top_k=3, mode="fts", rerank=True, rerank_top_n=1)
+        ]
+
+    assert found == ids[1:4]

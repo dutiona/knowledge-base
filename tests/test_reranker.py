@@ -144,32 +144,6 @@ def test_rerank_reorders_results(tmp_path):
 
 @pytest.mark.usefixtures("stub_document_embedder")
 @patch("knowledge_base.search.embed_query", _fake_embed_single)
-def test_rerank_top_n_limits_candidates(tmp_path):
-    """Mock reranker receives at most rerank_top_n candidates."""
-    conn = _setup_db(tmp_path)
-    # Insert 5 chunks
-    for i in range(5):
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "  # noqa: S608  # trusted internal identifier, not user input
-            f"VALUES ('h{i}', 'attention mechanism variant {i}', 'markdown', '/tmp/{i}.md', 0)"
-        )
-    conn.commit()
-
-    calls = []
-
-    def _tracking_rerank(query, candidates, **_kw):
-        calls.append(candidates)
-        return [0.5] * len(candidates)
-
-    with patch("knowledge_base.reranker.rerank", _tracking_rerank):
-        search(conn, "attention", mode="fts", rerank=True, rerank_top_n=3)
-
-    assert len(calls) == 1
-    assert len(calls[0]) <= 3
-
-
-@pytest.mark.usefixtures("stub_document_embedder")
-@patch("knowledge_base.search.embed_query", _fake_embed_single)
 def test_rerank_with_empty_results(tmp_path):
     """Empty search returns [] even with rerank=True."""
     conn = _setup_db(tmp_path)
@@ -365,10 +339,10 @@ def test_rerank_preserves_result_count(tmp_path):
 def test_rerank_tiering_with_source_type_filter(tmp_path):
     """Filtered pool: reranked hits stay above the filter-passing tail (#387).
 
-    With a source_type filter, only filter-passing candidates reach the
-    reranker; filter-failing tail chunks are dropped at the final fetch. A
-    poor cross-encoder score must not sink the reranked hits below the
-    surviving tail.
+    With a source_type filter, filter-failing chunks never become
+    candidates, so only filter-passing ones reach the reranker or the tail.
+    A poor cross-encoder score must not sink the reranked hits below the
+    filter-passing tail.
     """
     conn = _setup_db(tmp_path)
     # 3 pdf chunks (graded relevance) + 2 markdown decoys that rank well
