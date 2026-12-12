@@ -347,6 +347,7 @@ def test_the_backup_keeps_serving_through_an_outage_longer_than_the_float_expone
         assert _embed(provider) == B
         provider._clock.value += 60  # type: ignore[attr-defined]
     health = provider._health  # type: ignore[attr-defined]
+    assert health is not None
     assert health.failures(0) > 1024 and health.retry_at(0) is not None
 
     primary_up = True
