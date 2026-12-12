@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from knowledge_base.db import get_connection, init_schema, insert_chunk_vec
+from knowledge_base.db import delete_chunks_cascade, get_connection, init_schema, insert_chunk_vec
 from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import ValidationError
 from knowledge_base.ingest import ingest_file
@@ -698,3 +698,22 @@ def test_the_folder_boost_ranks_the_whole_pool(graded_store):
     graded_store.commit()
 
     assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[2]]
+
+
+def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_store, tmp_path):
+    """A re-ingest that deletes a candidate while the query runs costs a hit only if the ranked pool runs out."""
+    ids = _graded(graded_store, [("pdf", "mechanical")] * 5)
+
+    def _deleting_rerank(query, candidates, **_kwargs):
+        other = get_connection(tmp_path / "test.db")
+        delete_chunks_cascade(other, [ids[0]])
+        other.commit()
+        other.close()
+        return [1.0] * len(candidates)
+
+    with patch("knowledge_base.reranker.rerank", _deleting_rerank):
+        found = [
+            r.chunk_id for r in search(graded_store, "attention", top_k=3, mode="fts", rerank=True, rerank_top_n=1)
+        ]
+
+    assert found == ids[1:4]

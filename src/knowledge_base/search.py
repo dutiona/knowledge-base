@@ -228,8 +228,9 @@ def search(
     eligible ``(chunk_id, raw score)`` pairs, best first. A chunk is eligible for a leg when it passes the filters
     and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space (when the vec leg
     runs, i.e. the query embedding is usable). Fusion and the folder boost keep every candidate; the reranker scores
-    the first ``rerank_top_n``; ``top_k`` is cut last. Fewer than ``top_k`` hits come back only when fewer eligible
-    chunks are retrievable.
+    the first ``rerank_top_n``; ``top_k`` is cut last, from the chunks of the ranked pool that still exist. Fewer
+    than ``top_k`` hits come back only when fewer eligible chunks are retrievable, or when chunks deleted during the
+    query exhaust the pool itself.
 
     Args:
         conn: Open SQLite connection to the knowledge-base DB.
@@ -376,35 +377,32 @@ def search(
             reranked_ids.clear()
             logger.warning("Reranker failed, falling back to RRF ordering", exc_info=True)
 
-    chunk_ids = [cid for cid, _ in ranked[:top_k]]
-    if not chunk_ids:
-        return []
-
     # No filter here: the legs returned only eligible chunks, and a leg that lost its predicate shows up as a
-    # wrong-type hit instead of a silent under-fill (how #423 hid).
-    rows = _batched_select(
-        conn, "SELECT id, content, source_type, source_uri, chunk_index FROM chunks WHERE id IN ({ph})", chunk_ids
-    )
-
-    # Build lookup
-    chunk_map = {row["id"]: row for row in rows}
-    score_map = dict(ranked[:top_k])
-
-    results = []
-    for cid in chunk_ids:
-        if cid not in chunk_map:
-            continue
-        row = chunk_map[cid]
-        results.append(
+    # wrong-type hit instead of a silent under-fill (how #423 hid). A chunk a concurrent re-ingest deleted since the
+    # legs ran is gone from this fetch; the next ranked candidate takes its place.
+    results: list[SearchResult] = []
+    taken = 0
+    while len(results) < top_k and taken < len(ranked):
+        batch = ranked[taken : taken + top_k - len(results)]
+        taken += len(batch)
+        rows = _batched_select(
+            conn,
+            "SELECT id, content, source_type, source_uri, chunk_index FROM chunks WHERE id IN ({ph})",
+            [cid for cid, _ in batch],
+        )
+        chunk_map = {row["id"]: row for row in rows}
+        results.extend(
             SearchResult(
                 chunk_id=cid,
                 content=row["content"],
                 source_type=row["source_type"],
                 source_uri=row["source_uri"],
                 chunk_index=row["chunk_index"],
-                score=score_map[cid],
+                score=score,
                 match_type="reranked" if cid in reranked_ids else match_type,
             )
+            for cid, score in batch
+            if (row := chunk_map.get(cid)) is not None
         )
 
     return results
