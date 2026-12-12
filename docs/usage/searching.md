@@ -7,7 +7,7 @@ The default search mode combines two retrieval strategies and merges results usi
 1. **FTS5 BM25** -- keyword matching via SQLite's full-text search with Porter stemming and Unicode tokenization.
 2. **sqlite-vec cosine** -- semantic similarity using the query's embedding against stored chunk embeddings.
 
-Both legs over-fetch 3x the requested `top_k` results, then RRF merges them into a single ranked list.
+Each leg fetches 3x the larger of `top_k` and, with `rerank`, `rerank_top_n`, keeping only chunks that pass `source_type` and `chunk_strategy`. RRF merges them into a single ranked list; fusion, the folder boost and the reranker see that whole pool, and `top_k` is cut last.
 
 ```json
 {
@@ -83,7 +83,7 @@ The above query extracts keywords like `rust`, `error`, `async`, `practices` and
 
 Search results from semantically relevant directories receive an automatic relevance boost. This leverages folder-level summaries to inject structural context into retrieval without requiring explicit tagging.
 
-**What:** After RRF merging but before final ranking, the query embedding is compared against folder-level summary embeddings. Chunks from top-matching folders get a 1.15x score multiplier, which can promote them into the final top-k window.
+**What:** After RRF merging but before final ranking, the query embedding is compared against folder-level summary embeddings. Chunks from top-matching folders get a 1.15x score multiplier. The boost applies to every fused candidate, so it can promote a chunk from anywhere in the pool into the final top-k.
 
 **Why:** Research knowledge bases often organize papers by topic or project. Folder structure carries implicit semantic signal — a query about "attention mechanisms" should naturally favor results from a `transformers/` or `attention/` directory. This idea is adapted from NeuroStack's vault-level folder summaries (see issue #126).
 
@@ -148,7 +148,9 @@ come back in two tiers: every reranked hit first (descending cross-encoder
 score, `match_type: "reranked"`), then any un-reranked tail (candidates beyond
 `rerank_top_n`) in RRF order. A reranked hit always outranks a tail hit — even
 when its absolute score is lower — because the tail was excluded from reranking
-precisely for ranking lower in the first stage.
+precisely for ranking lower in the first stage. The reranker sees the first
+`rerank_top_n` eligible candidates (after filters and the folder boost),
+whatever `top_k` is.
 
 ### Latency Budget
 

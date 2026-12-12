@@ -109,8 +109,8 @@ RRF score is:
 score = sum(1 / (k + rank))  for each list containing the result, rank is 1-based
 ```
 
-where `k = 60` (smoothing constant). The search over-fetches 3x the requested
-`top_k` from each retrieval leg before merging, then returns the top results.
+where `k = 60` (smoothing constant). Each retrieval leg fetches 3x the larger of
+`top_k` and the rerank pool before merging; `top_k` is cut last.
 
 Three modes are available via the `mode` parameter:
 

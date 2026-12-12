@@ -52,11 +52,9 @@ FOLDER_BOOST_TOP_N = 5
 FOLDER_BOOST_DISTANCE_THRESHOLD_MULTIPLIER = 2
 FOLDER_BOOST_MIN_DISTANCE = 1e-6
 
-# Over-fetch multiplier: fetch more candidates than top_k for RRF merge quality
+# Each leg fetches this multiple of the deeper of top_k and the rerank pool: headroom for fusion. MAX_TOP_K times it
+# must stay within sqlite-vec's 4096-row KNN limit.
 SEARCH_OVERFETCH_MULTIPLIER = 3
-
-# Folder boost window: consider this many top results for re-ranking
-BOOST_WINDOW_MULTIPLIER = 2
 
 # Default search parameters
 DEFAULT_TOP_K = 10
@@ -226,6 +224,13 @@ def search(
     """
     Hybrid search over indexed chunks.
 
+    Stages: each leg returns at most ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
+    eligible ``(chunk_id, raw score)`` pairs, best first. A chunk is eligible for a leg when it passes the filters
+    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space (when the vec leg
+    runs, i.e. the query embedding is usable). Fusion and the folder boost keep every candidate; the reranker scores
+    the first ``rerank_top_n``; ``top_k`` is cut last. Fewer than ``top_k`` hits come back only when fewer eligible
+    chunks are retrievable.
+
     Args:
         conn: Open SQLite connection to the knowledge-base DB.
         query: Natural language search query. Its words are matched as plain
@@ -245,8 +250,9 @@ def search(
             embedding. Folder boost is disabled for non-active spaces.
         rerank: When True, apply cross-encoder reranking to the top
             candidates before final selection.
-        rerank_top_n: Number of candidates to feed into the reranker.
-            Larger values improve recall at the cost of latency.
+        rerank_top_n: Number of fused candidates to feed into the reranker,
+            whatever ``top_k`` is. Larger values improve recall at the cost of
+            latency.
 
     Returns:
         Up to ``top_k`` SearchResult hits. Without reranking, ordered by
@@ -258,7 +264,7 @@ def search(
 
     Raises:
         ValidationError: If mode, source_type, or chunk_strategy are invalid,
-            or top_k is not in [1, MAX_TOP_K].
+            or top_k or rerank_top_n is not in [1, MAX_TOP_K].
         sqlite3.OperationalError: If the full-text index is unusable (for
             example ``chunks_fts`` is missing).
     """
@@ -266,12 +272,14 @@ def search(
         raise ValidationError(f"mode must be one of {sorted(VALID_MODES)}, got {mode!r}")
     if top_k < 1 or top_k > MAX_TOP_K:
         raise ValidationError(f"top_k must be between 1 and {MAX_TOP_K}, got {top_k}")
+    if rerank_top_n < 1 or rerank_top_n > MAX_TOP_K:
+        raise ValidationError(f"rerank_top_n must be between 1 and {MAX_TOP_K}, got {rerank_top_n}")
     if source_type and source_type not in VALID_SOURCE_TYPES:
         raise ValidationError(f"source_type must be one of {sorted(VALID_SOURCE_TYPES)}, got {source_type!r}")
     if chunk_strategy and chunk_strategy not in VALID_CHUNK_STRATEGIES:
         raise ValidationError(f"chunk_strategy must be one of {sorted(VALID_CHUNK_STRATEGIES)}, got {chunk_strategy!r}")
 
-    fetch_limit = top_k * SEARCH_OVERFETCH_MULTIPLIER
+    depth = max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER
 
     # Only the embedding legs need a space (#573): the named one, else the active one, resolved and
     # checked before either leg runs. folder_summaries_vec is always at the active space's dim, so the
@@ -298,7 +306,7 @@ def search(
         else:
             fts_query = compile_fts_query(query)
         if fts_query:
-            fts_results = _fts_search(conn, fts_query, fetch_limit, source_type, chunk_strategy)
+            fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy)
 
     if queried is not None:
         base_dim = queried["matryoshka_base_dim"]
@@ -312,9 +320,7 @@ def search(
         if query_embedding is not None and base_dim:
             query_embedding = truncate_embedding(query_embedding, queried["dim"])
         if query_embedding is not None:
-            vec_results = _vec_search(
-                conn, query_embedding, fetch_limit, queried["table_name"], source_type, chunk_strategy
-            )
+            vec_results = _vec_search(conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy)
 
     # Merge
     if mode == "hybrid" and fts_results and vec_results:
@@ -329,16 +335,11 @@ def search(
     else:
         return []
 
-    # --- Folder boost (#126) ---
-    # Over-fetch slightly so folder boost can re-rank within a larger window
-    boost_window = min(len(merged), top_k * BOOST_WINDOW_MULTIPLIER)
-    pre_boost_ids = [cid for cid, _ in merged[:boost_window]]
-    score_map = dict(merged[:boost_window])
-
+    # --- Folder boost (#126), over every fused candidate ---
+    score_map = dict(merged)
     if mode in ("hybrid", "vec") and query_embedding is not None and not skip_folder_boost:
-        score_map = _folder_boost(conn, query_embedding, pre_boost_ids, score_map)
+        score_map = _folder_boost(conn, query_embedding, [cid for cid, _ in merged], score_map)
 
-    # Re-sort after boost and take top_k
     ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
 
     # --- Cross-encoder reranking (#106) ---

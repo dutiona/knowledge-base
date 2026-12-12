@@ -13,6 +13,7 @@ from knowledge_base.exceptions import ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
 from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, search, _rrf_merge
+from knowledge_base.utils import serialize_f32
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 
@@ -352,6 +353,8 @@ def test_search_explicit_strategy_filter_both_directions(tmp_path):
         ("top_k", -1, "top_k"),
         ("top_k", 0, "top_k"),
         ("top_k", 501, "top_k"),
+        ("rerank_top_n", 0, "rerank_top_n"),
+        ("rerank_top_n", 501, "rerank_top_n"),
         ("source_type", "invalid_type", "source_type"),
         ("chunk_strategy", "invalid_strategy", "chunk_strategy"),
     ],
@@ -657,3 +660,41 @@ def test_the_deepest_vector_leg_stays_under_the_knn_cap(graded_store, mode):
     _graded(graded_store, WEAKER_PDF)
 
     assert len(search(graded_store, "attention", top_k=MAX_TOP_K, mode=mode, chunk_strategy="mechanical")) == 2
+    with patch("knowledge_base.reranker.rerank", _Recorder()):
+        deepest = search(graded_store, "attention", top_k=MAX_TOP_K, mode=mode, rerank=True, rerank_top_n=MAX_TOP_K)
+    assert len(deepest) == 2
+
+
+@pytest.mark.parametrize("filter_name", ["none", "pdf"])
+@pytest.mark.parametrize("rerank_top_n", [3, 20])
+@pytest.mark.parametrize("top_k", [1, 5])
+@pytest.mark.parametrize("mode", MODES)
+def test_the_reranker_sees_min_rerank_top_n_eligible_candidates(graded_store, mode, top_k, rerank_top_n, filter_name):
+    ids = _graded(graded_store, DEEP)
+    filters = {"source_type": "pdf"} if filter_name == "pdf" else {}
+    content = {row["id"]: row["content"] for row in graded_store.execute("SELECT id, content FROM chunks")}
+    recorder = _Recorder()
+    with patch("knowledge_base.reranker.rerank", recorder):
+        search(
+            graded_store,
+            "attention",
+            top_k=top_k,
+            source_type=filters.get("source_type"),
+            mode=mode,
+            rerank=True,
+            rerank_top_n=rerank_top_n,
+        )
+
+    assert recorder.calls == [[content[cid] for cid in _eligible(ids, DEEP, filters)[:rerank_top_n]]]
+
+
+def test_the_folder_boost_ranks_the_whole_pool(graded_store):
+    """A boosted chunk beyond 2 * top_k still wins: 1.15 / 63 at rank 3 beats 1 / 61 at rank 1."""
+    ids = _graded(graded_store, [("web", "mechanical")] * 3)
+    graded_store.execute(
+        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
+        (serialize_f32(_QUERY_VECTOR), "/graded/2"),
+    )
+    graded_store.commit()
+
+    assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[2]]
