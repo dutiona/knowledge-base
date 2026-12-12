@@ -27,7 +27,7 @@ Keyword search only. Uses FTS5 BM25 scoring. Useful when you want term matching 
 }
 ```
 
-The query is matched as plain terms: each whitespace-separated word is matched on its own and a chunk needs only some of them, with BM25 ranking the chunks that match more (and rarer) terms first. FTS5 operators (`AND`, `OR`, `NOT`, `NEAR`, `*`, `^`, column filters) have no special meaning, so `attention NOT vision` searches for those three words and an unbalanced quote or a `?` cannot break the query. The tokenizer still drops punctuation inside a term, so `C++` also matches a chunk that only contains `C`.
+The query is matched as plain terms: each whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for the three words in any order, and an unbalanced quote or a `?` cannot break the query. The tokenizer still drops punctuation inside a term, so `C++` also matches a chunk that only contains `C`.
 
 A broken full-text index (for example a missing `chunks_fts` table) is an error, not an empty result.
 
@@ -49,7 +49,7 @@ Semantic search only. Embeds the query and finds the nearest neighbors by cosine
 
 RRF merges ranked lists without requiring score normalization. For each result at 1-based rank `r`, its RRF contribution is `1 / (k + r)` where `k = 60`. Results appearing in both FTS and vec lists accumulate scores from both, pushing them higher in the merged ranking.
 
-If only one leg returns results (e.g., no chunk shares a word with the query), the other leg's results are used directly with RRF-style scoring.
+If only one leg returns results (e.g., no chunk shares a word with the query), the other leg's results are used directly with RRF-style scoring. A broken full-text index is not such a case: it fails the whole search, in hybrid mode too, instead of leaving a vector-only answer.
 
 ## Keyword Pre-filter
 
