@@ -1,0 +1,24 @@
+Reviewer: gpt-6.1-terra (medium) via codex exec, headless read-only
+
+~~~~
+Michaël, the plan needs revision before implementation. Confidence is high on the scope and test gaps; I did not establish that the proposed compiler can produce malformed FTS5 syntax after NUL replacement.
+
+- **[HIGH] The plan drops the raw-FTS opt-in required by the carved scope.** [Issue #319](.review/issue-319.md:33) explicitly includes an opt-in in step 1, but [D1](.review/plan.md:31) removes it based on the two in-repository callers. `search_index` is public, so that does not establish that clients do not use queries such as `attention NOT vision`, which currently reach `MATCH` unchanged ([search.py:282](src/knowledge_base/search.py:282)). Those clients would instead search for the words `attention`, `NOT`, or `vision`. Specify the opt-in, its API and tests, including malformed raw input and propagation of unrelated database failures.
+
+- **[HIGH] D2 does not implement the requested error policy.** Step 3 requires handling malformed-expression errors while propagating other `OperationalError`s ([issue-319.md:35](.review/issue-319.md:35)); [D2](.review/plan.md:34) deletes that handling. The required raw opt-in makes malformed expressions reachable: an unbalanced raw quote would become a tool error instead of following the specified malformed-query path. Define and test the narrow policy for raw input, including a dropped table. For compiled input, propagating unexpected errors is reasonable, but the assertion that malformed input is impossible is stronger than the proposed finite hostile-string test establishes.
+
+- **[MEDIUM] The plan does not test the material hybrid ranking change.** The proposed tests are FTS-only except for the dropped-table and stopword-only cases ([plan.md:57](.review/plan.md:57)). With OR, a chunk matching only a common word can enter the FTS list; if it is also a vector hit, RRF gives it contributions from both legs ([search.py:119](src/knowledge_base/search.py:119), [search.py:323](src/knowledge_base/search.py:323)). BM25 does not guarantee [D4’s](.review/plan.md:42) claimed ordering in every corpus. Add a representative multi-document hybrid regression that checks result ordering and the intended leg reporting; describe the ranking change without promising that ordering universally.
+
+- **[MEDIUM] The test plan conflicts with the project’s embedding fixture rule.** Item 2 calls for patching `embed_query` ([plan.md:57](.review/plan.md:57)). The supplied project instructions require `stub_document_embedder` or `fake_embedding_provider()` and explicitly prohibit patching a module’s embed name. Use the provider fixture for the hybrid cases so they exercise the actual embedding path.
+
+- **[LOW] Documentation and verification are incomplete.** Item 3 omits the stale “raw query” explanation in the `search()` docstring ([search.py:223](src/knowledge_base/search.py:223)). Its statement that an operator is “literal” also needs precision: FTS tokenization can discard punctuation even inside a quoted phrase. The item has no red check despite the requested red-first sequence ([plan.md:74](.review/plan.md:74)). Finally, the final verification list omits the initial `uv sync` required by the project merge gate ([plan.md:95](.review/plan.md:95)).
+
+The proposed real-FTS tests otherwise name coverage for the issue’s example queries, accents, partial-word coverage of a verbose question, a matching unbalanced quote, and dropped-table errors in both FTS and hybrid modes. The issue’s standalone `attention` case already has coverage in [test_search.py:33](tests/test_search.py:33). The compiler does reuse the existing quote escaping and OR joining in [keywords.py:77](src/knowledge_base/keywords.py:77).
+
+The production `search()` callers are the route and comparison module as stated. The suppression wraps the whole FTS call at [search.py:288](src/knowledge_base/search.py:288). I found two explicit silent-syntax-failure statements, both in [searching.md](docs/usage/searching.md:30), rather than three. Existing multiword search tests such as [test_search.py:219](tests/test_search.py:219) exercise raw implicit-AND input, though their fixtures do not distinguish it from OR. The stopword-only test skips FTS rather than exercising the suppressed exception. Direct `chunks_fts MATCH` consumers found outside search are tests; comparison uses `search()`, and prediction-error detection consumes its results and scores ([prediction_errors.py:61](src/knowledge_base/prediction_errors.py:61)).
+
+A read-only in-memory SQLite probe accepted quoted OR expressions through 50,000 repeated terms on this host. That does not prove all lengths or SQLite builds safe. No project tests, builds, or gates were run, as instructed.
+
+VERDICT: REVISE  
+REVIEW COMPLETE
+~~~~
