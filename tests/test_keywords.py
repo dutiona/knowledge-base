@@ -1,6 +1,6 @@
 """Tests for keyword intent extraction."""
 
-from knowledge_base.keywords import build_fts_query, extract_keywords
+from knowledge_base.keywords import build_fts_query, compile_fts_query, extract_keywords
 
 
 def test_extracts_intent_keywords():
@@ -131,3 +131,24 @@ def test_single_char_lowercase_not_kept():
     # from within words should not leak through
     keywords = extract_keywords("something about testing")
     assert all(len(k) > 1 for k in keywords)
+
+
+def test_compile_fts_query_quotes_every_token_and_joins_with_or():
+    assert compile_fts_query("C++ ResNet-50") == '"C++" OR "ResNet-50"'
+
+
+def test_compile_fts_query_keeps_operator_words_as_words():
+    assert compile_fts_query("AND OR NOT") == '"AND" OR "OR" OR "NOT"'
+
+
+def test_compile_fts_query_escapes_an_unbalanced_quote():
+    assert compile_fts_query('"unbalanced quote') == '"""unbalanced" OR "quote"'
+
+
+def test_compile_fts_query_has_no_nul():
+    assert "\x00" not in compile_fts_query("a\x00b")
+
+
+def test_compile_fts_query_blank_is_empty():
+    assert compile_fts_query("  ") == ""
+    assert compile_fts_query("") == ""
