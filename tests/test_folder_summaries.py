@@ -227,7 +227,7 @@ def test_folder_boost_multiplies_scores(tmp_path):
 
     scores = {1: 0.5, 2: 0.5}
     query_embedding = [0.1] * dim
-    boosted = _folder_boost(conn, query_embedding, chunk_ids, scores)
+    boosted = _folder_boost(conn, "default", query_embedding, chunk_ids, scores)
 
     # Chunk 1 (/papers/ml) should be boosted, chunk 2 (/papers/bio) should not
     assert boosted[1] > scores[1]
@@ -278,7 +278,7 @@ def test_folder_boost_zero_distance_does_not_boost_all(tmp_path):
     conn.commit()
 
     scores = {1: 0.5, 2: 0.5}
-    boosted = _folder_boost(conn, exact_vec, [1, 2], scores)
+    boosted = _folder_boost(conn, "default", exact_vec, [1, 2], scores)
 
     # Only the exact-match folder (/papers/ml) should be boosted
     assert boosted[1] > scores[1], "exact-match folder chunk should be boosted"
@@ -294,7 +294,7 @@ def test_folder_boost_no_folders_is_noop(tmp_path):
     init_schema(conn)
 
     scores = {1: 0.5}
-    result = _folder_boost(conn, [0.1] * TEST_EMBED_DIM, [1], scores)
+    result = _folder_boost(conn, "default", [0.1] * TEST_EMBED_DIM, [1], scores)
     assert result == scores
 
 

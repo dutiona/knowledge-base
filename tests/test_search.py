@@ -700,6 +700,38 @@ def test_the_folder_boost_ranks_the_whole_pool(graded_store):
     assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[2]]
 
 
+@pytest.mark.parametrize("dim", [TEST_EMBED_DIM, 8], ids=["same-dim", "other-dim"])
+def test_a_promotion_during_the_query_never_applies_the_new_spaces_folder_boost(
+    graded_store, stub_document_embedder, tmp_path, dim
+):
+    """A promotion swaps the active space and rebuilds folder_summaries_vec in one transaction while the query embeds.
+
+    The boost belongs to the space the query was embedded for: the new space's folder summaries never boost it, and
+    at another dimension never fail it.
+    """
+    ids = _graded(graded_store, [("web", "mechanical")] * 3)
+    create_space(graded_store, "second", TEST_EMBED_MODEL, TEST_EMBED_DIM)
+
+    def _promote_while_embedding(texts, model=None, expected_dim=None):
+        other = get_connection(tmp_path / "test.db")
+        other.execute("UPDATE embed_spaces SET status = 'deprecated' WHERE status = 'active'")
+        other.execute("UPDATE embed_spaces SET status = 'active' WHERE name = 'second'")
+        other.execute("DROP TABLE folder_summaries_vec")
+        other.execute(
+            f"CREATE VIRTUAL TABLE folder_summaries_vec USING vec0(embedding float[{dim}], +folder_path TEXT)"
+        )
+        other.execute(
+            "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
+            (serialize_f32([1.0] + [0.0] * (dim - 1)), "/graded/2"),
+        )
+        other.commit()
+        other.close()
+        return [_QUERY_VECTOR for _ in texts]
+
+    stub_document_embedder.answer = _promote_while_embedding
+    assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[0]]
+
+
 def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_store, tmp_path):
     """A re-ingest that deletes a candidate while the query runs costs a hit only if the ranked pool runs out."""
     ids = _graded(graded_store, [("pdf", "mechanical")] * 5)

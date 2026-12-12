@@ -9,7 +9,6 @@ from dataclasses import dataclass
 
 from .db import (
     _batched_select,
-    get_active_space,
     require_active_space,
     space_query_instruction,
 )
@@ -145,6 +144,7 @@ def _rrf_merge(
 
 def _folder_boost(
     conn: sqlite3.Connection,
+    space_name: str,
     query_embedding: list[float],
     chunk_ids: list[int],
     scores: dict[int, float],
@@ -153,9 +153,10 @@ def _folder_boost(
 ) -> dict[int, float]:
     """Apply a score multiplier to chunks from semantically relevant folders.
 
-    Compares query_embedding against folder_summaries_vec embeddings.
+    Compares query_embedding, embedded for *space_name*, against folder_summaries_vec embeddings.
     Chunks whose source_uri parent folder matches a top-scoring folder
-    get their RRF score multiplied by boost_factor.
+    get their RRF score multiplied by boost_factor. Nothing is boosted
+    unless *space_name* is the active space, whose model embedded the folder summaries.
 
     Returns a new scores dict with boosted values.
     """
@@ -167,10 +168,13 @@ def _folder_boost(
     if not has_folders:
         return scores
 
-    # Find top matching folders
+    # One statement, so one snapshot: a promotion swaps the active space and rebuilds folder_summaries_vec in one
+    # transaction. CROSS JOIN keeps embed_spaces the outer loop, so the KNN never runs, and never meets another
+    # dimension, unless the query's space is the active one.
     folder_rows = conn.execute(
-        "SELECT folder_path, distance FROM folder_summaries_vec WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-        (_serialize_f32(query_embedding), top_folders),
+        "SELECT f.folder_path, f.distance FROM embed_spaces s CROSS JOIN folder_summaries_vec f"
+        " WHERE s.status = 'active' AND s.name = ? AND f.embedding MATCH ? AND f.k = ? ORDER BY f.distance",
+        (space_name, _serialize_f32(query_embedding), top_folders),
     ).fetchall()
     if not folder_rows:
         return scores
@@ -283,17 +287,10 @@ def search(
     depth = max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER
 
     # Only the embedding legs need a space (#573): the named one, else the active one, resolved and
-    # checked before either leg runs. folder_summaries_vec is always at the active space's dim, so the
-    # folder boost applies only when the active space is queried. fts mode resolves and checks nothing.
+    # checked before either leg runs. fts mode resolves and checks nothing.
     queried: dict | None = None
-    skip_folder_boost = False
     if mode in ("hybrid", "vec"):
-        active = get_active_space(conn)
-        if space_name:
-            queried = get_space(conn, space_name)
-            skip_folder_boost = active is None or queried["name"] != active["name"]
-        else:
-            queried = dict(active if active is not None else require_active_space(conn))
+        queried = get_space(conn, space_name) if space_name else dict(require_active_space(conn))
         query_provider_cfg = declared_provider_config(conn, queried)
 
     fts_results: list[tuple[int, float]] = []
@@ -338,8 +335,8 @@ def search(
 
     # --- Folder boost (#126), over every fused candidate ---
     score_map = dict(merged)
-    if mode in ("hybrid", "vec") and query_embedding is not None and not skip_folder_boost:
-        score_map = _folder_boost(conn, query_embedding, [cid for cid, _ in merged], score_map)
+    if queried is not None and query_embedding is not None:
+        score_map = _folder_boost(conn, queried["name"], query_embedding, [cid for cid, _ in merged], score_map)
 
     ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
 
