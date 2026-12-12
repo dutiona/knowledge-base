@@ -337,8 +337,11 @@ class _TokenizeMissing(ValidationError):
 
 
 def _delay(failures: int) -> float:
-    """The cooldown after *failures* in a row: 1 s doubling to 60 s, the embedding queues' own schedule."""
-    return min(60.0, 2.0 ** (failures - 1))
+    """The cooldown after *failures* in a row: 1 s doubling to 60 s, the embedding queues' own schedule.
+
+    Saturates before exponentiating: ``2.0 ** 1024`` raises OverflowError, and the cap must hold for any outage length.
+    """
+    return 60.0 if failures >= 7 else 2.0 ** (failures - 1)
 
 
 class _Kind(enum.Enum):
