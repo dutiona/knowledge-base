@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 
 import httpx
 from fastmcp import FastMCP
@@ -71,10 +70,6 @@ def search_index(
         raise ToolError(
             f"{kind}; retry later, or search with mode='fts'" if retryable else f"{kind}; search with mode='fts'"
         ) from e
-    except sqlite3.OperationalError as e:
-        if "chunks_fts" not in str(e):  # a lock or any other database failure is not the index's to explain
-            raise
-        raise ToolError("the full-text index is unusable") from e
 
     detect_and_log(conn, query, results, source_type_filter=source_type, mode=mode)
 

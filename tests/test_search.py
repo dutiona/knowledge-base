@@ -393,6 +393,25 @@ def test_search_index_reports_a_missing_fts_index_as_a_tool_error(tmp_path, mode
     assert "no such table" not in str(raised.value)
 
 
+def test_compare_spaces_reports_a_missing_fts_index_as_a_tool_error(tmp_path):
+    from fastmcp.exceptions import ToolError
+
+    from knowledge_base.routes.embeddings import compare_spaces_tool
+
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+
+    with (
+        patch("knowledge_base.routes.embeddings._get_conn", return_value=conn),
+        patch(
+            "knowledge_base.routes.embeddings.compare_spaces",
+            side_effect=sqlite3.OperationalError("no such table: main.chunks_fts"),
+        ),
+        pytest.raises(ToolError, match="the full-text index is unusable"),
+    ):
+        compare_spaces_tool("q", "a", "b", mode="fts")
+
+
 def test_search_index_does_not_explain_another_database_failure(tmp_path):
     conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
