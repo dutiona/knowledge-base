@@ -286,7 +286,7 @@ def test_cmd_reingest(mock_worker, tmp_path):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
-@patch("knowledge_base.indexer._drain_jobs")
+@patch("knowledge_base.indexer._drain_jobs", return_value=[])
 @patch("knowledge_base.jobs._ensure_worker_running")
 def test_cmd_reingest_auto_relate(mock_drain, mock_worker, tmp_path):
     conn, db_path = _setup(tmp_path)
@@ -315,6 +315,18 @@ def test_cmd_reingest_auto_relate(mock_drain, mock_worker, tmp_path):
     jobs = conn.execute("SELECT * FROM jobs WHERE job_type = 'auto_relate'").fetchall()
     assert len(jobs) >= 1
     assert jobs[0]["paper_id"] == pid
+
+
+def test_reingest_exits_non_zero_when_a_job_it_waited_for_failed(tmp_path, capsys):
+    from knowledge_base.papers import register_paper
+
+    db, doc = _store(tmp_path)
+    conn = get_connection(db)
+    register_paper(conn, "Doc", source_uri=doc.resolve().as_posix())
+    conn.close()
+    with fake_embedding_provider(), patch("knowledge_base.auto_relate.auto_relate", side_effect=RuntimeError("boom")):
+        assert _exit_of(["--db", str(db), "--quiet", "reingest", str(doc)]) == 1
+    assert "boom" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
