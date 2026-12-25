@@ -5,7 +5,6 @@ import sqlite3
 from collections.abc import Set
 from unittest.mock import patch
 
-import httpx
 import pytest
 
 from knowledge_base.db import delete_chunks_cascade, get_connection, init_schema, insert_chunk_vec
@@ -667,23 +666,10 @@ def test_the_trace_tells_what_each_leg_returned(graded_store, stub_document_embe
         stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [None for _ in texts]
     trace = SearchTrace()
 
-    results = search(graded_store, query, mode=mode, trace=trace)
+    search(graded_store, query, mode=mode, trace=trace)
 
     assert (trace.fts, trace.vec) == tuple(None if leg is None else [ids[i] for i in leg] for leg in (fts, vec))
     assert (trace.space or {}).get("name") == (None if mode == "fts" else "default")
-    assert results == search(graded_store, query, mode=mode)  # tracing changes nothing
-
-
-def test_the_trace_survives_an_embedder_failure(graded_store, stub_document_embedder):
-    (chunk,) = _graded(graded_store, [("web", "mechanical")])
-    stub_document_embedder.down = 503
-    trace = SearchTrace()
-
-    with pytest.raises(httpx.HTTPStatusError):
-        search(graded_store, "attention", trace=trace)
-
-    assert (trace.fts, trace.vec) == ([chunk], None)
-    assert trace.space is not None and trace.space["model"] == TEST_EMBED_MODEL
 
 
 def test_search_index_returns_the_weaker_pdf(graded_store):

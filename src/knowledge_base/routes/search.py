@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 
 import httpx
 from fastmcp import FastMCP
@@ -15,7 +16,7 @@ from ..embed_swap import get_embed_config, get_space
 from ..exceptions import KnowledgeBaseError
 from ..prediction_errors import detect_and_log, get_prediction_error_count
 from ..query_log import judge, log_search
-from ..search import SearchResult, SearchTrace, search
+from ..search import SearchTrace, search
 from . import embedder_failure, tool
 
 mcp = FastMCP("search-routes")
@@ -57,23 +58,19 @@ def search_index(
         except ValueError as e:
             raise ToolError(str(e)) from e
     trace = SearchTrace()
-
-    def _log(results: list[SearchResult] | None, failure: str | None = None) -> None:
-        log_search(
-            conn,
-            query,
-            machine=calling_machine(),
-            top_k=top_k,
-            mode=mode,
-            keyword_prefilter=keyword_prefilter,
-            source_type=source_type,
-            chunk_strategy=chunk_strategy,
-            rerank=rerank,
-            trace=trace,
-            results=results,
-            failure=failure,
-        )
-
+    log = partial(
+        log_search,
+        conn,
+        query,
+        machine=calling_machine(),
+        top_k=top_k,
+        mode=mode,
+        keyword_prefilter=keyword_prefilter,
+        source_type=source_type,
+        chunk_strategy=chunk_strategy,
+        rerank=rerank,
+        trace=trace,
+    )
     try:
         results = search(
             conn,
@@ -87,20 +84,22 @@ def search_index(
             rerank=rerank,
             trace=trace,
         )
-    except KnowledgeBaseError:  # refused: nothing was searched, so there is nothing to log
+    except KnowledgeBaseError as e:
+        if trace != SearchTrace():  # raised once retrieval had begun; an untouched trace is a refused call
+            log(results=None, failure=type(e).__name__)
         raise
     except httpx.HTTPError as e:
         kind, retryable = embedder_failure(e)
-        _log(None, kind)
+        log(results=None, failure=kind)
         raise ToolError(
             f"{kind}; retry later, or search with mode='fts'" if retryable else f"{kind}; search with mode='fts'"
         ) from e
     except Exception as e:
-        _log(None, type(e).__name__)
+        log(results=None, failure=type(e).__name__)
         raise
 
     detect_and_log(conn, query, results, source_type_filter=source_type, mode=mode)
-    _log(results)
+    log(results=results)
 
     return json.dumps(
         [

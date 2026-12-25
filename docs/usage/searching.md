@@ -210,7 +210,7 @@ Each result contains:
 
 ## Query Log and Verdicts
 
-Every `search_index` call leaves one row in the `query_log` table, so that the set of questions retrieval is measured on
+Every `search_index` call that searches leaves one row in the `query_log` table, so that the set of questions retrieval is measured on
 is built from real ones. After a search, tell the agent in one word whether it answered your question:
 
 | Word | Meaning |
@@ -228,9 +228,8 @@ The agent records it with `judge_query`, naming the search by its words:
 If you know which chunk holds the answer, say so: `chunk_id` takes it, returned by the search or not. A new verdict
 replaces the last. A failed search takes no verdict: search again first. The agent never judges a search itself.
 
-**What is stored.** The query with its secrets redacted, the arguments, the calling machine, the embedding space, each
-leg's candidates, the chunks served, and the failure if there was one ([columns](../reference/schema.md#query_log)). It
-stays in the database, so also in the database's backups; nothing sends it anywhere. A refused call (an invalid argument,
+**What is stored.** The query, its secrets redacted, and what the search did with it
+([columns](../reference/schema.md#query_log)). It stays in the database, so also in the database's backups; nothing sends it anywhere. A refused call (an invalid argument,
 an unknown space) is not logged. Logging never changes an answer: if the row cannot be written within a second, the search
 is served all the same and the server logs a warning.
 

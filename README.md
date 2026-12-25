@@ -229,7 +229,7 @@ import sqlite3, sys
 
 db = sqlite3.connect(sys.argv[1])
 db.execute("ATTACH ? AS old", (sys.argv[2],))
-with db:  # all or nothing: a wrong old path changes nothing
+with db:  # all or nothing: on an error, the new file keeps its own log
     db.execute("DELETE FROM query_log")
     rows = db.execute("INSERT INTO query_log SELECT * FROM old.query_log").rowcount
 print(rows, "searches carried over")

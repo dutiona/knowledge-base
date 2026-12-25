@@ -12,6 +12,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from knowledge_base.db import get_connection
+from knowledge_base.exceptions import ValidationError
 from knowledge_base.routes.search import judge_query, search_index
 from tests.conftest import GITHUB_TOKEN, names_the_embedder
 from tests.declared_env import TEST_EMBED_MODEL
@@ -86,10 +87,21 @@ def test_an_outage_is_logged_as_one(store, stub_embedder):
         search_index("quokkas")
 
     (row,) = _rows(store)
-    assert row["failure"] == "the embedding service failed (HTTP 503)"
+    assert (row["failure"], row["embed_model"]) == ("the embedding service failed (HTTP 503)", TEST_EMBED_MODEL)
     assert not names_the_embedder(json.dumps(row))
     assert row["result_chunk_ids"] is None and row["vec_chunk_ids"] is None
     assert json.loads(row["fts_chunk_ids"])  # what the search knew before it failed
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "vec"])
+def test_a_refusal_by_the_embedder_mid_search_is_a_failed_search(store, mode):
+    """The user got no answer, so a verdict must not land on an older search with the same words."""
+    with (
+        patch("knowledge_base.search.embed_query", side_effect=ValidationError("no /tokenize")),
+        pytest.raises(ToolError, match="no /tokenize"),
+    ):
+        search_index("quokkas", mode=mode)
+    assert [(r["failure"], r["result_chunk_ids"]) for r in _rows(store)] == [("ValidationError", None)]
 
 
 def test_a_broken_index_is_logged_by_its_exceptions_name(store):
