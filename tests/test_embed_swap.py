@@ -461,6 +461,8 @@ def test_a_mixed_corpus_is_served_whole_through_re_embed_and_rollback(kb_conn, t
     rebuilt = re_embed(kb_conn)["space"]
     for strategy in ("mechanical", "semantic"):
         assert _vec_hits(kb_conn, strategy) == _chunk_ids(kb_conn, strategy)
+    # The old active space said 'mechanical'; the next PDF must still be cut as configure_chunking said.
+    assert _config_rows(kb_conn)["chunk_strategy"] == "semantic"
 
     monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MODEL", TEST_EMBED_MODEL)
     monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_DIM", str(TEST_EMBED_DIM))
@@ -479,7 +481,7 @@ def test_promote_refuses_a_space_that_would_drop_the_other_strategy(kb_conn, tmp
     assert _vector_ids(kb_conn, "notes") == _chunk_ids(kb_conn, "mechanical")  # still a one-strategy experiment
     before = (_config_rows(kb_conn), _space_rows(kb_conn))
 
-    with pytest.raises(ValueError, match=r"1 of 3 chunks .* not 'mechanical'.*knowledge-base-ingest re-embed"):
+    with pytest.raises(ValueError, match=r"1 of 3 chunks .* not 'mechanical'.*would lose them"):
         promote_space(kb_conn, "notes")
     assert (_config_rows(kb_conn), _space_rows(kb_conn)) == before
 
@@ -496,11 +498,3 @@ def test_promote_refuses_a_space_whose_strategy_has_no_chunk(kb_conn, tmp_path):
     with pytest.raises(ValueError, match=r"1 of 1 chunks .* not 'semantic'"):
         promote_space(kb_conn, "papers")
     assert ("default", "active", TEST_EMBED_MODEL) in _space_rows(kb_conn)
-
-
-@pytest.mark.usefixtures("stub_document_embedder")
-def test_re_embed_keeps_the_configured_chunking(kb_conn, tmp_path, monkeypatch):
-    """The active space says 'mechanical'; the next PDF must still be cut as configure_chunking said."""
-    _mixed_corpus(kb_conn, tmp_path, monkeypatch)
-    re_embed(kb_conn)
-    assert _config_rows(kb_conn)["chunk_strategy"] == "semantic"

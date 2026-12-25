@@ -98,8 +98,8 @@ After promotion, all new ingestion and search queries use the promoted space's v
 
 A space is promoted only when nothing is left to embed: every chunk of the store, whatever its strategy, has a vector or
 a refusal in it, and it holds at least one vector. Otherwise the promotion says how many chunks are backfilled (run the
-backfill again). It names `knowledge-base-ingest re-embed` when a backfill cannot complete the space: the missing chunks
-are of the other strategy, or the space is deprecated.
+backfill again). A deprecated space cannot be backfilled: the refusal names `knowledge-base-ingest re-embed`. A space
+whose missing chunks are of the other strategy cannot be completed by its backfill, so it stays a comparison space.
 
 Only a space of the whole declared identity (every ADR-0015 field the `KNOWLEDGE_BASE_EMBED_*` variables declare) can
 be promoted: the declaration is the active identity. Every other call into a space (backfill, search, comparison)
@@ -134,12 +134,8 @@ The active space serves every chunk: ingestion writes each new vector into it, w
 `re-embed` rebuilds it with all of them. Only PDFs are ever cut as `semantic`; notes, code and web pages are always
 `mechanical`, so a store often holds both.
 
-A space you create and backfill yourself is scoped to a single strategy (`mechanical` or `semantic`), for comparison:
-
-- A `mechanical` space only embeds chunks produced by fixed-size or AST-aware chunking.
-- A `semantic` space only embeds chunks produced by semantic boundary detection.
-- Such a space can be promoted only when the store holds no chunk of the other strategy, since those would disappear from
-  vector search.
+A space you create and backfill yourself is scoped to a single strategy (`mechanical` or `semantic`), for comparison. It
+can be promoted only when the store holds no chunk of the other strategy, since those would disappear from vector search.
 
 ### Re-embedding the active identity
 

@@ -166,8 +166,7 @@ def create_space(
 def _pending_chunks(table: str) -> str:
     """The FROM/WHERE of a space's pending chunks: those with no vector in its table and no refusal.
 
-    Binds the space's name. The one completeness rule: promotion refuses while any is left, whatever its strategy
-    (#674), since the active table serves them all; backfill embeds them, or those of the space's strategy.
+    Binds the space's name. The one completeness rule, across strategies: the active table serves them all (#674).
     """
     return (
         f"FROM chunks c LEFT JOIN [{table}] v ON c.id = v.chunk_id "  # noqa: S608  # table: a trusted internal identifier
@@ -431,7 +430,7 @@ def _check_promotable(conn: sqlite3.Connection, space: sqlite3.Row) -> None:
     if others:
         raise ValueError(
             f"Cannot promote space {name!r}: {others} of {live} chunks have no vector in it and are not {strategy!r}, "
-            "the one strategy its backfill embeds; rebuild them all with knowledge-base-ingest re-embed (unit stopped)"
+            "the one strategy its backfill embeds; vector search would lose them"
         )
     if pending and space["status"] == "deprecated":
         # backfill_space takes only populating spaces; the documented rollback is a re-embed.
