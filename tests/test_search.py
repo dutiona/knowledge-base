@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import Set
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from knowledge_base.db import delete_chunks_cascade, get_connection, init_schema, insert_chunk_vec
@@ -12,7 +13,7 @@ from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
-from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, search, _rrf_merge
+from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
 from knowledge_base.utils import serialize_f32
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
@@ -643,6 +644,46 @@ def test_min_top_k_eligible_with_a_zero_norm_query_embedding(graded_store, stub_
     found = [r.chunk_id for r in search(graded_store, "attention", top_k=1, source_type="pdf", mode=mode)]
 
     assert found == ([] if mode == "vec" else [pdf])
+
+
+# --- the trace a search leaves (#533) ---
+
+
+@pytest.mark.parametrize(
+    ("case", "query", "mode", "fts", "vec"),
+    [
+        ("both legs", "attention", "hybrid", [0, 2], [0, 1]),
+        ("fts mode", "attention", "fts", [0, 2], None),
+        ("vec mode", "attention", "vec", None, [0, 1]),
+        ("a leg that found nothing", "absentword", "fts", [], None),
+        ("a blank query", " ", "hybrid", None, [0, 1]),
+        ("an unusable query embedding", "attention", "hybrid", [0, 2], None),
+    ],
+)
+def test_the_trace_tells_what_each_leg_returned(graded_store, stub_document_embedder, case, query, mode, fts, vec):
+    """Each leg's chunks, best first; ``None`` for a leg that did not run, never for one that found nothing."""
+    ids = _graded(graded_store, [("web", "mechanical")] * 3, unmatched={1}, unvectored={2})
+    if case == "an unusable query embedding":
+        stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [None for _ in texts]
+    trace = SearchTrace()
+
+    results = search(graded_store, query, mode=mode, trace=trace)
+
+    assert (trace.fts, trace.vec) == tuple(None if leg is None else [ids[i] for i in leg] for leg in (fts, vec))
+    assert (trace.space or {}).get("name") == (None if mode == "fts" else "default")
+    assert results == search(graded_store, query, mode=mode)  # tracing changes nothing
+
+
+def test_the_trace_survives_an_embedder_failure(graded_store, stub_document_embedder):
+    (chunk,) = _graded(graded_store, [("web", "mechanical")])
+    stub_document_embedder.down = 503
+    trace = SearchTrace()
+
+    with pytest.raises(httpx.HTTPStatusError):
+        search(graded_store, "attention", trace=trace)
+
+    assert (trace.fts, trace.vec) == ([chunk], None)
+    assert trace.space is not None and trace.space["model"] == TEST_EMBED_MODEL
 
 
 def test_search_index_returns_the_weaker_pdf(graded_store):

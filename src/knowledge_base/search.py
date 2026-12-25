@@ -34,8 +34,18 @@ class SearchResult:
     match_type: str  # 'fts', 'vec', 'hybrid', 'reranked'
 
 
+@dataclass
+class SearchTrace:
+    """What :func:`search` did, filled in as it goes, so a search that raises leaves what was known by then."""
+
+    space: dict | None = None  # the queried embedding space; None in fts mode
+    fts: list[int] | None = None  # the FTS leg's chunk ids, best first; None when the leg did not run
+    vec: list[int] | None = None  # the vector leg's, likewise
+
+
 __all__ = [
     "SearchResult",
+    "SearchTrace",
     "search",
 ]
 
@@ -224,6 +234,7 @@ def search(
     space_name: str | None = None,
     rerank: bool = False,
     rerank_top_n: int = DEFAULT_RERANK_TOP_N,
+    trace: SearchTrace | None = None,
 ) -> list[SearchResult]:
     """
     Hybrid search over indexed chunks.
@@ -258,6 +269,7 @@ def search(
         rerank_top_n: Number of fused candidates to feed into the reranker,
             whatever ``top_k`` is. Larger values improve recall at the cost of
             latency.
+        trace: Filled with the queried space and each leg's candidates.
 
     Returns:
         Up to ``top_k`` SearchResult hits. Without reranking, ordered by
@@ -284,6 +296,7 @@ def search(
     if chunk_strategy and chunk_strategy not in VALID_CHUNK_STRATEGIES:
         raise ValidationError(f"chunk_strategy must be one of {sorted(VALID_CHUNK_STRATEGIES)}, got {chunk_strategy!r}")
 
+    trace = trace or SearchTrace()
     depth = max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER
 
     # Only the embedding legs need a space (#573): the named one, else the active one, resolved and
@@ -291,6 +304,7 @@ def search(
     queried: dict | None = None
     if mode in ("hybrid", "vec"):
         queried = get_space(conn, space_name) if space_name else dict(require_active_space(conn))
+        trace.space = queried
         query_provider_cfg = declared_provider_config(conn, queried)
 
     fts_results: list[tuple[int, float]] = []
@@ -305,6 +319,7 @@ def search(
             fts_query = compile_fts_query(query)
         if fts_query:
             fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy)
+            trace.fts = [cid for cid, _ in fts_results]
 
     if queried is not None:
         base_dim = queried["matryoshka_base_dim"]
@@ -319,6 +334,7 @@ def search(
             query_embedding = truncate_embedding(query_embedding, queried["dim"])
         if query_embedding is not None:
             vec_results = _vec_search(conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy)
+            trace.vec = [cid for cid, _ in vec_results]
 
     # Merge
     if mode == "hybrid" and fts_results and vec_results:
