@@ -189,7 +189,7 @@ def test_a_concurrent_duplicate_rolls_back_and_a_retry_completes(kb_http, stub_d
 
 # --- the HTTP surface is exactly the approved map ---
 
-_APPROVED = {"search_index", "ingest_text", "ingest_url"}
+_APPROVED = {"search_index", "judge_query", "ingest_text", "ingest_url"}
 
 
 def test_http_serves_exactly_the_approved_tools(kb_http):
@@ -265,7 +265,7 @@ def _snapshot(conn) -> dict[str, set[tuple]]:
 
 
 #: The only rows a network tool may add; every other table must be exactly as it was.
-_INSERT_ONLY = {"chunks", "chunk_sessions", "prediction_errors"}
+_INSERT_ONLY = {"chunks", "chunk_sessions", "prediction_errors", "query_log"}
 
 
 def test_no_http_tool_deletes(
@@ -308,6 +308,8 @@ def test_no_http_tool_deletes(
     register_paper(conn, "A paper", source_uri=url)
     ids = [r[0] for r in conn.execute("SELECT id FROM chunks ORDER BY id LIMIT 2")]
     record_conclusion(conn, "quokkas are happy", 0.9, ids)
+    conn.execute("INSERT INTO query_log (query, top_k, mode, keyword_prefilter) VALUES ('wombats', 10, 'fts', 0)")
+    conn.commit()
     before = _snapshot(conn)
 
     monkeypatch.setenv("KNOWLEDGE_BASE_VISION", "off")
@@ -318,6 +320,7 @@ def test_no_http_tool_deletes(
         async with Client(server.network) as client:
             for mode in ("hybrid", "fts", "vec"):
                 await client.call_tool("search_index", {"query": "quokkas", "mode": mode})
+            await client.call_tool("judge_query", {"verdict": "answered", "query": "quokkas"})
             await client.call_tool("ingest_text", {"name": "notes.md", "content": "edited notes about quokkas"})
             await client.call_tool("ingest_text", {"name": "notes.md", "content": "the original notes about quokkas"})
             await client.call_tool("ingest_url", {"url": url})

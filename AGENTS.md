@@ -4,7 +4,7 @@
 
 ## What This Is
 
-Hybrid semantic search MCP server (Python 3.12+, FastMCP). Single SQLite database combining FTS5 keyword search + sqlite-vec cosine similarity via Reciprocal Rank Fusion. Serves 47 tools over stdio, 3 over HTTP (search and ingest; see `docs/reference/mcp-tools.md`) to AI assistants for ingesting, searching, and analyzing research papers, code, and notes.
+Hybrid semantic search MCP server (Python 3.12+, FastMCP). Single SQLite database combining FTS5 keyword search + sqlite-vec cosine similarity via Reciprocal Rank Fusion. Serves 48 tools over stdio, 4 over HTTP (search, its verdict and ingest; see `docs/reference/mcp-tools.md`) to AI assistants for ingesting, searching, and analyzing research papers, code, and notes.
 
 ## Setup
 
@@ -56,6 +56,7 @@ src/knowledge_base/
   pdf_parser.py    # PDF pages from bounded child processes
   redact.py        # Secret redaction (memory-engine's rules); redact_store.py: the redact command
   search.py        # Hybrid search (FTS5 + sqlite-vec + RRF)
+  query_log.py     # Every search_index call, and the user's verdict on it
   extraction.py    # LLM-powered structured extraction (map-reduce)
   vision.py        # Vision-based figure extraction from PDFs
   papers.py        # Paper CRUD, relationships, BibTeX export

@@ -32,7 +32,7 @@ _INGESTION_TOOLS = {
     "configure_chunking",
     "configure_browser_tool",
 }
-_SEARCH_TOOLS = {"search_index", "co_occurrence", "status"}
+_SEARCH_TOOLS = {"search_index", "judge_query", "co_occurrence", "status"}
 _EMBEDDING_TOOLS = {
     "embed_config",
     "list_embed_spaces_tool",
@@ -793,7 +793,7 @@ def test_no_stdio_tool_reports_a_failure_as_a_result(
             return False
         return isinstance(value, dict) and "error" in value
 
-    assert len(returned) == 47
+    assert len(returned) == 48
     assert sorted(name for name, text in returned.items() if text is not None and _is_error_object(text)) == []
 
 

@@ -36,6 +36,7 @@ __all__ = [
     "add_v3_embed_refusals",
     "add_v4_embed_truncations",
     "add_v5_folder_summary_truncations",
+    "add_v6_query_log",
     "backup_database",
     "get_schema_version",
     "migrate",
@@ -48,7 +49,7 @@ __all__ = [
 
 #: The schema version this build targets. A fresh DB is stamped with this; the
 #: read path validates against it.
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 #: `config` key under which the applied schema version is stored.
 SCHEMA_VERSION_KEY = "schema_version"
@@ -137,11 +138,43 @@ def add_v5_folder_summary_truncations(conn: sqlite3.Connection) -> None:
     )
 
 
+def add_v6_query_log(conn: sqlite3.Connection) -> None:
+    """v6 (#533): one row per ``search_index`` call, with the verdict a person gave it; commits nothing.
+
+    No foreign key, so a chunk's deletion leaves the log alone. ``IF NOT EXISTS`` keeps the rows of a store that was
+    rolled back to v5 (restamped, the table left in place) and migrates again.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS query_log ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " created_at TEXT NOT NULL DEFAULT (datetime('now')),"
+        " machine TEXT,"  # NULL over stdio
+        " query TEXT NOT NULL,"  # redacted
+        " top_k INTEGER NOT NULL,"
+        " mode TEXT NOT NULL,"
+        " keyword_prefilter INTEGER NOT NULL,"
+        " source_type TEXT,"  # the filters: NULL = not filtered
+        " chunk_strategy TEXT,"
+        " space_name TEXT,"  # the space queried: NULL in fts mode
+        " embed_model TEXT,"
+        " embed_artifact_sha256 TEXT,"
+        " reranked INTEGER,"  # NULL = not asked, or no hit; 0 = fell back; 1 = done
+        " fts_chunk_ids TEXT,"  # JSON, best first: NULL = the leg did not run
+        " vec_chunk_ids TEXT,"
+        " result_chunk_ids TEXT,"  # JSON, as served: NULL = the search failed
+        " failure TEXT,"
+        " judgment TEXT,"
+        " judged_content_hash TEXT,"
+        " judged_at TEXT)"
+    )
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: (add_v2_space_columns, False),
     3: (add_v3_embed_refusals, False),
     4: (add_v4_embed_truncations, False),
     5: (add_v5_folder_summary_truncations, False),
+    6: (add_v6_query_log, False),
 }
 
 

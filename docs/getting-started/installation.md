@@ -89,7 +89,7 @@ section). Vision, the browser fallback and LLM extraction stay off unless you ad
 `KNOWLEDGE_BASE_VISION`, `KNOWLEDGE_BASE_BROWSER` or `KNOWLEDGE_BASE_LLM` set to `"on"`.
 
 The server uses FastMCP's stdio transport by default, with every tool, or stateless HTTP behind per-machine tokens
-with `--http`, which serves only `search_index`, `ingest_text` and `ingest_url` and refuses to start while
+with `--http`, which serves only `search_index`, `judge_query`, `ingest_text` and `ingest_url` and refuses to start while
 `KNOWLEDGE_BASE_VISION` or `KNOWLEDGE_BASE_BROWSER` is on (see the README's HTTP transport and machine tokens
 section). The `knowledge-base` entry point is
 defined in `pyproject.toml` and maps to `knowledge_base.server:main`.
@@ -165,7 +165,7 @@ in-container path; that keeps the key out of the unit file and out of the contai
 inherit. `--env-file` with `KNOWLEDGE_BASE_EMBED_API_KEY` still works. Without them the server
 exits 78 at start (see the README's Configuration section). A llama.cpp embedder with a known model file declares its
 served artifact too (`KNOWLEDGE_BASE_EMBED_ARTIFACT_SHA256`, `_POOLING`, `_NORMALIZATION`, `_MAX_INPUT_TOKENS`, all
-four), so the store records the exact ADR-0015 identity. A database from before schema v5 needs
+four), so the store records the exact ADR-0015 identity. A database from before schema v6 needs
 `knowledge-base-ingest migrate` with the unit stopped before the new image starts.
 
 Maintenance commands run through the same image as the unit, with the same user namespace, both volumes (the named

@@ -1,18 +1,22 @@
-"""Search route: search_index, co_occurrence, status."""
+"""Search route: search_index, judge_query, co_occurrence, status."""
 
 from __future__ import annotations
 
 import json
+from functools import partial
 
 import httpx
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from .._conn import _get_conn
+from ..auth import calling_machine
 from ..db import co_occurrence_pairs, get_index_stats
 from ..embed_swap import get_embed_config, get_space
+from ..exceptions import KnowledgeBaseError
 from ..prediction_errors import detect_and_log, get_prediction_error_count
-from ..search import search
+from ..query_log import judge, log_search
+from ..search import SearchTrace, search
 from . import embedder_failure, tool
 
 mcp = FastMCP("search-routes")
@@ -53,6 +57,20 @@ def search_index(
             get_space(conn, space_name)  # the one ValueError a caller should read; any other stays masked
         except ValueError as e:
             raise ToolError(str(e)) from e
+    trace = SearchTrace()
+    log = partial(
+        log_search,
+        conn,
+        query,
+        machine=calling_machine(),
+        top_k=top_k,
+        mode=mode,
+        keyword_prefilter=keyword_prefilter,
+        source_type=source_type,
+        chunk_strategy=chunk_strategy,
+        rerank=rerank,
+        trace=trace,
+    )
     try:
         results = search(
             conn,
@@ -64,14 +82,24 @@ def search_index(
             chunk_strategy=chunk_strategy,
             space_name=space_name,
             rerank=rerank,
+            trace=trace,
         )
+    except KnowledgeBaseError as e:
+        if trace != SearchTrace():  # raised once retrieval had begun; an untouched trace is a refused call
+            log(results=None, failure=type(e).__name__)
+        raise
     except httpx.HTTPError as e:
         kind, retryable = embedder_failure(e)
+        log(results=None, failure=kind)
         raise ToolError(
             f"{kind}; retry later, or search with mode='fts'" if retryable else f"{kind}; search with mode='fts'"
         ) from e
+    except Exception as e:
+        log(results=None, failure=type(e).__name__)
+        raise
 
     detect_and_log(conn, query, results, source_type_filter=source_type, mode=mode)
+    log(results=results)
 
     return json.dumps(
         [
@@ -87,6 +115,22 @@ def search_index(
             for r in results
         ]
     )
+
+
+@tool(mcp)
+def judge_query(verdict: str, query: str, chunk_id: int | None = None) -> str:
+    """Record the user's one-word verdict on a search: did it answer their question?
+
+    Call it only when the user gives the verdict ("answered", "partial" or "missed"), never on your own
+    judgment, and do not ask for one. A new verdict on the same search replaces the last.
+
+    Args:
+        verdict: 'answered', 'partial' (some of the answer) or 'missed' (the answer was not in the results).
+        query: The exact query you passed to search_index. If searches with different words served the
+            question, the one whose results you used.
+        chunk_id: The chunk that holds the answer, returned by the search or not; only when the user names it.
+    """
+    return json.dumps(judge(_get_conn(), verdict, query, machine=calling_machine(), chunk_id=chunk_id))
 
 
 @tool(mcp)
