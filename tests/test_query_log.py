@@ -12,8 +12,8 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from knowledge_base.db import get_connection
-from knowledge_base.routes.search import search_index
-from tests.conftest import names_the_embedder
+from knowledge_base.routes.search import judge_query, search_index
+from tests.conftest import GITHUB_TOKEN, names_the_embedder
 from tests.declared_env import TEST_EMBED_MODEL
 
 DOCUMENT = "Quokkas are small marsupials of Rottnest Island."
@@ -153,3 +153,91 @@ def test_a_locked_store_delays_a_search_a_second_at_most(store, stub_embedder, t
     assert _rows(store) == [] and not store.in_transaction
     assert store.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
     assert [r.name for r in caplog.records if r.levelname == "WARNING"] == ["knowledge_base.query_log"]
+
+
+# --- the verdict ---
+
+_VERDICT = ("judgment", "judged_content_hash", "judged_at")
+
+
+def _verdicts(rows: list[dict]) -> list[str | None]:
+    return [r["judgment"] for r in rows]
+
+
+def test_a_verdict_lands_on_the_callers_own_search(kb_http):
+    """Another machine ran the same words later; only the verdict's three columns change, on the caller's row alone."""
+    _call(kb_http, "ingest_text", {"name": "quokkas.md", "content": DOCUMENT})
+    _, answer = _call(kb_http, "search_index", {"query": "Quokkas"}, machine="laptop")
+    chunk_id = json.loads(answer)[0]["chunk_id"]
+    _call(kb_http, "search_index", {"query": "Quokkas"}, machine="desktop")
+    before = _http_rows()
+
+    verdict = {"verdict": "partial", "query": "Quokkas", "chunk_id": chunk_id}
+    is_error, reply = _call(kb_http, "judge_query", verdict, machine="laptop")
+
+    assert not is_error
+    assert json.loads(reply) == {"judged": "partial", "query": "Quokkas", "searched_at": before[0]["created_at"]}
+    mine, theirs = _http_rows()
+    assert theirs == before[1]
+    assert {k: v for k, v in mine.items() if k not in _VERDICT} == {
+        k: v for k, v in before[0].items() if k not in _VERDICT
+    }
+    conn = get_connection()
+    (content_hash,) = conn.execute("SELECT content_hash FROM chunks WHERE id = ?", (chunk_id,)).fetchone()
+    conn.close()
+    assert (mine["judgment"], mine["judged_content_hash"]) == ("partial", content_hash)
+    assert mine["judged_at"]
+
+
+@pytest.mark.parametrize(
+    ("searched", "judged"),
+    [
+        ("Quokkas", "Quokkas"),
+        ("Quokkas on Rottnest", "  quokkas ON rottnest "),
+        (f"who uses {GITHUB_TOKEN}", f"who uses {GITHUB_TOKEN}"),
+    ],
+    ids=["verbatim", "case and blanks", "a redacted secret"],
+)
+def test_a_verdict_over_stdio_finds_its_search_by_its_words(store, searched, judged):
+    search_index(searched)
+    judge_query("answered", judged)
+    assert _verdicts(_rows(store)) == ["answered"]
+
+
+def test_the_later_of_two_same_searches_is_judged_and_a_new_verdict_replaces_the_last(store):
+    search_index("quokkas")
+    search_index("quokkas")
+    judge_query("answered", "quokkas", chunk_id=1)
+    judge_query("missed", "quokkas")
+    first, second = _rows(store)
+    assert _verdicts([first, second]) == [None, "missed"]
+    assert second["judged_content_hash"] is None
+
+
+def test_a_failed_search_takes_no_verdict(store, stub_embedder):
+    """Nor does the older search with the same words, which the verdict is not about."""
+    search_index("quokkas")
+    stub_embedder.down = 503
+    with pytest.raises(ToolError):
+        search_index("quokkas")
+
+    with pytest.raises(ToolError, match="that search failed"):
+        judge_query("missed", "quokkas")
+    assert _verdicts(_rows(store)) == [None, None]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (("maybe", "quokkas"), "answered, partial, missed"),
+        (("missed", "quokkas", 999), "chunk 999"),
+        (("missed", "wombats"), "no search"),
+    ],
+    ids=["verdict", "chunk", "query"],
+)
+def test_a_bad_verdict_is_refused_without_quoting_the_query(store, arguments, message):
+    search_index("quokkas")
+    with pytest.raises(ToolError, match=message) as raised:
+        judge_query(*arguments)
+    assert arguments[1] not in str(raised.value)
+    assert _verdicts(_rows(store)) == [None]

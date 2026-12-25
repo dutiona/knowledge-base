@@ -189,7 +189,7 @@ def test_a_concurrent_duplicate_rolls_back_and_a_retry_completes(kb_http, stub_d
 
 # --- the HTTP surface is exactly the approved map ---
 
-_APPROVED = {"search_index", "ingest_text", "ingest_url"}
+_APPROVED = {"search_index", "judge_query", "ingest_text", "ingest_url"}
 
 
 def test_http_serves_exactly_the_approved_tools(kb_http):
@@ -320,6 +320,7 @@ def test_no_http_tool_deletes(
         async with Client(server.network) as client:
             for mode in ("hybrid", "fts", "vec"):
                 await client.call_tool("search_index", {"query": "quokkas", "mode": mode})
+            await client.call_tool("judge_query", {"verdict": "answered", "query": "quokkas"})
             await client.call_tool("ingest_text", {"name": "notes.md", "content": "edited notes about quokkas"})
             await client.call_tool("ingest_text", {"name": "notes.md", "content": "the original notes about quokkas"})
             await client.call_tool("ingest_url", {"url": url})

@@ -1,4 +1,4 @@
-"""Search route: search_index, co_occurrence, status."""
+"""Search route: search_index, judge_query, co_occurrence, status."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from ..db import co_occurrence_pairs, get_index_stats
 from ..embed_swap import get_embed_config, get_space
 from ..exceptions import KnowledgeBaseError
 from ..prediction_errors import detect_and_log, get_prediction_error_count
-from ..query_log import log_search
+from ..query_log import judge, log_search
 from ..search import SearchResult, SearchTrace, search
 from . import embedder_failure, tool
 
@@ -116,6 +116,22 @@ def search_index(
             for r in results
         ]
     )
+
+
+@tool(mcp)
+def judge_query(verdict: str, query: str, chunk_id: int | None = None) -> str:
+    """Record the user's one-word verdict on a search: did it answer their question?
+
+    Call it only when the user gives the verdict ("answered", "partial" or "missed"), never on your own
+    judgment, and do not ask for one. A new verdict on the same search replaces the last.
+
+    Args:
+        verdict: 'answered', 'partial' (some of the answer) or 'missed' (the answer was not in the results).
+        query: The exact query you passed to search_index. If searches with different words served the
+            question, the one whose results you used.
+        chunk_id: The chunk that holds the answer, returned by the search or not; only when the user names it.
+    """
+    return json.dumps(judge(_get_conn(), verdict, query, machine=calling_machine(), chunk_id=chunk_id))
 
 
 @tool(mcp)

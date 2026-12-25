@@ -1,18 +1,18 @@
 # MCP Tools Reference
 
-Complete reference for the knowledge-base MCP tools: 47 tools over stdio, 3 over HTTP.
+Complete reference for the knowledge-base MCP tools: 48 tools over stdio, 4 over HTTP.
 
 ## Surfaces
 
 - **stdio** (`knowledge-base`) serves every tool: the local and maintenance surface. It refuses to start (exit 78)
   while another KB process, the HTTP server included, holds the database's store lock.
-- **HTTP** (`knowledge-base --http`) serves only `search_index`, `ingest_text` and `ingest_url`, the same tools with
-  the same names and schemas. No HTTP tool takes or writes a server path, configures the server, or removes
+- **HTTP** (`knowledge-base --http`) serves only `search_index`, `judge_query`, `ingest_text` and `ingest_url`, the same tools
+  with the same names and schemas. No HTTP tool takes or writes a server path, configures the server, or removes
   or replaces a document. The server refuses to start while `KNOWLEDGE_BASE_VISION` or `KNOWLEDGE_BASE_BROWSER` is
   on, logs the machine of every call, and refuses a request body over 4 MiB. Search results still name a file
   ingested over stdio by its server path (its `source_uri`): a document name no HTTP caller can make KB read.
 
-Every failure of `search_index`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
+Every failure of `search_index`, `judge_query`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
 wrote: a refusal gives its reason, an embedder failure gives its kind (`HTTP 503`, `ConnectError`) and never the
 endpoint, with "retry later" only when a retry can help. A failed ingest stored no text. Over HTTP, any other
 exception reads `Error calling tool '<name>'`; its detail goes only to the server log. Every other tool reports a
@@ -239,6 +239,26 @@ errors (see Surfaces); while the embedder is down, `mode="fts"` still answers. W
 ```
 
 `match_type` is one of `fts`, `vec`, or `hybrid`. Hybrid mode combines BM25 and cosine similarity via {term}`Reciprocal Rank Fusion (RRF)`.
+
+Every call that searches leaves one row in the [query log](../usage/searching.md#query-log-and-verdicts).
+
+### judge_query
+
+Record the user's one-word verdict on a search. Served over stdio and HTTP. The agent calls it when the user gives the
+verdict, never on its own judgment. The verdict lands on the calling machine's latest search with the same words (ASCII
+case and outer blanks aside) and replaces an earlier one. A failed search takes none.
+
+| Parameter  | Type          | Required | Default | Description                                                              |
+| ---------- | ------------- | -------- | ------- | ------------------------------------------------------------------------ |
+| `verdict`  | `str`         | yes      | --      | `answered`, `partial` or `missed`                                        |
+| `query`    | `str`         | yes      | --      | The exact query passed to `search_index`                                 |
+| `chunk_id` | `int \| None` | no       | `None`  | The chunk that holds the answer, returned by the search or not, when the user names it |
+
+**Returns:** the verdict, the query as stored (redacted) and when it was searched:
+
+```json
+{ "judged": "partial", "query": "flash attention memory", "searched_at": "2026-12-28 09:14:02" }
+```
 
 ### status
 

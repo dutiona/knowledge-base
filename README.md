@@ -297,7 +297,7 @@ uv run pytest tests/ -q
 
 ## MCP Tools
 
-47 tools over stdio, 3 over HTTP (`search_index`, `ingest_text`, `ingest_url`). The tables below list the stdio
+48 tools over stdio, 4 over HTTP (`search_index`, `judge_query`, `ingest_text`, `ingest_url`). The tables below list the stdio
 tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces.
 
 ### Ingest (6)
@@ -311,11 +311,12 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | `configure_chunking`     | Configure chunking strategy parameters                                            |
 | `configure_browser_tool` | Configure browser-based web ingestion (needs `KNOWLEDGE_BASE_BROWSER=on`)        |
 
-### Search (4)
+### Search (5)
 
 | Tool                 | Description                                                                    |
 | -------------------- | ------------------------------------------------------------------------------ |
 | `search_index`       | Hybrid search (FTS5 + vector + stage-2 reranking), returns ranked chunks       |
+| `judge_query`        | Record the user's one-word verdict on a search                                 |
 | `status`             | Database statistics (chunks, papers, methods, datasets, metrics, embed config) |
 | `scan_relationships` | Discover relationships across papers via embedding similarity                  |
 | `co_occurrence`      | Find papers that co-occur in ingestion sessions                                |

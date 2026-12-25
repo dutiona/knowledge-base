@@ -10,12 +10,16 @@ import json
 import logging
 import sqlite3
 
+from .exceptions import KnowledgeBaseError, NotFoundError, ValidationError
 from .redact import scrub
 from .search import SearchResult, SearchTrace
 
-__all__ = ["log_search"]
+__all__ = ["VERDICTS", "judge", "log_search"]
 
 logger = logging.getLogger(__name__)
+
+#: What a person can say of a search: it answered, in part, or missed what the store should have given.
+VERDICTS = ("answered", "partial", "missed")
 
 #: How long a log write waits for the store's write lock: a search is never held up for the log's sake.
 _LOCK_WAIT_MS = 1000
@@ -73,3 +77,36 @@ def log_search(
             conn.execute(f"PRAGMA busy_timeout = {int(timeout)}")
     except Exception as e:
         logger.warning("a search was not logged (%s)", type(e).__name__)
+
+
+def judge(
+    conn: sqlite3.Connection, verdict: str, query: str, *, machine: str | None, chunk_id: int | None = None
+) -> dict:
+    """Record *verdict* on *machine*'s latest search for *query*, replacing an earlier verdict on it.
+
+    The query is the search's name: one server answers every session, so "the latest search" may be someone else's.
+    No error quotes it. The chunk that answers is kept as its content hash, which outlives a re-ingest or a new store.
+    """
+    if verdict not in VERDICTS:
+        raise ValidationError(f"verdict must be one of {', '.join(VERDICTS)}")
+    row = conn.execute(
+        "SELECT id, query, created_at, failure FROM query_log"
+        " WHERE machine IS ? AND lower(trim(query)) = lower(trim(?)) ORDER BY id DESC LIMIT 1",
+        (machine, scrub(query)),
+    ).fetchone()
+    if row is None:
+        raise NotFoundError("no search by this machine has these words; pass the exact query given to search_index")
+    if row["failure"] is not None:
+        raise KnowledgeBaseError("that search failed, so there is no answer to judge; search again first")
+    content_hash = None
+    if chunk_id is not None:
+        chunk = conn.execute("SELECT content_hash FROM chunks WHERE id = ?", (chunk_id,)).fetchone()
+        if chunk is None:
+            raise NotFoundError(f"chunk {chunk_id} not found")
+        content_hash = chunk["content_hash"]
+    with conn:
+        conn.execute(
+            "UPDATE query_log SET judgment = ?, judged_content_hash = ?, judged_at = datetime('now') WHERE id = ?",
+            (verdict, content_hash, row["id"]),
+        )
+    return {"judged": verdict, "query": row["query"], "searched_at": row["created_at"]}
