@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from knowledge_base import comparison
 from knowledge_base.comparison import (
     _spearman_rho,
     batch_compare_spaces,
@@ -137,16 +138,20 @@ def test_compare_spaces_one_empty(mock_es, tmp_path):
 @patch("knowledge_base.search.embed_query", side_effect=_fake_embed_single)
 def test_compare_spaces_cross_strategy_warning(mock_es, tmp_path):
     conn = _setup(tmp_path)
-    for i in range(3):
-        _add_chunk(conn, f"chunk {i}", index=i)
+    _add_chunk(conn, "a note", index=0)
+    _add_chunk(conn, "a paper", index=1, strategy="semantic")
 
     _create_and_backfill(conn, "mech_space", strategy="mechanical")
     _create_and_backfill(conn, "sem_space", strategy="semantic")
 
     result = compare_spaces(conn, "test query", "mech_space", "sem_space", top_k=10, mode="vec")
 
-    assert len(result["warnings"]) > 0
-    assert "Cross-strategy" in result["warnings"][0]
+    assert len(result["warnings"]) == 1
+    assert "Cross-strategy comparison (mechanical vs semantic)" in result["warnings"][0]
+    with patch.object(comparison, "_strategies_held", wraps=comparison._strategies_held) as held:
+        batch = batch_compare_spaces(conn, "mech_space", "sem_space", ["one", "two", "three"])
+    assert batch["warnings"] == result["warnings"]
+    assert held.call_count == 2  # each one scans a whole table: once per space, not per query
 
 
 @pytest.mark.parametrize(
