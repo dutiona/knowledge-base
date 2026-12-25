@@ -147,7 +147,7 @@ def test_a_slice_over_the_memory_limit_is_parsed_in_smaller_slices(fake_parser, 
     pdf, figures = make_pdf(tmp_path / "hungry.pdf", 6), tmp_path / "figures"
     whole = parse_pdf(pdf)
 
-    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 450)
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
     assert parse_pdf(pdf, figures) == whole == [(n, f"## Page {n}") for n in range(1, 7)]
 
     # Nothing stays of the slice of 5 that was killed after it had written figures.
@@ -158,8 +158,8 @@ def test_a_slice_over_the_memory_limit_is_parsed_in_smaller_slices(fake_parser, 
 
 def test_a_single_page_over_the_memory_limit_is_named(fake_parser, tmp_path, monkeypatch):
     fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 4"))
-    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 450)
-    with pytest.raises(PdfParseError, match=r"hungry\.pdf: page 4 of the PDF exceeded .* memory limit of 450 MB"):
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
+    with pytest.raises(PdfParseError, match=r"hungry\.pdf: page 4 of the PDF exceeded .* memory limit of 480 MB"):
         parse_pdf(make_pdf(tmp_path / "hungry.pdf", 5))
 
 

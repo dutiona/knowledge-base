@@ -58,15 +58,12 @@ def parse_pdf(path: Path, image_dir: Path | None = None) -> list[tuple[int | Non
     mode, slices = "markdown", [(0, PAGES_PER_CHILD)]  # a stack of (first page, page count), the next slice last
     while slices:
         first, count = slices.pop()
-        figures = _files(image_dir)
         try:
             part = _run_child(path, mode, first, count, image_dir)
         except _OverMemory as over:
             if over.pages < 2:
                 raise
             logger.warning("%s: parsing its %d pages again in two halves", over, over.pages)
-            for figure in _files(image_dir) - figures:
-                figure.unlink()
             half = over.pages // 2
             slices += [(first + half, over.pages - half), (first, half)]
             continue
@@ -93,6 +90,7 @@ def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | 
         argv = [sys.executable, "-P", "-m", __name__, mode, str(path), str(first), str(count), str(out)]
         if image_dir is not None:
             argv.append(str(image_dir))
+        figures = _files(image_dir)
         with err.open("wb") as stderr:
             child = subprocess.Popen(  # noqa: S603  # trusted argv, no shell
                 argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr
@@ -103,6 +101,8 @@ def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | 
             child.kill()
             child.wait()
         if broken == "memory":
+            for figure in _files(image_dir) - figures:
+                figure.unlink()
             pages = int(held.read_text() or 0) if held.exists() else 0
             if pages == 1:
                 where = f"{path}: page {first + 1} of the PDF"
