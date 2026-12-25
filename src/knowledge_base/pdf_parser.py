@@ -43,25 +43,18 @@ def parse_pdf(path: Path, image_dir: Path | None = None) -> list[tuple[int | Non
     When pymupdf4llm is missing or refuses the document, every page is its flat text instead, numbered ``None``.
     Raises :class:`PdfParseError`, naming the file, when a slice breaks a limit or the parser fails.
     """
-    pages, refusal = _parse(path, "markdown", image_dir)
-    if refusal is not None:
-        logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", refusal)
-        pages, _ = _parse(path, "flat", None)
-    return pages
-
-
-def _parse(path: Path, mode: str, image_dir: Path | None) -> tuple[list[tuple[int | None, str]], str | None]:
-    """The pages of *path*, or why pymupdf4llm refused it."""
     pages: list[tuple[int | None, str]] = []
-    first, page_count = 0, 1  # the first child reports the real count
+    mode, first, page_count = "markdown", 0, 1  # the first child reports the real count
     while first < page_count:
         part = _run_child(path, mode, first, image_dir)
         if "refusal" in part:
-            return [], part["refusal"]
+            logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", part["refusal"])
+            pages, mode, first = [], "flat", 0
+            continue
         page_count = part["page_count"]
         pages += [(number, text) for number, text in part["pages"]]
         first += PAGES_PER_CHILD
-    return pages, None
+    return pages
 
 
 def _run_child(path: Path, mode: str, first: int, image_dir: Path | None) -> dict[str, Any]:

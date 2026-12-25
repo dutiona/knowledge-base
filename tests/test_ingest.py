@@ -13,7 +13,6 @@ from knowledge_base.chunking import chunk_python_ast as _chunk_python_ast
 from knowledge_base.chunking import chunk_text as _chunk_text
 from knowledge_base.db import _cleanup_conclusion_refs, get_connection, init_schema
 from knowledge_base.ingest import (
-    _extract_pdf_markdown,
     ingest_directory,
     ingest_file,
     pdf_image_dir,
@@ -3154,21 +3153,6 @@ _SIMPLE_PAGES = [
 def _parsed(pages):
     """The parser's child answers *pages*; tests/test_pdf_parser.py covers the child itself."""
     return patch("knowledge_base.ingest.parse_pdf", return_value=pages)
-
-
-def test_extract_pdf_markdown_basic(tmp_path):
-    """The pages are joined, and the map gives the offset each one starts at."""
-    with _parsed(_SIMPLE_PAGES):
-        text, page_map = _extract_pdf_markdown(tmp_path / "test.pdf")
-
-    assert text.startswith("## Introduction")
-    assert list(page_map.values()) == [1, 2]
-    assert text[list(page_map)[1] :].startswith("## Methods")
-
-
-def test_extract_pdf_markdown_of_flat_pages_has_no_page_map(tmp_path):
-    with _parsed([(None, "Hello fallback world"), (None, "again")]):
-        assert _extract_pdf_markdown(tmp_path / "test.pdf") == ("Hello fallback world\n\nagain", {})
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
