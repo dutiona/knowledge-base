@@ -294,8 +294,9 @@ def _extract_pdf_markdown(path: Path, image_dir: Path | None = None) -> tuple[st
 def _extract_pdf(path: Path, image_dir: Path) -> tuple[str, dict[int, int]]:
     """:func:`_extract_pdf_markdown` into a fresh *image_dir*; a failure leaves the figures of an earlier ingest."""
     earlier = image_dir.with_name(f"{image_dir.name}.earlier")
-    if image_dir.exists():
-        shutil.rmtree(earlier, ignore_errors=True)
+    if earlier.exists():  # an ingest killed here left them, and a partial image_dir
+        shutil.rmtree(image_dir, ignore_errors=True)
+    elif image_dir.exists():
         image_dir.rename(earlier)
     try:
         extracted = _extract_pdf_markdown(path, image_dir=image_dir)

@@ -107,12 +107,16 @@ def test_a_failed_reingest_keeps_the_chunks_and_figures(
 
     fake_parser(ALLOCATES)
     monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 300)
-    with pytest.raises(PdfParseError):
-        reingest_file(kb_conn, pdf)
+    for killed_before in (False, True):
+        if killed_before:  # an ingest killed mid-parse left the figures aside and a partial directory
+            image_dir.rename(image_dir.with_name("extracted.earlier"))
+            image_dir.mkdir()
+        with pytest.raises(PdfParseError):
+            reingest_file(kb_conn, pdf)
 
-    assert kb_conn.execute("SELECT id, content FROM chunks").fetchall() == before
-    assert [p.name for p in image_dir.iterdir()] == ["figure.png"]
-    assert [p.name for p in image_dir.parent.iterdir()] == [image_dir.name]
+        assert kb_conn.execute("SELECT id, content FROM chunks").fetchall() == before
+        assert [p.name for p in image_dir.iterdir()] == ["figure.png"]
+        assert [p.name for p in image_dir.parent.iterdir()] == [image_dir.name]
 
 
 def test_slices_cover_every_page_once_and_in_order(fake_parser, tmp_path, monkeypatch):
