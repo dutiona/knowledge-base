@@ -51,7 +51,7 @@ graph LR
 
 **`ingest.py`** -- Ingestion pipeline for PDF, markdown, code, and web content. PDFs go through pymupdf4llm (in `pdf_parser.py`) for header-aware markdown extraction with page tracking; Python files use AST-aware chunking (functions/classes as units); all other text uses fixed-size chunking (1000 chars, 200 overlap). Web ingestion uses trafilatura with browser fallback for JS-heavy pages. Computes SHA-256 content hashes for deduplication and calls the embedding API for each new chunk. One function, `_store_document`, stores every new document (a file of any type, text by content, a page's text): it embeds every new chunk before the first write and commits once, and any failure rolls the whole document back. Each web figure writer replaces its own figures the same way, in one transaction.
 
-**`pdf_parser.py`** -- The bounded PDF parser (#687). `parse_pdf()` runs pymupdf4llm, or its flat-text fallback, in child processes of 20 pages each, one at a time, and kills a child at a memory ceiling or a time limit.
+**`pdf_parser.py`** -- The bounded PDF parser (#687). `parse_pdf()` runs pymupdf4llm, or its flat-text fallback, in child processes of 20 pages each, one at a time, and kills a child at a memory ceiling or a time limit. A slice over the ceiling is parsed again in two halves, down to one page (#696).
 
 **`search.py`** -- Hybrid search combining FTS5 BM25 keyword search with sqlite-vec cosine similarity, merged via Reciprocal Rank Fusion (k=60). Supports three modes: `hybrid` (default), `fts` (keyword only), and `vec` (semantic only). Over-fetches 3x the requested results before RRF merging, then fetches chunk details for the top-k.
 

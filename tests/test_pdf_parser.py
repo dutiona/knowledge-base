@@ -36,9 +36,24 @@ def to_markdown(path, pages, image_path="", **kwargs):
             time.sleep(0.02)
     return [{"metadata": {"page_number": p + 1}, "text": f"## Page {p + 1} of {path}"} for p in pages]
 """
+# 100 MB a page, all held until the call returns, as pymupdf4llm does; page HEAVIEST alone takes 600 MB.
+HUNGRY = """
+import pathlib, time
+def to_markdown(path, pages, image_path="", **kwargs):
+    held = []
+    for p in pages:
+        if image_path:
+            pathlib.Path(image_path, f"page-{p + 1}-of-a-slice-of-{len(pages)}.png").write_bytes(b"x")
+        held.append(b"x" * ((600 if p + 1 == HEAVIEST else 100) << 20))
+        time.sleep(0.2)
+    return [{"metadata": {"page_number": p + 1}, "text": f"## Page {p + 1}"} for p in pages]
+HEAVIEST = 0
+"""
 HANGS = """
 import time
 def to_markdown(path, pages, **kwargs):
+    with open(path + ".calls", "a") as calls:
+        calls.write("x")
     time.sleep(30)
     return [{"metadata": {"page_number": p + 1}, "text": "late"} for p in pages]
 """
@@ -85,13 +100,14 @@ def test_a_pdf_over_the_memory_limit_fails_alone(kb_conn, stub_document_embedder
 def test_a_pdf_over_the_time_limit_is_refused(kb_conn, stub_document_embedder, fake_parser, tmp_path, monkeypatch):
     fake_parser(HANGS)
     monkeypatch.setattr(pdf_parser, "TIME_LIMIT_S", 1)
-    pdf = make_pdf(tmp_path / "slow.pdf")
+    pdf = make_pdf(tmp_path / "slow.pdf", 4)
 
     start = time.monotonic()
     with pytest.raises(PdfParseError, match=r"slow\.pdf.* time limit of 1 s"):
         ingest_file(kb_conn, pdf)
 
     assert time.monotonic() - start < 15
+    assert len((tmp_path / "slow.pdf.calls").read_text()) == 1  # smaller slices would only hang again
     assert _stored(kb_conn) == []
 
 
@@ -125,6 +141,28 @@ def test_slices_cover_every_page_once_and_in_order(fake_parser, tmp_path, monkey
     assert parse_pdf(make_pdf(tmp_path / "five.pdf", 5)) == [(n, f"## Page {n}") for n in range(1, 6)]
 
 
+def test_a_slice_over_the_memory_limit_is_parsed_in_smaller_slices(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY)
+    monkeypatch.setattr(pdf_parser, "PAGES_PER_CHILD", 5)
+    pdf, figures = make_pdf(tmp_path / "hungry.pdf", 6), tmp_path / "figures"
+    whole = parse_pdf(pdf)
+
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 450)
+    assert parse_pdf(pdf, figures) == whole == [(n, f"## Page {n}") for n in range(1, 7)]
+
+    # Nothing stays of the slice of 5 that was killed after it had written figures.
+    assert sorted(p.name for p in figures.iterdir()) == [
+        f"page-{page}-of-a-slice-of-{size}.png" for page, size in enumerate((2, 2, 3, 3, 3, 1), start=1)
+    ]
+
+
+def test_a_single_page_over_the_memory_limit_is_named(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 4"))
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 450)
+    with pytest.raises(PdfParseError, match=r"hungry\.pdf: page 4 of the PDF exceeded .* memory limit of 450 MB"):
+        parse_pdf(make_pdf(tmp_path / "hungry.pdf", 5))
+
+
 @pytest.mark.parametrize(
     "source", ["raise ImportError('absent')", "def to_markdown(*a, **k): raise RuntimeError('no')"]
 )
@@ -139,10 +177,10 @@ def test_the_flat_fallback_is_bounded_too(fake_parser, tmp_path, monkeypatch):
     fake_parser("raise ImportError('absent')")
     parse_child = pdf_parser._run_child
 
-    def limit_the_flat_child(path, mode, first, image_dir):
+    def limit_the_flat_child(path, mode, *rest):
         if mode == "flat":
             monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 1)
-        return parse_child(path, mode, first, image_dir)
+        return parse_child(path, mode, *rest)
 
     monkeypatch.setattr(pdf_parser, "_run_child", limit_the_flat_child)
     with pytest.raises(PdfParseError, match="memory limit"):
