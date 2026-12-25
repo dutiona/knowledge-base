@@ -659,6 +659,15 @@ def test_a_logged_query_is_stored_redacted(kb_conn):
     assert row["query"].startswith("who uses [redacted:aws-access-key]")
 
 
+def test_a_logged_search_is_stored_redacted(kb_conn):
+    from knowledge_base.routes.search import search_index
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=kb_conn):
+        search_index(f"Who uses {AWS_KEY} and {GITHUB_TOKEN}", mode="fts")
+    (row,) = kb_conn.execute("SELECT * FROM query_log").fetchall()
+    _assert_row_clean(row, AWS_KEY, GITHUB_TOKEN)
+
+
 def test_conclusions_are_stored_redacted(kb_conn):
     from knowledge_base.conclusions import record_conclusion, supersede_conclusion
 
@@ -780,6 +789,7 @@ TEXT_STORES = {
     ("jobs", "jobs"): "test_a_job_row_is_stored_redacted",
     ("papers", "papers"): "test_papers_are_stored_redacted_and_keep_their_links",
     ("prediction_errors", "prediction_errors"): "test_a_logged_query_is_stored_redacted",
+    ("query_log", "query_log"): "test_a_logged_search_is_stored_redacted",
 }
 #: Tables that hold no free text: identities (paths, session and space names), ids, numbers, vectors, configuration.
 NOT_TEXT = {
@@ -797,7 +807,7 @@ NOT_TEXT = {
 
 
 def test_every_text_store_is_covered():
-    """A new table (#533's query log, say) redacts its text and gets a leak case here, or is named as holding none."""
+    """A new table redacts its text and gets a leak case here, or is named as holding none."""
     import re
 
     package = Path(ingest.__file__).parent

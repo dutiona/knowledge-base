@@ -9,10 +9,13 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from .._conn import _get_conn
+from ..auth import calling_machine
 from ..db import co_occurrence_pairs, get_index_stats
 from ..embed_swap import get_embed_config, get_space
+from ..exceptions import KnowledgeBaseError
 from ..prediction_errors import detect_and_log, get_prediction_error_count
-from ..search import search
+from ..query_log import log_search
+from ..search import SearchResult, SearchTrace, search
 from . import embedder_failure, tool
 
 mcp = FastMCP("search-routes")
@@ -53,6 +56,24 @@ def search_index(
             get_space(conn, space_name)  # the one ValueError a caller should read; any other stays masked
         except ValueError as e:
             raise ToolError(str(e)) from e
+    trace = SearchTrace()
+
+    def _log(results: list[SearchResult] | None, failure: str | None = None) -> None:
+        log_search(
+            conn,
+            query,
+            machine=calling_machine(),
+            top_k=top_k,
+            mode=mode,
+            keyword_prefilter=keyword_prefilter,
+            source_type=source_type,
+            chunk_strategy=chunk_strategy,
+            rerank=rerank,
+            trace=trace,
+            results=results,
+            failure=failure,
+        )
+
     try:
         results = search(
             conn,
@@ -64,14 +85,22 @@ def search_index(
             chunk_strategy=chunk_strategy,
             space_name=space_name,
             rerank=rerank,
+            trace=trace,
         )
+    except KnowledgeBaseError:  # refused: nothing was searched, so there is nothing to log
+        raise
     except httpx.HTTPError as e:
         kind, retryable = embedder_failure(e)
+        _log(None, kind)
         raise ToolError(
             f"{kind}; retry later, or search with mode='fts'" if retryable else f"{kind}; search with mode='fts'"
         ) from e
+    except Exception as e:
+        _log(None, type(e).__name__)
+        raise
 
     detect_and_log(conn, query, results, source_type_filter=source_type, mode=mode)
+    _log(results)
 
     return json.dumps(
         [

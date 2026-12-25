@@ -265,7 +265,7 @@ def _snapshot(conn) -> dict[str, set[tuple]]:
 
 
 #: The only rows a network tool may add; every other table must be exactly as it was.
-_INSERT_ONLY = {"chunks", "chunk_sessions", "prediction_errors"}
+_INSERT_ONLY = {"chunks", "chunk_sessions", "prediction_errors", "query_log"}
 
 
 def test_no_http_tool_deletes(
@@ -308,6 +308,8 @@ def test_no_http_tool_deletes(
     register_paper(conn, "A paper", source_uri=url)
     ids = [r[0] for r in conn.execute("SELECT id FROM chunks ORDER BY id LIMIT 2")]
     record_conclusion(conn, "quokkas are happy", 0.9, ids)
+    conn.execute("INSERT INTO query_log (query, top_k, mode, keyword_prefilter) VALUES ('wombats', 10, 'fts', 0)")
+    conn.commit()
     before = _snapshot(conn)
 
     monkeypatch.setenv("KNOWLEDGE_BASE_VISION", "off")
