@@ -477,7 +477,7 @@ Supersede an old conclusion with a new one, maintaining the {term}`supersession`
 **Returns:**
 
 ```json
-{ "conclusion_id": 2, "supersedes": 1 }
+{ "old_conclusion_id": 1, "new_conclusion_id": 2 }
 ```
 
 ### get_conclusion_chain_tool
