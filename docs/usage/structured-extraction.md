@@ -15,16 +15,35 @@ Additionally, the pipeline creates **entities** -- resolved canonical names with
 Document length determines the extraction strategy:
 
 **Short documents (<8000 total chars):** A single LLM call extracts all methods, datasets, and metrics at once.
+What it returns passes the same [grounding](#grounding) as a chunk's findings.
 
 **Long documents (>= 8000 total chars):** Three-phase map-reduce:
 
-1. **Map** -- Each chunk is sent to the LLM independently. The prompt asks for methods (with surface_forms/aliases), datasets (with surface_forms), and metrics. Each extraction result is tagged with its source chunk_id for provenance. The map phase supports **parallel execution** via a configurable `max_workers` parameter (default 1 = sequential). When `max_workers > 1`, chunks are dispatched to a `ThreadPoolExecutor`. The effective worker count is clamped to `min(max_workers, chunk_count, 32)` — the hard cap of 32 prevents resource exhaustion on large papers. Each worker receives a pre-read LLM config snapshot to avoid thread-safety issues with SQLite connections.
+1. **Map** -- Each chunk is sent to the LLM independently. The prompt asks for methods (with surface_forms/aliases), datasets (with surface_forms), and metrics. Each extraction result is tagged with its source chunk_id for provenance. The map phase supports **parallel execution** via a configurable `max_workers` parameter (default 1 = sequential). When `max_workers > 1`, chunks are dispatched to a `ThreadPoolExecutor`. The effective worker count is clamped to `min(max_workers, chunk_count, 32)` — the hard cap of 32 prevents resource exhaustion on large papers. Each worker receives a pre-read LLM config snapshot to avoid thread-safety issues with SQLite connections. A chunk with fewer than 100 characters of text, image references aside (a heading, a caption, a page header), is not sent: `chunks_skipped` in the result counts them.
 
-2. **Resolve** -- All extracted entity mentions are collected and sent to the LLM in a single call. The resolution prompt asks the LLM to group mentions that refer to the same real-world entity, choosing the most specific/formal name as canonical. Entity resolution applies to **methods and datasets only**; metrics bypass resolution and are attributed to their resolved method/dataset via surface form lookup.
+2. **Resolve** -- All extracted entity mentions are sorted by type and name, then sent to the LLM in calls of at most 8,000 characters of mentions, so neither the prompt nor the answer grows with the paper. Two aliases in different calls stay separate entities, unless a group of each takes the same canonical name. The resolution prompt asks the LLM to group mentions that refer to the same real-world entity, choosing the most specific/formal name as canonical; a canonical name the paper does not use is replaced with the group's first member. Entity resolution applies to **methods and datasets only**; metrics bypass resolution and are attributed to their resolved method/dataset via surface form lookup.
 
 3. **Store** -- Resolved entities are written atomically. Previous extraction data for the paper is cleared first (idempotent). Methods and datasets are inserted into their respective tables, entity mentions are recorded with chunk provenance, and metrics are linked to their resolved method and dataset IDs.
 
 The entire store phase is wrapped in a transaction with rollback on failure.
+
+When a resolution call fails (a timeout, an invalid answer), the findings are still stored, with that call's aliases
+unmerged, and the extraction fails: the job's status is `failed`, its `error` says how many calls failed and what was
+stored, and `result.errors` holds one message per failed call. Submit the extraction again to replace them.
+
+### Grounding
+
+A finding is stored only when its text holds it:
+
+- a **method or dataset** needs its name or one of its surface forms in the text, from the start of a word, whatever
+  the case, spacing and punctuation ("Sigma-Delta" matches "SigmaDelta"); a name of one or two letters must be a whole
+  word. The first form found there becomes its name, and only the forms found there are stored.
+- a **metric** needs its value in the text, as written, as a percentage (0.95 for "95" in a text that has a "%") or
+  with a k, M or B suffix. Its name may be a paraphrase, since papers often write "91% lower response times", but not a
+  name from the prompt.
+
+`ungrounded_dropped` in the result counts the findings that were dropped. Grounding removes inventions, not
+misreadings: a number read under the wrong table heading is still stored.
 
 ## Parallel Extraction
 

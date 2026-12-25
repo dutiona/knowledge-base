@@ -329,6 +329,29 @@ def test_a_job_s_uncommitted_writes_land_only_with_its_completion(tmp_path, outc
         assert json.loads(job["result"])["errors"] == [{"chunk_id": 1, "error": "boom"}]
 
 
+@pytest.mark.parametrize(
+    "answer", [httpx.ReadTimeout("slow"), '{"groups": [{"canonical": "Res'], ids=["timeout", "cut"]
+)
+def test_a_job_whose_entity_resolution_failed_is_failed(tmp_path, answer):
+    """#695: it was recorded as completed. What the map phase found stays stored."""
+    conn, _ = _setup(tmp_path)
+    paper_id = _make_paper(conn)
+    job_id = submit_job(conn, paper_id, "extract_structure")
+    chunk = {"id": None, "content": "ResNet is evaluated here. " * 400}
+    answers = [json.dumps({"methods": [{"name": "ResNet"}]}), answer]
+    with (
+        patch("knowledge_base.extraction._get_paper_chunks", return_value=[chunk]),
+        patch("knowledge_base.extraction._llm_call", side_effect=answers),
+    ):
+        _JobWorker()._tick(conn)
+    job = get_job(conn, job_id)
+    assert job is not None
+    assert job["status"] == "failed"
+    assert job["error"].startswith("Entity resolution failed in 1 of 1 calls")
+    assert [e["resolution_call"] for e in json.loads(job["result"])["errors"]] == [1]
+    assert [r["name"] for r in conn.execute("SELECT name FROM methods")] == ["ResNet"]
+
+
 def test_a_failed_job_keeps_the_unit_it_committed_itself(tmp_path):
     def fake(conn_, paper_id_, confirmed=False, on_progress=None, **kwargs):
         conn_.execute("INSERT INTO methods (name, paper_id) VALUES ('kept', ?)", (paper_id_,))

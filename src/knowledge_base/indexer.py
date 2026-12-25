@@ -43,10 +43,10 @@ def _drain_jobs(
     conn: sqlite3.Connection,
     job_ids: list[int],
     timeout: float = 300.0,
-) -> None:
-    """Block until the specified *job_ids* are no longer pending/running."""
+) -> list[dict]:
+    """Block until the specified *job_ids* are no longer pending/running; return the failed ones."""
     if not job_ids:
-        return
+        return []
     placeholders = ",".join("?" for _ in job_ids)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -55,9 +55,15 @@ def _drain_jobs(
             job_ids,
         ).fetchone()
         if row["n"] == 0:
-            return
+            break
         time.sleep(1.0)
-    logger.warning("Job drain timed out after %.0fs", timeout)
+    else:
+        logger.warning("Job drain timed out after %.0fs", timeout)
+    rows = conn.execute(
+        f"SELECT id, job_type, paper_id, error FROM jobs WHERE id IN ({placeholders}) AND status = 'failed'",  # noqa: S608  # placeholders are only '?' marks; values bound via params
+        job_ids,
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def _read_only(args: argparse.Namespace) -> bool:
@@ -146,6 +152,7 @@ def cmd_reingest(args: argparse.Namespace) -> None:
     source_uri = p.as_posix()
     affected = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchall()
     submitted_job_ids: list[int] = []
+    failures: list[dict] = []
     if affected:
         for row in affected:
             pid = row["paper_id"]
@@ -157,9 +164,12 @@ def cmd_reingest(args: argparse.Namespace) -> None:
             jid = submit_job(conn, pid, "auto_relate", {"paper_id": pid})
             submitted_job_ids.append(jid)
         conn.commit()
-        _drain_jobs(conn, submitted_job_ids)
+        failures = _drain_jobs(conn, submitted_job_ids)
 
     _print(result, quiet=args.quiet)
+    if failures:
+        _print_error({"error": f"the file is stored, but {len(failures)} background jobs failed", "details": failures})
+        sys.exit(1)
 
 
 def cmd_ingest_url(args: argparse.Namespace) -> None:

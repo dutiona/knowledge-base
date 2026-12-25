@@ -161,4 +161,4 @@ The server uses three mechanisms for thread safety:
 
 **RRF over learned fusion.** Reciprocal Rank Fusion (k=60) merges FTS5 and vector results without any training data. The fixed k=60 parameter follows the original Cormack et al. recommendation and works well across domains without tuning.
 
-**Map-reduce for unbounded documents.** Papers can have hundreds of chunks. Rather than concatenating (context window limits) or sampling (information loss), map-reduce extracts facts per-chunk and then resolves entities across chunks in a separate LLM call. This scales linearly with document length.
+**Map-reduce for unbounded documents.** Papers can have hundreds of chunks. Rather than concatenating (context window limits) or sampling (information loss), map-reduce extracts facts per-chunk and then resolves entities across chunks in separate LLM calls of bounded size. This scales linearly with document length.
