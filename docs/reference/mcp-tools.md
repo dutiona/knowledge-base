@@ -461,9 +461,9 @@ Search conclusions by keyword and confidence threshold.
 | -------------------- | ------------- | -------- | ------- | --------------------------------------------- |
 | `keyword`            | `str \| None` | no       | `None`  | Search term for claim text                    |
 | `min_confidence`     | `float`       | no       | `0.0`   | Minimum confidence threshold                  |
-| `include_superseded` | `bool`        | no       | `False` | Include conclusions that have been superseded |
+| `include_superseded` | `bool`        | no       | `False` | Include superseded and withdrawn conclusions  |
 
-**Returns:** Array of conclusion objects with `id`, `claim`, `confidence`, `source_chunk_ids`, `session_context`, `created_at`, and `superseded_by`.
+**Returns:** Array of conclusion objects with `id`, `claim`, `confidence`, `source_chunk_ids`, `session_context`, `created_at`, `superseded_by`, `withdrawn` (every chunk it cites is deleted), and `source_chunks`.
 
 ### supersede_conclusion_tool
 
@@ -480,7 +480,7 @@ Supersede an old conclusion with a new one, maintaining the {term}`supersession`
 **Returns:**
 
 ```json
-{ "conclusion_id": 2, "supersedes": 1 }
+{ "old_conclusion_id": 1, "new_conclusion_id": 2 }
 ```
 
 ### get_conclusion_chain_tool
@@ -491,7 +491,7 @@ Follow the {term}`supersession` chain for a conclusion (oldest to newest).
 | --------------- | ----- | -------- | ------- | ------------------------------ |
 | `conclusion_id` | `int` | yes      | --      | Any conclusion ID in the chain |
 
-**Returns:** Ordered array of conclusion objects from oldest to newest in the chain.
+**Returns:** Ordered array of conclusion objects from oldest to newest in the chain, with the fields of `get_conclusions_tool` but `source_chunks`.
 
 ---
 

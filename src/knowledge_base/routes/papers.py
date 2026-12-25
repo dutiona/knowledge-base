@@ -175,7 +175,7 @@ def get_conclusions_tool(
     Args:
         keyword: Search term for claim text.
         min_confidence: Minimum confidence threshold (default 0.0).
-        include_superseded: Include conclusions that have been superseded (default false).
+        include_superseded: Include conclusions that are superseded or withdrawn (evidence deleted) (default false).
     """
     conn = _get_conn()
     return json.dumps(get_conclusions(conn, keyword, min_confidence, include_superseded))

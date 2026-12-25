@@ -566,6 +566,8 @@ Evidence-chained analytical conclusions. Supports {term}`supersession` chains wh
 | `created_at`       | TEXT    | NOT NULL                  | `datetime('now')` | ISO 8601 timestamp                               |
 | `superseded_by`    | INTEGER | FK -> conclusions(id)     | --                | ID of the replacing conclusion (NULL if current) |
 
+A row whose `source_chunk_ids` name only deleted chunks is a withdrawn conclusion, kept so that the one it replaced stays superseded.
+
 ---
 
 ### executions

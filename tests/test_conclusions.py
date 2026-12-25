@@ -7,7 +7,7 @@ import pytest
 
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.exceptions import NotFoundError, ValidationError
-from knowledge_base.ingest import ingest_file
+from knowledge_base.ingest import ingest_file, reingest_file
 from knowledge_base.conclusions import (
     get_conclusion_chain,
     get_conclusions,
@@ -221,3 +221,82 @@ def test_conclusion_chain_single(tmp_path):
     chain = get_conclusion_chain(conn, r["conclusion_id"])
     assert len(chain) == 1
     assert chain[0]["claim"] == "Standalone conclusion"
+
+
+# --- supersession outlives the evidence (#678) ---
+
+
+def _chain(conn, tmp_path, sources):
+    """One conclusion per source name, each superseding the one before; returns their ids, oldest first."""
+    ids: list[int] = []
+    for name in sources:
+        md = tmp_path / f"{name}.md"
+        if not md.exists():
+            md.write_text(f"Evidence from {name}.\n")
+            ingest_file(conn, md)
+        chunk = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (md.resolve().as_posix(),)).fetchone()["id"]
+        claim = f"claim {len(ids)}"
+        if ids:
+            ids.append(supersede_conclusion(conn, ids[-1], claim, 0.9, [chunk])["new_conclusion_id"])
+        else:
+            ids.append(record_conclusion(conn, claim, 0.9, [chunk])["conclusion_id"])
+    return ids
+
+
+def _current(conn):
+    return [c["id"] for c in get_conclusions(conn)]
+
+
+def _withdrawn(conn):
+    """Every stored conclusion, and whether its evidence is withdrawn."""
+    return {c["id"]: c["withdrawn"] for c in get_conclusions(conn, include_superseded=True)}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_middle_conclusion_losing_its_evidence_keeps_its_predecessor_superseded(tmp_path):
+    """Re-ingest replaces every chunk of B's source, changed or not."""
+    conn = _setup(tmp_path)
+    a, b, c = _chain(conn, tmp_path, ["a", "b", "c"])
+
+    reingest_file(conn, tmp_path / "b.md")
+
+    assert _current(conn) == [c]
+    assert _withdrawn(conn) == {a: False, b: True, c: False}
+    chain = get_conclusion_chain(conn, a)
+    assert [(e["id"], e["superseded_by"], e["withdrawn"]) for e in chain] == [
+        (a, b, False),
+        (b, c, True),
+        (c, None, False),
+    ]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_the_latest_conclusion_losing_its_evidence_leaves_no_current_one(tmp_path):
+    """The withdrawn claim is hidden and its predecessor stays superseded, until a new claim supersedes it."""
+    conn = _setup(tmp_path)
+    a, b, c = _chain(conn, tmp_path, ["a", "b", "c"])
+
+    reingest_file(conn, tmp_path / "c.md")
+
+    assert _current(conn) == []
+    assert _withdrawn(conn) == {a: False, b: False, c: True}
+
+    d = supersede_conclusion(conn, c, "claim on new evidence")["new_conclusion_id"]
+    assert _current(conn) == [d]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_withdrawn_conclusion_goes_once_nothing_it_replaced_is_left(tmp_path):
+    """B is withdrawn first; when A goes, neither B nor C, withdrawn with A, keeps anything superseded (#160).
+
+    A claim recorded without evidence has none to lose, and stays.
+    """
+    conn = _setup(tmp_path)
+    opinion = record_conclusion(conn, "An opinion")["conclusion_id"]
+    a, b, c = _chain(conn, tmp_path, ["shared", "b", "shared"])
+
+    reingest_file(conn, tmp_path / "b.md")
+    assert _withdrawn(conn) == {opinion: False, a: False, b: True, c: False}
+
+    reingest_file(conn, tmp_path / "shared.md")
+    assert _withdrawn(conn) == {opinion: False}

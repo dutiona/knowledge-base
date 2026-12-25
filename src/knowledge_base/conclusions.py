@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from .db import escape_like
+from .db import WITHDRAWN_CONCLUSION, escape_like
 from .exceptions import KnowledgeBaseError, NotFoundError, ValidationError
 from .redact import redact_json
 
@@ -15,6 +15,16 @@ __all__ = [
     "record_conclusion",
     "supersede_conclusion",
 ]
+
+_SELECT = f"SELECT *, {WITHDRAWN_CONCLUSION} AS withdrawn FROM conclusions"  # noqa: S608  # constant SQL
+
+
+def _entry(row: sqlite3.Row) -> dict:
+    return {
+        **dict(row),
+        "source_chunk_ids": json.loads(row["source_chunk_ids"]),
+        "withdrawn": bool(row["withdrawn"]),
+    }
 
 
 def record_conclusion(
@@ -59,12 +69,12 @@ def get_conclusions(
     min_confidence: float = 0.0,
     include_superseded: bool = False,
 ) -> list[dict]:
-    """Search conclusions by keyword and confidence threshold."""
+    """Search conclusions by keyword and confidence threshold; only current ones by default."""
     conditions = ["confidence >= ?"]
     params: list = [min_confidence]
 
     if not include_superseded:
-        conditions.append("superseded_by IS NULL")
+        conditions.append(f"superseded_by IS NULL AND NOT {WITHDRAWN_CONCLUSION}")
 
     if keyword:
         conditions.append("claim LIKE ? ESCAPE '\\'")
@@ -72,22 +82,14 @@ def get_conclusions(
 
     where = " AND ".join(conditions)
     rows = conn.execute(
-        f"SELECT * FROM conclusions WHERE {where} ORDER BY created_at DESC",  # noqa: S608  # trusted internal identifier, not user input
+        f"{_SELECT} WHERE {where} ORDER BY created_at DESC",  # trusted internal identifier, not user input
         params,
     ).fetchall()
 
     results = []
     for row in rows:
-        chunk_ids = json.loads(row["source_chunk_ids"])
-        entry = {
-            "id": row["id"],
-            "claim": row["claim"],
-            "confidence": row["confidence"],
-            "source_chunk_ids": chunk_ids,
-            "session_context": row["session_context"],
-            "created_at": row["created_at"],
-            "superseded_by": row["superseded_by"],
-        }
+        entry = _entry(row)
+        chunk_ids = entry["source_chunk_ids"]
 
         # Resolve source chunks
         if chunk_ids:
@@ -178,22 +180,10 @@ def get_conclusion_chain(
     # Fetch all conclusions in the chain
     placeholders = ",".join("?" * len(chain_ids))
     rows = conn.execute(
-        f"SELECT * FROM conclusions WHERE id IN ({placeholders})",  # noqa: S608  # trusted internal identifier, not user input
+        f"{_SELECT} WHERE id IN ({placeholders})",  # trusted internal identifier, not user input
         chain_ids,
     ).fetchall()
 
     # Maintain order
-    row_map = {r["id"]: r for r in rows}
-    return [
-        {
-            "id": row_map[cid]["id"],
-            "claim": row_map[cid]["claim"],
-            "confidence": row_map[cid]["confidence"],
-            "source_chunk_ids": json.loads(row_map[cid]["source_chunk_ids"]),
-            "session_context": row_map[cid]["session_context"],
-            "created_at": row_map[cid]["created_at"],
-            "superseded_by": row_map[cid]["superseded_by"],
-        }
-        for cid in chain_ids
-        if cid in row_map
-    ]
+    row_map = {r["id"]: _entry(r) for r in rows}
+    return [row_map[cid] for cid in chain_ids if cid in row_map]
