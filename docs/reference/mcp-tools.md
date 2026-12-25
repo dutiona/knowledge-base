@@ -488,7 +488,7 @@ Follow the {term}`supersession` chain for a conclusion (oldest to newest).
 | --------------- | ----- | -------- | ------- | ------------------------------ |
 | `conclusion_id` | `int` | yes      | --      | Any conclusion ID in the chain |
 
-**Returns:** Ordered array of conclusion objects from oldest to newest in the chain.
+**Returns:** Ordered array of conclusion objects from oldest to newest in the chain, with the fields of `get_conclusions_tool` but `source_chunks`.
 
 ---
 

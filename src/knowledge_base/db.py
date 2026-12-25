@@ -752,12 +752,19 @@ def delete_chunk_vecs(
         )
 
 
-def _cleanup_conclusion_refs(conn: sqlite3.Connection, chunk_ids: list[int]) -> None:
-    """Make conclusions let go of *chunk_ids*, which are being deleted.
+#: SQL: a conclusion that cites chunks, none of them stored (a chunk id is never reused). One recorded without
+#: evidence cites nothing and is not withdrawn.
+WITHDRAWN_CONCLUSION = (
+    "(json_array_length(source_chunk_ids) > 0 AND NOT EXISTS ("
+    "SELECT 1 FROM json_each(source_chunk_ids) AS cited JOIN chunks ON chunks.id = cited.value))"
+)
 
-    A conclusion keeps the evidence it has left. One left with none is deleted (#160), unless it superseded a
-    conclusion still stored: deleting it would make that one current again (#678). It then keeps its row as it is,
-    and citing only deleted chunks is what marks it withdrawn (``conclusions._WITHDRAWN``): a chunk id is never reused.
+
+def _cleanup_conclusion_refs(conn: sqlite3.Connection, chunk_ids: list[int]) -> None:
+    """Make conclusions let go of *chunk_ids*, already deleted.
+
+    A conclusion keeps the evidence it has left. One left with none is withdrawn, its row unchanged. It is deleted
+    (#160) unless it superseded a conclusion still stored, which deleting it would make current again (#678).
 
     Uses ``json_each()`` to target only conclusions that reference any of the
     given IDs instead of scanning the full table (#277).
@@ -765,37 +772,39 @@ def _cleanup_conclusion_refs(conn: sqlite3.Connection, chunk_ids: list[int]) -> 
     if not chunk_ids:
         return
     id_set = set(chunk_ids)
-    # A dict, since a conclusion citing chunks of different batches comes back once per batch.
-    affected = {
-        row["id"]: json.loads(row["source_chunk_ids"])
-        for row in _batched_select(
-            conn,
-            "SELECT DISTINCT c.id, c.source_chunk_ids "
-            "FROM conclusions c, json_each(c.source_chunk_ids) j "
-            "WHERE j.value IN ({ph})",
-            chunk_ids,
-        )
-    }
-    # Oldest first: a conclusion is older than the one superseding it, so one deleted here is gone when its
-    # successor is looked at.
-    for conclusion_id, cited in sorted(affected.items()):
-        remaining = [cid for cid in cited if cid not in id_set]
+    withdrawn = False
+    # A conclusion citing chunks of different batches comes back once per batch; its update is the same each time.
+    for row in _batched_select(
+        conn,
+        "SELECT DISTINCT c.id, c.source_chunk_ids "
+        "FROM conclusions c, json_each(c.source_chunk_ids) j "
+        "WHERE j.value IN ({ph})",
+        chunk_ids,
+    ):
+        remaining = [cid for cid in json.loads(row["source_chunk_ids"]) if cid not in id_set]
         if remaining:
             conn.execute(
                 "UPDATE conclusions SET source_chunk_ids = ? WHERE id = ?",
-                (json.dumps(remaining), conclusion_id),
+                (json.dumps(remaining), row["id"]),
             )
-        elif not conn.execute("SELECT 1 FROM conclusions WHERE superseded_by = ?", (conclusion_id,)).fetchone():
-            conn.execute("DELETE FROM conclusions WHERE id = ?", (conclusion_id,))
+        else:
+            withdrawn = True
+    # Repeated, since one deleted can be the last that a withdrawn successor kept superseded.
+    while withdrawn:
+        deleted = conn.execute(
+            f"DELETE FROM conclusions WHERE {WITHDRAWN_CONCLUSION} AND id NOT IN "  # noqa: S608  # constant SQL
+            "(SELECT superseded_by FROM conclusions WHERE superseded_by IS NOT NULL)"
+        ).rowcount
+        withdrawn = deleted > 0
 
 
 def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int:
     """Delete chunks with every reference to them and their vectors in every embedding space; commits nothing.
 
     The one deletion path and the one place that knows what refers to a chunk: papers' abstracts, relationship
-    evidence and named entities let go of it, conclusions stop resting on it (``_cleanup_conclusion_refs``), its
-    entity mentions go; then its vectors, in every space's table so no populating or deprecated space keeps a vector
-    of a chunk that is gone; then the rows (FTS by trigger, session links and prediction errors by foreign key).
+    evidence and named entities let go of it, its entity mentions go; then its vectors, in every space's table so no
+    populating or deprecated space keeps a vector of a chunk that is gone; then the rows (FTS by trigger, session links
+    and prediction errors by foreign key); then conclusions stop resting on it (``_cleanup_conclusion_refs``).
 
     Returns the number of chunks deleted.
     """
@@ -810,7 +819,6 @@ def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int
     _batched_execute(
         conn, "UPDATE relationships SET evidence_chunk_id = NULL WHERE evidence_chunk_id IN ({ph})", chunk_ids
     )
-    _cleanup_conclusion_refs(conn, chunk_ids)
     for table in ("methods", "datasets", "metrics"):
         _batched_execute(
             conn,
@@ -825,6 +833,7 @@ def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int
     ).fetchall():
         delete_chunk_vecs(conn, chunk_ids, table_name=table)
     _batched_execute(conn, "DELETE FROM chunks WHERE id IN ({ph})", chunk_ids)
+    _cleanup_conclusion_refs(conn, chunk_ids)
     return len(chunk_ids)
 
 
