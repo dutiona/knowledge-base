@@ -59,7 +59,16 @@ def _drop_v4(conn: sqlite3.Connection) -> None:
 
 
 def _drop_v5(conn: sqlite3.Connection) -> None:
+    _drop_v6(conn)
     conn.execute("DROP TABLE IF EXISTS folder_summary_truncations")
+
+
+def _drop_v6(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS query_log")
+
+
+def _v6_shape(conn: sqlite3.Connection) -> list[tuple]:
+    return [tuple(r) for r in conn.execute("SELECT type, name, sql FROM sqlite_master WHERE name = 'query_log'")]
 
 
 def _v5_shape(conn: sqlite3.Connection) -> list[tuple]:
@@ -85,6 +94,41 @@ def _v3_shape(conn: sqlite3.Connection) -> list[tuple]:
     ).fetchall()
 
 
+# --- schema v6 (#533) -----------------------------------------------------------
+
+
+def test_a_v5_database_migrates_to_v6(tmp_path):
+    conn = get_connection(tmp_path / "v5.db")
+    init_schema(conn)
+    fresh = _v6_shape(conn)
+    assert [r[1] for r in fresh] == ["query_log"]
+    _drop_v6(conn)
+    migrate.set_schema_version(conn, 5)
+    conn.commit()
+
+    migrate.migrate(conn, backup_dir=tmp_path / "backups")
+
+    conn = get_connection(tmp_path / "v5.db")
+    assert migrate.get_schema_version(conn) == migrate.CURRENT_SCHEMA_VERSION
+    assert _v6_shape(conn) == fresh
+
+
+def test_a_v6_store_rolled_back_to_v5_migrates_again_with_its_log(tmp_path):
+    """The rollback only restamps the store, so the log is still there when the upgrade comes back."""
+    conn = get_connection(tmp_path / "v6.db")
+    init_schema(conn)
+    conn.execute("INSERT INTO query_log (query, top_k, mode, keyword_prefilter) VALUES ('attention', 10, 'hybrid', 0)")
+    conn.execute("UPDATE config SET value = '5' WHERE key = 'schema_version' AND value = '6'")
+    conn.commit()
+    assert migrate.get_schema_version(conn) == 5
+
+    migrate.migrate(conn, backup_dir=tmp_path / "backups")
+
+    conn = get_connection(tmp_path / "v6.db")
+    assert migrate.get_schema_version(conn) == migrate.CURRENT_SCHEMA_VERSION
+    assert [r["query"] for r in conn.execute("SELECT query FROM query_log")] == ["attention"]
+
+
 # --- schema v5 (#656) -----------------------------------------------------------
 
 
@@ -100,7 +144,7 @@ def test_a_v4_database_migrates_to_v5(tmp_path):
     migrate.migrate(conn, backup_dir=tmp_path / "backups")
 
     conn = get_connection(tmp_path / "v4.db")
-    assert migrate.get_schema_version(conn) == 5
+    assert migrate.get_schema_version(conn) == migrate.CURRENT_SCHEMA_VERSION
     assert _v5_shape(conn) == fresh
 
 
