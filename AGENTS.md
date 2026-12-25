@@ -56,6 +56,7 @@ src/knowledge_base/
   pdf_parser.py    # PDF pages from bounded child processes
   redact.py        # Secret redaction (memory-engine's rules); redact_store.py: the redact command
   search.py        # Hybrid search (FTS5 + sqlite-vec + RRF)
+  query_log.py     # Every search_index call, and the user's verdict on it
   extraction.py    # LLM-powered structured extraction (map-reduce)
   vision.py        # Vision-based figure extraction from PDFs
   papers.py        # Paper CRUD, relationships, BibTeX export

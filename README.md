@@ -107,7 +107,7 @@ uv run knowledge-base --http 127.0.0.1:<port> --token-file /path/to/token-hashes
 ```
 
 Plain `knowledge-base` serves stdio: the local and maintenance surface, with every tool. `--http` serves only the
-three network tools, `search_index`, `ingest_text` and `ingest_url`. Either way one `knowledge-base` process serves a
+four network tools, `search_index`, `judge_query`, `ingest_text` and `ingest_url`. Either way one `knowledge-base` process serves a
 database at a time: it holds the [store lock](#the-store-lock) for its whole life, so a second one, a second Claude
 Code session's stdio server included, exits 78 at start. Several clients share one database through one `--http`
 server.
@@ -206,6 +206,39 @@ earlier backfill counted but could not embed is backfilled once more before it c
 the unit and run `knowledge-base-ingest migrate` once; it backs the database up first and adds `embed_truncations`.
 Until then the server exits 78 naming that command. Cuts stored before v4 are not recorded; a `re-embed` records them.
 
+**Upgrading to schema v6** (#533, the [query log](docs/usage/searching.md#query-log-and-verdicts)): stop the unit and run
+`knowledge-base-ingest migrate` once; it backs the database up first and adds `query_log`. Until then the server exits 78
+naming that command. To roll back, stop the unit, run this on the database (it must change exactly one row), and start the
+previous build on the same file:
+
+```sql
+UPDATE config SET value = '5' WHERE key = 'schema_version' AND value = '6';
+```
+
+Documents, logged searches and verdicts all stay: v5 code ignores the extra table, and `migrate` keeps its rows when you
+upgrade again. The backup `migrate` wrote is only for a damaged file: restoring it loses everything written since.
+
+**Replacing the database file** (from v6 on), for example with one built on another machine: the query log is in the file
+you replace, and nothing can rebuild it, so carry it over. Stop the unit. Move the old `knowledge.db` aside **with** its
+`-wal` and `-shm`: after an unclean stop, the last rows are still in the `-wal`. Put the new file in place, run
+`knowledge-base-ingest migrate` on it, then, before the first start:
+
+```bash
+python3 - <new knowledge.db> <old knowledge.db> <<'PY'
+import sqlite3, sys
+
+db = sqlite3.connect(sys.argv[1])
+db.execute("ATTACH ? AS old", (sys.argv[2],))
+with db:  # all or nothing: a wrong old path changes nothing
+    db.execute("DELETE FROM query_log")
+    rows = db.execute("INSERT INTO query_log SELECT * FROM old.query_log").rowcount
+print(rows, "searches carried over")
+PY
+```
+
+Both files must be at the same schema version. The log replaces the new file's own. The queries, the verdicts and the
+answering chunks' content hashes stay valid; the chunk ids mean something only if the new file began as a copy of the old.
+
 **Upgrading to schema v5** (#656, the folder summaries whose vector was cut to fit `KNOWLEDGE_BASE_EMBED_MAX_INPUT_TOKENS`):
 stop the unit and run `knowledge-base-ingest migrate` once; it backs the database up first and adds
 `folder_summary_truncations`. Until then the server exits 78 naming that command. A summary cut before v5 is recorded at
@@ -269,8 +302,9 @@ stop timeout.
 Only `knowledge-base --http` serves HTTP through the token check; any other HTTP server of either hub (the full stdio
 hub or the network hub) runs no tool.
 
-Over HTTP the model sees exactly three tools: `search_index`, `ingest_text` (a text or markdown document passed in,
-stored as `content://<machine>/<name>`) and `ingest_url` (a web page's text). None takes a server path, configures the
+Over HTTP the model sees exactly four tools: `search_index`, `judge_query` (the user's verdict on a search),
+`ingest_text` (a text or markdown document passed in, stored as `content://<machine>/<name>`) and `ingest_url` (a web
+page's text). None takes a server path, configures the
 server, or removes or replaces a document; every failure is a tool error that never names the embedder. A document
 ingested by content from one machine is found by a search from any other. With the header read from standard input
 as in the check below, the call's body is:
@@ -422,6 +456,7 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
 - `chunk_sessions` — N:M ingestion session tracking
 - `folder_summaries` / `folder_summaries_vec` — folder-level semantic embeddings
 - `prediction_errors` — stale result detection
+- `query_log` — every search, and the verdict given on it (schema v6)
 - `jobs` — background job tracking
 - `config` — key-value store (embedding model, LLM settings, **schema version**)
 
@@ -463,12 +498,12 @@ database and checked at every start (see [Configuration](#configuration)).
 | `llm_provider`   | `ollama`      | LLM provider: `ollama` (native API) or `openai_compat` (OpenAI-compatible) |
 | `llm_model`      | `qwen3.5:27b` | Model name passed to the provider                                          |
 | `llm_base_url`   | _(unset)_     | Base URL for `openai_compat` provider (e.g. `http://192.168.1.41:1234`)    |
-| `schema_version` | `5`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
+| `schema_version` | `6`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
 
 ## Limitations
 
 - One process (SQLite WAL mode, no concurrent writers), shared over HTTP by every machine holding a token; each
-  reaches only the three network tools
+  reaches only the four network tools
 - Only the maintenance command `knowledge-base-ingest remove` removes a document ingested by URL or by content, or a
   file document whose file is gone; re-ingesting changed text keeps the earlier version searchable
 - AST-aware chunking only for Python files; other code uses fixed-size chunks

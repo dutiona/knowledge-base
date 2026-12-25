@@ -166,6 +166,29 @@ erDiagram
         TEXT resolved_at
     }
 
+    query_log {
+        INTEGER id PK
+        TEXT created_at
+        TEXT machine
+        TEXT query
+        INTEGER top_k
+        TEXT mode
+        INTEGER keyword_prefilter
+        TEXT source_type
+        TEXT chunk_strategy
+        TEXT space_name
+        TEXT embed_model
+        TEXT embed_artifact_sha256
+        INTEGER reranked
+        TEXT fts_chunk_ids
+        TEXT vec_chunk_ids
+        TEXT result_chunk_ids
+        TEXT failure
+        TEXT judgment
+        TEXT judged_content_hash
+        TEXT judged_at
+    }
+
     papers ||--o{ jobs : "has jobs"
     papers }o--o| chunks : "abstract_chunk"
     chunks }o--o{ prediction_errors : "top_chunk"
@@ -716,3 +739,28 @@ Search observability: queries where the best result fell below a confidence thre
 
 - `idx_prediction_errors_hash_type` on `(query_hash, error_type, detected_at)` -- rate-limit lookups
 - `idx_prediction_errors_unresolved` on `(resolved_at)` WHERE `resolved_at IS NULL` -- unresolved error queries
+
+---
+
+### query_log
+
+Schema v6 (#533). One row per `search_index` call that searched, with the verdict `judge_query` gave it. How to read a
+row: [Query log and verdicts](../usage/searching.md#query-log-and-verdicts). It references no other table by foreign
+key, so deleting a chunk or a space leaves it alone.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `id` | INTEGER, PRIMARY KEY AUTOINCREMENT | Row ID |
+| `created_at` | TEXT NOT NULL, default `datetime('now')` | When it was searched (UTC) |
+| `machine` | TEXT | The calling machine (NULL over stdio) |
+| `query` | TEXT NOT NULL | The query, redacted |
+| `top_k`, `mode`, `keyword_prefilter` | INTEGER, TEXT, INTEGER, all NOT NULL | The arguments of the call |
+| `source_type`, `chunk_strategy` | TEXT | The filters (NULL when not filtered) |
+| `space_name`, `embed_model`, `embed_artifact_sha256` | TEXT | The embedding space queried (NULL in `fts` mode; the artifact also when the space records none) |
+| `reranked` | INTEGER | 1 when the reranker ordered the results, 0 when it was asked but failed, NULL when it was not asked or nothing was served |
+| `fts_chunk_ids`, `vec_chunk_ids` | TEXT | JSON array of each leg's candidates, best first (NULL when the leg did not run) |
+| `result_chunk_ids` | TEXT | JSON array of the chunks served, in order (NULL when the search failed) |
+| `failure` | TEXT | Why the search failed (NULL when it did not) |
+| `judgment` | TEXT | `answered`, `partial` or `missed` (NULL until judged) |
+| `judged_content_hash` | TEXT | `chunks.content_hash` of the chunk that holds the answer, when the user named one |
+| `judged_at` | TEXT | When the verdict was given (UTC) |

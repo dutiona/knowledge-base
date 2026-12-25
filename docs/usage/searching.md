@@ -208,6 +208,52 @@ Each result contains:
 | `score`       | Fused score, folder-boosted; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
 | `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`                       |
 
+## Query Log and Verdicts
+
+Every `search_index` call leaves one row in the `query_log` table, so that the set of questions retrieval is measured on
+is built from real ones. After a search, tell the agent in one word whether it answered your question:
+
+| Word | Meaning |
+| --- | --- |
+| `answered` | The results hold the answer |
+| `partial` | They hold some of it |
+| `missed` | They do not |
+
+The agent records it with `judge_query`, naming the search by its words:
+
+```json
+{ "name": "judge_query", "arguments": { "verdict": "missed", "query": "how does flash attention reduce memory usage" } }
+```
+
+If you know which chunk holds the answer, say so: `chunk_id` takes it, returned by the search or not. A new verdict
+replaces the last. A failed search takes no verdict: search again first. The agent never judges a search itself.
+
+**What is stored.** The query with its secrets redacted, the arguments, the calling machine, the embedding space, each
+leg's candidates, the chunks served, and the failure if there was one ([columns](../reference/schema.md#query_log)). It
+stays in the database, so also in the database's backups; nothing sends it anywhere. A refused call (an invalid argument,
+an unknown space) is not logged. Logging never changes an answer: if the row cannot be written within a second, the search
+is served all the same and the server logs a warning.
+
+**How to read a row.** For a `missed` one, first find the chunk that answers: `judged_content_hash` names it, or look for it.
+
+| The row shows | It means |
+| --- | --- |
+| `failure` is set | An outage: nobody got an answer |
+| `vec_chunk_ids` is NULL in `hybrid` or `vec` mode, without a `failure` | The query embedding was unusable: no semantic search ran |
+| `fts_chunk_ids` is NULL in `hybrid` or `fts` mode, without a `failure` | The query was blank, or `keyword_prefilter` stripped every word |
+| The answering chunk is in a leg's candidates, not in `result_chunk_ids` | It was found, then ranked out (`reranked` 0: the reranker had failed) |
+| A filter is set, and the answering chunk has another value | The filter removed it |
+| The answering chunk is newer than the row, or no chunk answers | The document was not there |
+| None of these | A true miss: the chunk was there, and neither leg returned it |
+
+How many are logged and judged, without the searches of a monitoring machine named `smoke`:
+
+```sql
+SELECT judgment, COUNT(*) FROM query_log WHERE machine IS NOT 'smoke' GROUP BY judgment;
+```
+
+Replacing the database file loses the log unless you carry it over: see "Replacing the database file" in the README.
+
 ## Query Tips
 
 - **Hybrid mode** works best for most queries -- it catches both exact term matches and semantic paraphrases.

@@ -59,7 +59,7 @@ paths are the build inputs no other step exercises: add one when the Containerfi
 
 ## Architecture
 
-`server.py` builds two hubs from the same route functions: the stdio hub mounts the 6 route sub-modules via `FastMCP.mount()` (every tool), and the network hub `--http` serves is built from `NETWORK_TOOLS` (`search_index`, `ingest_text`, `ingest_url`). Each route registers its own tools; domain logic lives in dedicated modules. All share a single SQLite file via thread-local connections (`_conn.py`) with double-checked locking for schema init.
+`server.py` builds two hubs from the same route functions: the stdio hub mounts the 6 route sub-modules via `FastMCP.mount()` (every tool), and the network hub `--http` serves is built from `NETWORK_TOOLS` (`search_index`, `judge_query`, `ingest_text`, `ingest_url`). Each route registers its own tools; domain logic lives in dedicated modules. All share a single SQLite file via thread-local connections (`_conn.py`) with double-checked locking for schema init.
 
 Read these when the task touches the corresponding area:
 
@@ -97,6 +97,7 @@ Read these when the task touches the corresponding area:
 | Embedding providers (openai_compat/ollama/onnx; ProviderConfig) | `src/knowledge_base/embeddings.py`        | `docs/usage/ingesting-documents.md`       |
 | Embedding model swap                                            | `src/knowledge_base/embed_swap.py`        | `docs/design/architecture-overview.md`    |
 | Prediction-error detection                                      | `src/knowledge_base/prediction_errors.py` | `docs/usage/prediction-errors.md`         |
+| Query log and verdicts                                          | `src/knowledge_base/query_log.py`         | `docs/usage/searching.md`                 |
 | Auto-relationship discovery                                     | `src/knowledge_base/auto_relate.py`       | `docs/usage/auto-relationships.md`        |
 | Cross-encoder reranking                                         | `src/knowledge_base/reranker.py`          | `docs/usage/searching.md`                 |
 | DB schema & migrations                                          | `src/knowledge_base/db.py`                | `docs/reference/schema.md`                |
