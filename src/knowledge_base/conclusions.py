@@ -16,6 +16,13 @@ __all__ = [
     "supersede_conclusion",
 ]
 
+#: A conclusion that cites chunks, all of them deleted: it stays stored only to keep superseding the one it replaced
+#: (``db._cleanup_conclusion_refs``, #678). One recorded without evidence cites nothing and is not withdrawn.
+_WITHDRAWN = (
+    "(json_array_length(source_chunk_ids) > 0 AND NOT EXISTS ("
+    "SELECT 1 FROM json_each(source_chunk_ids) AS cited JOIN chunks ON chunks.id = cited.value))"
+)
+
 
 def record_conclusion(
     conn: sqlite3.Connection,
@@ -59,12 +66,15 @@ def get_conclusions(
     min_confidence: float = 0.0,
     include_superseded: bool = False,
 ) -> list[dict]:
-    """Search conclusions by keyword and confidence threshold."""
+    """Search conclusions by keyword and confidence threshold.
+
+    Only current ones by default: neither superseded nor withdrawn (every chunk they cite is deleted).
+    """
     conditions = ["confidence >= ?"]
     params: list = [min_confidence]
 
     if not include_superseded:
-        conditions.append("superseded_by IS NULL")
+        conditions.append(f"superseded_by IS NULL AND NOT {_WITHDRAWN}")
 
     if keyword:
         conditions.append("claim LIKE ? ESCAPE '\\'")
@@ -72,7 +82,7 @@ def get_conclusions(
 
     where = " AND ".join(conditions)
     rows = conn.execute(
-        f"SELECT * FROM conclusions WHERE {where} ORDER BY created_at DESC",  # noqa: S608  # trusted internal identifier, not user input
+        f"SELECT *, {_WITHDRAWN} AS withdrawn FROM conclusions WHERE {where} ORDER BY created_at DESC",  # noqa: S608  # trusted internal identifier, not user input
         params,
     ).fetchall()
 
@@ -87,6 +97,7 @@ def get_conclusions(
             "session_context": row["session_context"],
             "created_at": row["created_at"],
             "superseded_by": row["superseded_by"],
+            "withdrawn": bool(row["withdrawn"]),
         }
 
         # Resolve source chunks
@@ -178,7 +189,7 @@ def get_conclusion_chain(
     # Fetch all conclusions in the chain
     placeholders = ",".join("?" * len(chain_ids))
     rows = conn.execute(
-        f"SELECT * FROM conclusions WHERE id IN ({placeholders})",  # noqa: S608  # trusted internal identifier, not user input
+        f"SELECT *, {_WITHDRAWN} AS withdrawn FROM conclusions WHERE id IN ({placeholders})",  # noqa: S608  # trusted internal identifier, not user input
         chain_ids,
     ).fetchall()
 
@@ -193,6 +204,7 @@ def get_conclusion_chain(
             "session_context": row_map[cid]["session_context"],
             "created_at": row_map[cid]["created_at"],
             "superseded_by": row_map[cid]["superseded_by"],
+            "withdrawn": bool(row_map[cid]["withdrawn"]),
         }
         for cid in chain_ids
         if cid in row_map

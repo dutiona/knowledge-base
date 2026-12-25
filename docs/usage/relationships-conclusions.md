@@ -129,6 +129,15 @@ When a conclusion is revised, supersede it rather than deleting:
 
 This atomically creates a new conclusion and marks the old one's `superseded_by` field. A conclusion that is already superseded cannot be superseded again -- you must supersede the latest in the chain.
 
+### When the evidence is deleted
+
+Re-ingesting or removing a document deletes its chunks, and a conclusion loses the evidence it had there. It stays current while it has other evidence. One left with none is never returned by default again:
+
+- if it had superseded a conclusion that is still stored, it is kept as **withdrawn** (`"withdrawn": true`), so the older claim stays superseded. When it was the latest of its chain, the chain has no current conclusion until you supersede the withdrawn one with a new claim;
+- otherwise it is deleted.
+
+A re-ingest gives the document new chunks even when its text has not changed, so the conclusions that rested on that document alone lose their evidence too.
+
 ## Evidence Chains
 
 Follow the full supersession chain for any conclusion (oldest to newest):
@@ -140,7 +149,7 @@ Follow the full supersession chain for any conclusion (oldest to newest):
 }
 ```
 
-The chain traversal works from any conclusion in the chain -- it walks backward to find the root, then forward to the latest version. Each entry includes the claim, confidence, evidence chunk IDs, session context, and timestamp.
+The chain traversal works from any conclusion in the chain -- it walks backward to find the root, then forward to the latest version. Each entry includes the claim, confidence, evidence chunk IDs, session context, timestamp, and whether it is withdrawn.
 
 ## Filtering Conclusions
 
@@ -157,6 +166,6 @@ The chain traversal works from any conclusion in the chain -- it walks backward 
 
 - **`keyword`** -- Substring match on the claim text
 - **`min_confidence`** -- Minimum confidence threshold (default 0.0)
-- **`include_superseded`** -- Whether to include conclusions that have been superseded (default false)
+- **`include_superseded`** -- Whether to include superseded and withdrawn conclusions (default false)
 
 Results are ordered by creation date (newest first) and include resolved source chunk content.

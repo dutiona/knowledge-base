@@ -458,9 +458,9 @@ Search conclusions by keyword and confidence threshold.
 | -------------------- | ------------- | -------- | ------- | --------------------------------------------- |
 | `keyword`            | `str \| None` | no       | `None`  | Search term for claim text                    |
 | `min_confidence`     | `float`       | no       | `0.0`   | Minimum confidence threshold                  |
-| `include_superseded` | `bool`        | no       | `False` | Include conclusions that have been superseded |
+| `include_superseded` | `bool`        | no       | `False` | Include superseded and withdrawn conclusions  |
 
-**Returns:** Array of conclusion objects with `id`, `claim`, `confidence`, `source_chunk_ids`, `session_context`, `created_at`, and `superseded_by`.
+**Returns:** Array of conclusion objects with `id`, `claim`, `confidence`, `source_chunk_ids`, `session_context`, `created_at`, `superseded_by`, `withdrawn` (every chunk it cites is deleted), and `source_chunks`.
 
 ### supersede_conclusion_tool
 
