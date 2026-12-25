@@ -915,7 +915,7 @@ Compare search results for a query across two embedding spaces. Returns side-by-
 }
 ```
 
-Emits a cross-strategy warning when spaces use different `chunk_strategy` values.
+Emits a cross-strategy warning when the two spaces hold chunks of different strategies.
 
 ### batch_compare_spaces_tool
 

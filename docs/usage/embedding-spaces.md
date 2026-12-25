@@ -264,4 +264,4 @@ You can also pass `space_name` to `search_index` to query a non-active space dir
 }
 ```
 
-**Cross-strategy warnings:** When comparing spaces with different `chunk_strategy` values (e.g., `mechanical` vs `semantic`), the comparison tools emit a warning. In this case, low overlap is expected -- the spaces index different chunks entirely -- so the metrics measure corpus overlap rather than embedding quality. Apples-to-apples model comparison requires spaces with the same chunking strategy.
+**Cross-strategy warnings:** When the two spaces hold chunks of different strategies (e.g., `mechanical` against `semantic`, or against the active space of a store that holds both), the comparison tools emit a warning. In this case, low overlap is expected -- the spaces index different chunks -- so the metrics measure corpus overlap rather than embedding quality. Apples-to-apples model comparison requires spaces that hold the same strategies.

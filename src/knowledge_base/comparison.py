@@ -18,6 +18,14 @@ def _spearman_rho(ranks_a: list[int], ranks_b: list[int]) -> float:
     return 1 - (6 * d_squared) / (n * (n**2 - 1))
 
 
+def _strategies_held(conn: sqlite3.Connection, table: str) -> str:
+    """The strategies of the chunks *table* holds; a space's recorded one does not say it (#674)."""
+    rows = conn.execute(
+        f"SELECT DISTINCT chunk_strategy FROM chunks WHERE id IN (SELECT chunk_id FROM [{table}])"  # noqa: S608  # trusted internal identifier
+    )
+    return "+".join(sorted(r[0] for r in rows)) or "no chunk"
+
+
 def compare_spaces(
     conn: sqlite3.Connection,
     query: str,
@@ -67,11 +75,10 @@ def compare_spaces(
 
     # Warnings
     warnings = []
-    if info_a["chunk_strategy"] != info_b["chunk_strategy"]:
+    held_a, held_b = (_strategies_held(conn, info["table_name"]) for info in (info_a, info_b))
+    if held_a != held_b:
         warnings.append(
-            f"Cross-strategy comparison ({info_a['chunk_strategy']} vs "
-            f"{info_b['chunk_strategy']}): metrics measure corpus overlap, "
-            f"not embedding quality."
+            f"Cross-strategy comparison ({held_a} vs {held_b}): metrics measure corpus overlap, not embedding quality."
         )
 
     return {
