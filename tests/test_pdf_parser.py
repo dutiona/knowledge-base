@@ -173,6 +173,14 @@ def test_a_refused_pdf_is_flat_text_on_every_page(fake_parser, tmp_path, monkeyp
     assert [(number, text.strip()) for number, text in pages] == [(None, f"flat words {n}") for n in (1, 2, 3)]
 
 
+def test_a_refusal_leaves_no_figure_of_the_slices_before_it(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY.replace("held = []", "held = []\n    if 2 in pages: raise RuntimeError('no')"))
+    monkeypatch.setattr(pdf_parser, "PAGES_PER_CHILD", 2)
+    figures = tmp_path / "figures"
+    assert [number for number, _ in parse_pdf(make_pdf(tmp_path / "late.pdf", 3), figures)] == [None] * 3
+    assert list(figures.iterdir()) == []
+
+
 def test_the_flat_fallback_is_bounded_too(fake_parser, tmp_path, monkeypatch):
     fake_parser("raise ImportError('absent')")
     parse_child = pdf_parser._run_child

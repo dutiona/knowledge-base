@@ -54,6 +54,7 @@ def parse_pdf(path: Path, image_dir: Path | None = None) -> list[tuple[int | Non
     Raises :class:`PdfParseError`, naming the file, when a single page breaks the memory limit, a slice breaks the
     time limit or the parser fails.
     """
+    earlier = _files(image_dir)
     pages: list[tuple[int | None, str]] = []
     mode, slices = "markdown", [(0, PAGES_PER_CHILD)]  # a stack of (first page, page count), the next slice last
     while slices:
@@ -69,6 +70,7 @@ def parse_pdf(path: Path, image_dir: Path | None = None) -> list[tuple[int | Non
             continue
         if "refusal" in part:
             logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", part["refusal"])
+            _remove_new_files(image_dir, earlier)  # flat text refers to no figure
             pages, mode, slices = [], "flat", [(0, PAGES_PER_CHILD)]
             continue
         pages += [(number, text) for number, text in part["pages"]]
@@ -79,6 +81,11 @@ def parse_pdf(path: Path, image_dir: Path | None = None) -> list[tuple[int | Non
 
 def _files(directory: Path | None) -> set[Path]:
     return set(directory.iterdir()) if directory is not None and directory.is_dir() else set()
+
+
+def _remove_new_files(directory: Path | None, earlier: set[Path]) -> None:
+    for file in _files(directory) - earlier:
+        file.unlink()
 
 
 def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | None) -> dict[str, Any]:
@@ -101,8 +108,7 @@ def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | 
             child.kill()
             child.wait()
         if broken == "memory":
-            for figure in _files(image_dir) - figures:
-                figure.unlink()
+            _remove_new_files(image_dir, figures)
             pages = int(held.read_text() or 0) if held.exists() else 0
             if pages == 1:
                 where = f"{path}: page {first + 1} of the PDF"
