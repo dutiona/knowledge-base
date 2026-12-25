@@ -287,12 +287,16 @@ def test_the_latest_conclusion_losing_its_evidence_leaves_no_current_one(tmp_pat
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_a_withdrawn_conclusion_goes_once_nothing_it_replaced_is_left(tmp_path):
-    """B is withdrawn first; when A goes, neither B nor C, withdrawn with A, keeps anything superseded (#160)."""
+    """B is withdrawn first; when A goes, neither B nor C, withdrawn with A, keeps anything superseded (#160).
+
+    A claim recorded without evidence has none to lose, and stays.
+    """
     conn = _setup(tmp_path)
+    opinion = record_conclusion(conn, "An opinion")["conclusion_id"]
     a, b, c = _chain(conn, tmp_path, ["shared", "b", "shared"])
 
     reingest_file(conn, tmp_path / "b.md")
-    assert _withdrawn(conn) == {a: False, b: True, c: False}
+    assert _withdrawn(conn) == {opinion: False, a: False, b: True, c: False}
 
     reingest_file(conn, tmp_path / "shared.md")
-    assert _withdrawn(conn) == {}
+    assert _withdrawn(conn) == {opinion: False}
