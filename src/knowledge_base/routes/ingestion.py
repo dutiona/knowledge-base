@@ -49,6 +49,7 @@ def ingest(
         return json.dumps(
             {
                 "files_processed": len(results),
+                "files_failed": sum("error" in r for r in results),
                 "chunks_added": total_added,
                 "chunks_skipped": total_skipped,
                 "details": results,

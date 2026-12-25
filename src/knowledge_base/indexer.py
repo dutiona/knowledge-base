@@ -114,15 +114,20 @@ def cmd_ingest(args: argparse.Namespace) -> None:
         results = ingest_directory(conn, p, session_id=args.session_id)
         total_added = sum(r["chunks_added"] for r in results)
         total_skipped = sum(r["chunks_skipped"] for r in results)
+        failures = [r for r in results if "error" in r]
         _print(
             {
                 "files_processed": len(results),
+                "files_failed": len(failures),
                 "chunks_added": total_added,
                 "chunks_skipped": total_skipped,
                 "details": results,
             },
             quiet=args.quiet,
         )
+        if failures:
+            _print_error({"error": f"{len(failures)} of {len(results)} files failed", "details": failures})
+            sys.exit(1)
     else:
         result = ingest_file(conn, p, args.source_type, session_id=args.session_id)
         _print(result, quiet=args.quiet)
