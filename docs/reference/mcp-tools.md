@@ -824,7 +824,7 @@ Backfill an embedding space with chunk embeddings. Resumable -- interrupted back
 
 ### promote_embed_space_tool
 
-Promote an embedding space to active. Deprecates the current active space and syncs config, all or nothing. Only a space of the declared identity (`KNOWLEDGE_BASE_EMBED_*`) can be promoted.
+Promote an embedding space to active. Deprecates the current active space and syncs config, all or nothing. Only a space of the declared identity (`KNOWLEDGE_BASE_EMBED_*`) can be promoted, and only when every chunk of the store, whatever its strategy, has a vector or a recorded refusal in it.
 
 | Parameter | Type  | Required | Default | Description                  |
 | --------- | ----- | -------- | ------- | ---------------------------- |

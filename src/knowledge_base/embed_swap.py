@@ -164,14 +164,14 @@ def create_space(
 
 
 def _pending_chunks(table: str) -> str:
-    """The FROM/WHERE of a space's pending chunks: its strategy's chunks with no vector in its table and no refusal.
+    """The FROM/WHERE of a space's pending chunks: those with no vector in its table and no refusal.
 
-    Binds the space's ``chunk_strategy`` then its name. The one completeness rule: backfill embeds these, promotion
-    refuses while any is left.
+    Binds the space's name. The one completeness rule: promotion refuses while any is left, whatever its strategy
+    (#674), since the active table serves them all; backfill embeds them, or those of the space's strategy.
     """
     return (
         f"FROM chunks c LEFT JOIN [{table}] v ON c.id = v.chunk_id "  # noqa: S608  # table: a trusted internal identifier
-        "WHERE c.chunk_strategy = ? AND v.chunk_id IS NULL "
+        "WHERE v.chunk_id IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM embed_refusals r WHERE r.chunk_id = c.id AND r.space_name = ?)"
     )
 
@@ -234,9 +234,12 @@ def backfill_space(
     conn: sqlite3.Connection,
     space_name: str,
     batch_size: int = 32,
+    *,
+    every_strategy: bool = False,
 ) -> dict:
     """Embed a populating space's pending chunks; a rerun resumes where the last one stopped.
 
+    Only the chunks of the space's own strategy, unless *every_strategy*: a space built to serve needs them all (#674).
     A chunk the embedder answers with no usable vector (zero norm, whole or after Matryoshka truncation) is recorded
     as refused for the space (#579): it is neither counted nor sent again, so ``chunk_count`` equals the vectors
     stored. Each batch writes in one transaction that skips a chunk deleted or rewritten while it embedded, which
@@ -251,15 +254,20 @@ def backfill_space(
 
     tbl = space["table_name"]
     model = space["model"]
-    chunk_strategy = space["chunk_strategy"]
     embed = space_embedder(conn, dict(space))
+    strategy, total = space["chunk_strategy"], space["total_chunks"]
+    if every_strategy:
+        strategy, total = None, conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        conn.execute("UPDATE embed_spaces SET total_chunks = ? WHERE name = ?", (total, space_name))
+        conn.commit()
 
     processed = stored = refused = 0
     last_id = 0
     while True:
         batch = conn.execute(
-            f"SELECT c.id, c.content, c.content_hash {_pending_chunks(tbl)} AND c.id > ? ORDER BY c.id LIMIT ?",
-            (chunk_strategy, space_name, last_id, batch_size),
+            f"SELECT c.id, c.content, c.content_hash {_pending_chunks(tbl)}"
+            " AND (? IS NULL OR c.chunk_strategy = ?) AND c.id > ? ORDER BY c.id LIMIT ?",
+            (space_name, strategy, strategy, last_id, batch_size),
         ).fetchall()
         if not batch:
             break
@@ -314,7 +322,7 @@ def backfill_space(
         "chunks_processed": processed,
         "chunks_refused": refused,
         "truncated_chunks": truncated_chunks(conn, space_name),
-        "total_chunks": space["total_chunks"],
+        "total_chunks": total,
     }
 
 
@@ -412,12 +420,19 @@ def promote_space(conn: sqlite3.Connection, space_name: str) -> dict:
 
 
 def _check_promotable(conn: sqlite3.Connection, space: sqlite3.Row) -> None:
-    """Refuse a space with a pending chunk (#579), or whose embedder gave none of its chunks a vector."""
+    """Refuse a space with a pending chunk of any strategy (#579, #674), or whose embedder gave no chunk a vector."""
     name, table, strategy = space["name"], space["table_name"], space["chunk_strategy"]
-    live = conn.execute("SELECT COUNT(*) FROM chunks WHERE chunk_strategy = ?", (strategy,)).fetchone()[0]
+    live = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     if live == 0:
         return
-    pending = conn.execute(f"SELECT COUNT(*) {_pending_chunks(table)}", (strategy, name)).fetchone()[0]
+    pending, others = conn.execute(
+        f"SELECT COUNT(*), COUNT(*) FILTER (WHERE c.chunk_strategy != ?) {_pending_chunks(table)}", (strategy, name)
+    ).fetchone()
+    if others:
+        raise ValueError(
+            f"Cannot promote space {name!r}: {others} of {live} chunks have no vector in it and are not {strategy!r}, "
+            "the one strategy its backfill embeds; rebuild them all with knowledge-base-ingest re-embed (unit stopped)"
+        )
     if pending and space["status"] == "deprecated":
         # backfill_space takes only populating spaces; the documented rollback is a re-embed.
         raise ValueError(
@@ -528,7 +543,7 @@ def get_space(conn: sqlite3.Connection, name: str) -> dict:
 
 
 def re_embed(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
-    """Re-embed all chunks to the declared identity via the space lifecycle (#569, #573).
+    """Re-embed all chunks, of every strategy, to the declared identity via the space lifecycle (#569, #573, #674).
 
     Creates a space of the declaration's whole identity, backfills it, promotes it, and
     re-embeds folder summaries. The old space is left as 'deprecated' (not auto-cleaned). If
@@ -562,7 +577,7 @@ def re_embed(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
         query_instruction=instruction,
     )
     try:
-        result = backfill_space(conn, space_name, batch_size)
+        result = backfill_space(conn, space_name, batch_size, every_strategy=True)
         promote_space(conn, space_name)
     except BaseException:
         try:
