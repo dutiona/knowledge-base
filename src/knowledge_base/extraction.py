@@ -149,9 +149,13 @@ def _fold(text: str) -> str:
 
 
 def _names(folded: str, name: str) -> bool:
-    """Whether the folded text writes *name*: from a word start, whatever its case, spacing or punctuation."""
+    """Whether the folded text writes *name*: from a word start, whatever its case, spacing or punctuation.
+
+    The word may go on (a plural), except after one or two letters: ``C++`` is not in "compare".
+    """
     letters = [re.escape(ch) for ch in _fold(name) if ch.isalnum()]
-    return bool(letters) and re.search(r"(?<![^\W_])" + r"[\W_]*".join(letters), folded) is not None
+    end = r"(?![^\W_])" if len(letters) < 3 else ""
+    return bool(letters) and re.search(r"(?<![^\W_])" + r"[\W_]*".join(letters) + end, folded) is not None
 
 
 _NUMBER_RE = re.compile(r"((?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(?:\s?([kmb])\b)?", re.IGNORECASE)
@@ -159,10 +163,14 @@ _NUMBER_SUFFIXES = {"": 1.0, "k": 1e3, "m": 1e6, "b": 1e9}
 
 
 def _reports(text: str, value: float) -> bool:
-    """Whether *text* writes *value*, up to its sign, as a number, a percentage (0.95 for 95%) or with a k, M or B."""
+    """Whether *text* writes *value*, up to its sign, as a number, a percentage (0.95 for 95%) or with a k, M or B.
+
+    A percentage's sign may stand apart from its number, in a table's header or after a range.
+    """
+    fraction = 0.01 if "%" in text else 1.0
     for digits, suffix in _NUMBER_RE.findall(text):
         number = float(digits.replace(",", ""))
-        if any(math.isclose(abs(value), number * f) for f in (1.0, 0.01, _NUMBER_SUFFIXES[suffix.lower()])):
+        if any(math.isclose(abs(value), number * f) for f in (1.0, fraction, _NUMBER_SUFFIXES[suffix.lower()])):
             return True
     return False
 
@@ -174,26 +182,20 @@ def _ground(extraction: dict, text: str) -> dict:
     A metric needs its value there; its name may be the model's own words, but not the prompt's.
     """
     folded = _fold(text)
-    ungrounded = 0
-    renamed: dict[str, str] = {}
-    grounded: dict = {}
+    grounded: dict = {"methods": [], "datasets": [], "metrics": []}
+    stored_as: dict[str, str] = {}
     for key in ("methods", "datasets"):
-        grounded[key] = []
         for item in extraction[key]:
             forms = [f for f in dict.fromkeys([item["name"], *item.get("surface_forms", [])]) if _names(folded, f)]
-            if not forms:
-                ungrounded += 1
-                continue
-            renamed[item["name"]] = forms[0]
-            grounded[key].append({**item, "name": forms[0], "surface_forms": forms})
-    grounded["metrics"] = []
+            if forms:
+                grounded[key].append({**item, "name": forms[0], "surface_forms": forms})
+                stored_as |= {f: forms[0] for f in forms if f not in stored_as} | {item["name"]: forms[0]}
     for met in extraction["metrics"]:
-        if not _reports(text, met["value"]) or (_names(_PROMPTS, met["metric"]) and not _names(folded, met["metric"])):
-            ungrounded += 1
-            continue
-        links = {k: renamed.get(met[k], met[k]) for k in ("method", "dataset") if k in met}
-        grounded["metrics"].append({**met, **links})
-    return {**grounded, "ungrounded": ungrounded}
+        named = _names(folded, met["metric"]) or not _names(_PROMPTS, met["metric"])
+        if named and _reports(text, met["value"]):
+            links = {k: stored_as.get(met[k], met[k]) for k in ("method", "dataset") if k in met}
+            grounded["metrics"].append({**met, **links})
+    return {**grounded, "ungrounded": sum(len(extraction[k]) - len(kept) for k, kept in grounded.items())}
 
 
 def _validate_resolution(data: object) -> dict:
@@ -560,7 +562,7 @@ def _collect_entity_mentions(all_extractions: list[dict]) -> list[dict]:
                     for m in mentions:
                         if m["name"].lower() == name.lower() and m["type"] == entity_type.rstrip("s"):
                             for sf in item.get("surface_forms") or []:
-                                if sf not in m["surface_forms"]:
+                                if sf not in m["surface_forms"] and len(m["surface_forms"]) < MAX_SURFACE_FORMS:
                                     m["surface_forms"].append(sf)
                             break
     return mentions
@@ -605,12 +607,12 @@ def _resolution_batches(mentions: list[dict]) -> list[list[dict]]:
     return batches
 
 
-def _resolve_batch(mentions: list[dict], elsewhere: set[str], cfg: dict, client: httpx.Client | None) -> list[dict]:
+def _resolve_batch(mentions: list[dict], elsewhere: set[str], cfg: dict) -> list[dict]:
     """One resolution call. A group's canonical name is one the paper uses: the model's own becomes the first member.
 
     *elsewhere* holds the names the other calls group: here such a name is only a surface form, not a member.
     """
-    raw = _llm_call(_RESOLVE_PROMPT.format(entities=json.dumps(mentions, indent=2)), cfg=cfg, client=client)
+    raw = _llm_call(_RESOLVE_PROMPT.format(entities=json.dumps(mentions, indent=2)), cfg=cfg)
     try:
         groups = _validate_resolution(json.loads(raw))["groups"]
     except json.JSONDecodeError as e:
@@ -625,12 +627,7 @@ def _resolve_batch(mentions: list[dict], elsewhere: set[str], cfg: dict, client:
     return kept
 
 
-def _resolve_entities(
-    all_extractions: list[dict],
-    cfg: dict,
-    *,
-    client: httpx.Client | None = None,
-) -> dict:
+def _resolve_entities(all_extractions: list[dict], cfg: dict) -> dict:
     """Merge entities across chunks by resolving aliases, in as many calls as the paper needs.
 
     A failed call is recorded in ``errors`` and leaves its own mentions unmerged; ``calls`` counts them all.
@@ -641,7 +638,7 @@ def _resolve_entities(
     errors: list[dict] = []
     for i, batch in enumerate(batches):
         try:
-            groups += _resolve_batch(batch, set().union(*names) - names[i], cfg, client)
+            groups += _resolve_batch(batch, set().union(*names) - names[i], cfg)
         except Exception as e:
             detail = error_text(e)  # stored and logged: never httpx's own text (#662)
             logger.warning("Entity resolution call %d/%d failed: %s", i + 1, len(batches), detail)

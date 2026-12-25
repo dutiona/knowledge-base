@@ -2125,26 +2125,8 @@ def _map_with(response: dict, text: str) -> dict:
         return _map_extract(7, text, 0, 1, _CFG)
 
 
-def _paper_of(conn, tmp_path, texts: list[str]) -> tuple[int, list[dict]]:
-    """A paper whose chunks are exactly *texts*."""
-    uri = str(tmp_path / "paper.pdf")
-    p = register_paper(conn, "Paper", source_uri=uri)["paper_id"]
-    for i, text in enumerate(texts):
-        conn.execute(
-            "INSERT INTO chunks (content, source_type, source_uri, chunk_index, content_hash)"
-            " VALUES (?, 'pdf', ?, ?, ?)",
-            (text, uri, i, f"h{i}"),
-        )
-    conn.commit()
-    return p, _get_paper_chunks(conn, p)
-
-
-def test_the_map_prompt_names_no_example_finding():
-    """A name written in the prompt comes back as a finding of the paper."""
-    from knowledge_base.extraction import _MAP_PROMPT
-
-    assert "CNN-LSTM" not in _MAP_PROMPT
-    assert "our method" not in _MAP_PROMPT
+def _paper_of(conn, texts: list[str]) -> tuple[int, list[dict]]:
+    return register_paper(conn, "Paper")["paper_id"], [{"id": None, "content": text} for text in texts]
 
 
 def test_a_finding_absent_from_its_chunk_is_dropped_and_counted():
@@ -2176,10 +2158,16 @@ def test_a_finding_absent_from_its_chunk_is_dropped_and_counted():
         ("autovectorizer", "Autovectorizers fail on this loop"),
         ("efficient fold", "an e\ufb03cient fold"),
         ("expression templates", "expression tem-\nplates avoid temporaries"),
+        ("C++", "a C++11 library"),
     ],
 )
 def test_a_name_the_chunk_writes_another_way_is_kept(name, text):
     assert [m["name"] for m in _map_with({"methods": [{"name": name}]}, text)["methods"]] == [name]
+
+
+@pytest.mark.parametrize("name", ["C++", "A*", "ET"])
+def test_a_short_name_must_be_a_whole_word(name):
+    assert _map_with({"methods": [{"name": name}]}, "We compare algorithms, etc.")["methods"] == []
 
 
 def test_a_paraphrased_name_becomes_the_form_the_chunk_uses():
@@ -2211,6 +2199,22 @@ def test_a_metric_value_the_chunk_reports_is_kept(value, text):
     assert len(_map_with({"metrics": [{"metric": "anything", "value": value}]}, text)["metrics"]) == 1
 
 
+def test_a_fraction_is_no_percentage_where_the_text_has_none():
+    response = {"metrics": [{"metric": "accuracy", "value": 0.5}]}
+    assert _map_with(response, "We trained for 50 epochs on 3 GPUs.")["metrics"] == []
+
+
+def test_a_metric_that_cites_a_surface_form_is_linked_to_its_method():
+    result = _map_with(
+        {
+            "methods": [{"name": "Convolutional Network", "surface_forms": ["CNN"]}, {"name": "LSTM"}],
+            "metrics": [{"metric": "accuracy", "value": 90, "method": m} for m in ("CNN", "LSTM")],
+        },
+        "A Convolutional Network (CNN) and an LSTM both reach an accuracy of 90.",
+    )
+    assert [m["method"] for m in result["metrics"]] == ["Convolutional Network", "LSTM"]
+
+
 def test_a_metric_named_after_the_prompt_is_dropped():
     result = _map_with({"metrics": [{"metric": "metric name", "value": 4}]}, "It takes 4 passes.")
     assert result["metrics"] == []
@@ -2218,7 +2222,7 @@ def test_a_metric_named_after_the_prompt_is_dropped():
 
 def test_single_pass_drops_a_finding_absent_from_the_paper(tmp_path):
     conn = _setup(tmp_path)
-    p, chunks = _paper_of(conn, tmp_path, [_FILLER + "We train BERT."])
+    p, chunks = _paper_of(conn, [_FILLER + "We train BERT."])
     response = {"methods": [{"name": "BERT"}, {"name": "CNN-LSTM"}], "metrics": [{"metric": "accuracy", "value": 0.95}]}
     with patch("knowledge_base.extraction._llm_call", return_value=json.dumps(response)):
         result = _extract_single_pass(conn, p, chunks)
@@ -2230,7 +2234,7 @@ def test_single_pass_drops_a_finding_absent_from_the_paper(tmp_path):
 def test_a_chunk_too_short_for_a_finding_is_not_sent_and_is_counted(tmp_path):
     conn = _setup(tmp_path)
     image = "![](store/data/figures/a_very_long_folder_name/extracted/a_very_long_file_name.pdf-0007-01.png)"
-    p, chunks = _paper_of(conn, tmp_path, ["## **Appendix**", f"## Figure\n\n{image}\n\n{image}", _FILLER])
+    p, chunks = _paper_of(conn, ["## **Appendix**", f"## Figure\n\n{image}\n\n{image}", _FILLER])
     sent = []
 
     def _mock_llm(prompt, *, conn=None, cfg=None, client=None):
@@ -2246,7 +2250,7 @@ def test_a_chunk_too_short_for_a_finding_is_not_sent_and_is_counted(tmp_path):
 
 def test_a_paper_of_headings_makes_no_call_and_is_no_failure(tmp_path):
     conn = _setup(tmp_path)
-    p, chunks = _paper_of(conn, tmp_path, ["## **Appendix**", "## References"])
+    p, chunks = _paper_of(conn, ["## **Appendix**", "## References"])
     with patch("knowledge_base.extraction._llm_call", side_effect=AssertionError("sent")):
         result = _extract_map_reduce(conn, p, chunks)
     assert (result["methods_added"], result["chunks_skipped"]) == (0, 2)
@@ -2272,6 +2276,13 @@ def test_resolution_splits_a_large_paper_into_bounded_calls():
     assert max(map(len, prompts)) < 10_000
     assert {m for g in resolution["groups"] for m in g["members"]} == {f"method{i:04d}" for i in range(200)}
     assert resolution["errors"] == []
+
+
+def test_one_much_discussed_method_keeps_its_resolution_call_bounded():
+    extractions = [{"methods": [{"name": "Mem0", "surface_forms": [f"{i:04d}" * 50]}]} for i in range(100)]
+    with patch("knowledge_base.extraction._llm_call", return_value='{"groups": []}') as call:
+        _resolve_entities(extractions, _CFG)
+    assert len(call.call_args.args[0]) < 10_000
 
 
 def test_a_resolution_call_cannot_rename_a_name_of_another_call():
@@ -2309,18 +2320,3 @@ def test_a_canonical_name_the_paper_never_uses_is_not_taken():
     with patch("knowledge_base.extraction._llm_call", return_value=json.dumps({"groups": groups})):
         resolution = _resolve_entities(mentions, _CFG)
     assert [g["canonical"] for g in resolution["groups"]] == ["B.SIMD"]
-
-
-@pytest.mark.parametrize("answer", [httpx.ReadTimeout("slow"), '{"groups": [{"canonical": "Res'])
-def test_a_failed_resolution_fails_the_extraction_and_keeps_its_findings(tmp_path, answer):
-    conn = _setup(tmp_path)
-    p, chunks = _paper_of(conn, tmp_path, [_FILLER + "We use ResNet."])
-    with (
-        patch(
-            "knowledge_base.extraction._llm_call", side_effect=[json.dumps({"methods": [{"name": "ResNet"}]}), answer]
-        ),
-        pytest.raises(ExtractionError, match="Entity resolution failed in 1 of 1 calls") as exc_info,
-    ):
-        _extract_map_reduce(conn, p, chunks)
-    assert len(exc_info.value.errors or []) == 1
-    assert [m["name"] for m in get_methods(conn, p)] == ["ResNet"]

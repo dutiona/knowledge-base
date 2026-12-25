@@ -36,10 +36,11 @@ stored, and `result.errors` holds one message per failed call. Submit the extrac
 A finding is stored only when its text holds it:
 
 - a **method or dataset** needs its name or one of its surface forms in the text, from the start of a word, whatever
-  the case, spacing and punctuation ("Sigma-Delta" matches "SigmaDelta"). The first form found there becomes its name,
-  and only the forms found there are stored.
-- a **metric** needs its value in the text, as written, as a percentage (0.95 for "95%") or with a k, M or B suffix.
-  Its name may be a paraphrase, since papers often write "91% lower response times", but not a name from the prompt.
+  the case, spacing and punctuation ("Sigma-Delta" matches "SigmaDelta"); a name of one or two letters must be a whole
+  word. The first form found there becomes its name, and only the forms found there are stored.
+- a **metric** needs its value in the text, as written, as a percentage (0.95 for "95" in a text that has a "%") or
+  with a k, M or B suffix. Its name may be a paraphrase, since papers often write "91% lower response times", but not a
+  name from the prompt.
 
 `ungrounded_dropped` in the result counts the findings that were dropped. Grounding removes inventions, not
 misreadings: a number read under the wrong table heading is still stored.
