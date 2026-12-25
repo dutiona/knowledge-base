@@ -10,7 +10,6 @@ from unittest.mock import patch
 import pytest
 
 from knowledge_base.db import (
-    get_active_chunk_strategy,
     get_active_space,
     get_connection,
     get_vec_table_name,
@@ -115,11 +114,6 @@ def test_get_active_space(tmp_path):
 def test_get_vec_table_name_default(tmp_path):
     conn = _setup(tmp_path)
     assert get_vec_table_name(conn) == "chunks_vec"
-
-
-def test_get_active_chunk_strategy_default(tmp_path):
-    conn = _setup(tmp_path)
-    assert get_active_chunk_strategy(conn) == "mechanical"
 
 
 def test_space_table_name():
