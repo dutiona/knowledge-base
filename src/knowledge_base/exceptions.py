@@ -51,13 +51,13 @@ class PdfParseError(KnowledgeBaseError):
 
 
 class ExtractionError(KnowledgeBaseError):
-    """LLM extraction or entity resolution failure."""
+    """LLM extraction, entity resolution or figure extraction failure."""
 
     def __init__(
         self,
         message: str,
         *,
-        errors: list[dict] | None = None,
+        errors: list[dict] | list[str] | None = None,
         raw: str | None = None,
     ) -> None:
         super().__init__(message)

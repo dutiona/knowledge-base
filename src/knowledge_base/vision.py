@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import cast
@@ -27,7 +27,7 @@ from PIL import Image
 
 from .embeddings import Cuts, _get_ollama_url
 from .db import bump_chunk_count, delete_chunks_cascade, get_vec_table_name
-from .exceptions import NotFoundError, ValidationError
+from .exceptions import ExtractionError, NotFoundError, ValidationError
 from .redact import scrub
 from .settings import VISION_VAR, switch_on
 from .utils import _sanitize_url, egress_client, error_text, loopback_opt_in, validate_base_url
@@ -102,7 +102,8 @@ class VisionResults:
 
     page_results: dict[int, list[dict]]
     errors: list[str]
-    pages_failed: int
+    failed_pages: set[int]  # pages with at least one failed call
+    all_failed: bool
     elapsed: float
 
 
@@ -1736,7 +1737,7 @@ def _dispatch_vision_calls(
 
     page_results: dict[int, list[dict]] = {}
     errors: list[str] = []
-    pages_failed = 0
+    failed_pages: set[int] = set()
 
     t_start = time.monotonic()
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -1815,7 +1816,7 @@ def _dispatch_vision_calls(
                         fig["_source_image"] = source_image_name
                 page_figures_by_region.setdefault(page_num, {})[region_idx] = figures
             except Exception as exc:
-                pages_failed += 1
+                failed_pages.add(page_num)
                 detail = error_text(exc)  # stored and logged: never httpx's own text (#662)
                 errors.append(f"Page {page_num} region {region_idx}: {detail}")
                 logger.warning(
@@ -1855,7 +1856,8 @@ def _dispatch_vision_calls(
     return VisionResults(
         page_results=page_results,
         errors=errors,
-        pages_failed=pages_failed,
+        failed_pages=failed_pages,
+        all_failed=0 < len(errors) == len(future_to_key),
         elapsed=elapsed,
     )
 
@@ -1906,7 +1908,7 @@ def _enrich_with_omniparser(
 
 
 def _figure_chunks_query(source_uri: str, pages: list[int] | None) -> tuple[str, tuple[str | int, ...]]:
-    """Build the SELECT that finds existing figure chunk ids for a scoped DELETE (#79).
+    """Build the SELECT that finds the existing figure chunks for a scoped DELETE (#79).
 
     Returns the bare SELECT SQL (no wrapping parens) plus its bound params. When
     *pages* is given, the chunk_index range for each page (encoded as
@@ -1928,9 +1930,36 @@ def _figure_chunks_query(source_uri: str, pages: list[int] | None) -> tuple[str,
         # page_filter is built from fixed internal SQL fragments
         # ("(chunk_index >= ? AND chunk_index < ?)" joined by " OR "); all values
         # flow through ? placeholders, never string interpolation.
-        sql = f"SELECT id FROM chunks WHERE source_uri = ? AND source_type = 'figure'{page_filter}"  # noqa: S608  # trusted internal identifier, not user input
+        sql = (
+            f"SELECT id, chunk_index, metadata FROM chunks WHERE source_uri = ? AND source_type = 'figure'{page_filter}"  # noqa: S608  # trusted internal identifier, not user input
+        )
         return sql, (source_uri, *page_params)
-    return "SELECT id FROM chunks WHERE source_uri = ? AND source_type = 'figure'", (source_uri,)
+    return (
+        "SELECT id, chunk_index, metadata FROM chunks WHERE source_uri = ? AND source_type = 'figure'",
+        (source_uri,),
+    )
+
+
+def _figure_page(chunk_index: int) -> int:
+    """The 0-based page a figure chunk's index encodes."""
+    return (chunk_index - _FIGURE_BASE) // _FIGS_PER_PAGE
+
+
+def _pages_to_keep(conn: sqlite3.Connection, source_uri: str, vision: VisionResults) -> set[int]:
+    """The pages whose stored figures this run must not replace (#699).
+
+    A page with a failed call keeps them, unless they are only captions stored in place of failed descriptions. A run
+    whose every call failed keeps them all, on the pages it did not look at too.
+    """
+    sql, params = _figure_chunks_query(source_uri, None)
+    keep: set[int] = set()
+    for row in conn.execute(sql, params):
+        page = _figure_page(row["chunk_index"])
+        layers = json.loads(row["metadata"] or "{}").get("enrichment_layers")
+        described = layers is None or "vision_llm" in layers
+        if vision.all_failed or (page in vision.failed_pages and described):
+            keep.add(page)
+    return keep
 
 
 def _persist_figures(
@@ -1941,8 +1970,12 @@ def _persist_figures(
     caption_map: CaptionMap,
     model: str,
     on_progress: Callable[[str], None] | None,
+    keep_pages: Collection[int] = (),
 ) -> int:
-    """Embed figures and persist to DB in an atomic transaction. Returns chunks_created."""
+    """Embed figures and persist to DB in an atomic transaction. Returns chunks_created.
+
+    The stored figures of *keep_pages* stay; the caller passes no result for those pages.
+    """
     # 8. Assemble unified content and collect for batch embedding
     if on_progress:
         on_progress("embedding figures...")
@@ -1995,7 +2028,9 @@ def _persist_figures(
         # Scoped DELETE (#79): select existing figure chunk ids for source_uri,
         # restricted to the given pages when provided.
         sql, params = _figure_chunks_query(source_uri, pages)
-        fig_chunk_ids = [r["id"] for r in conn.execute(sql, params).fetchall()]
+        fig_chunk_ids = [
+            r["id"] for r in conn.execute(sql, params).fetchall() if _figure_page(r["chunk_index"]) not in keep_pages
+        ]
         delete_chunks_cascade(conn, fig_chunk_ids)
 
         if all_figures:
@@ -2165,6 +2200,9 @@ def extract_figures(
 
     Thread-safe architecture: all SQLite access happens on the main thread.
     Vision API calls are dispatched to a thread pool.
+
+    A page with a failed call keeps its stored figures (``pages_kept``). When every call failed, no stored figure is
+    touched, the captions of pages that had none are stored, and ``ExtractionError`` reports the failure (#699).
     """
     config = _get_vision_config(conn)  # first: refuses while vision is off
 
@@ -2236,6 +2274,11 @@ def extract_figures(
         on_progress,
     )
 
+    # 7b. What a kept page's other calls found is dropped: it would double the figures that stay
+    keep_pages = _pages_to_keep(conn, ctx.source_uri, vision)
+    for page_num in keep_pages:
+        vision.page_results.pop(page_num, None)
+
     # 7c. Enrich with OmniParser OCR text
     omniparser_enriched = 0
     if omniparser_path:
@@ -2250,7 +2293,14 @@ def extract_figures(
         caption_map,
         config["model"],
         on_progress,
+        keep_pages,
     )
+    if vision.all_failed:
+        raise ExtractionError(
+            f"All {len(vision.errors)} vision calls failed; the stored figures were kept. First error:"
+            f" {vision.errors[0]}",
+            errors=vision.errors,
+        )
 
     # 11. Save rendered PNGs to disk, beside the DB they belong to (#391)
     _save_rendered_pngs(paper_id, rendered, mixed_rendered, base_dir=kb_data_dir(conn) / "figures")
@@ -2262,7 +2312,8 @@ def extract_figures(
 
     result = {
         "pages_processed": len(vision.page_results),
-        "pages_failed": vision.pages_failed,
+        "pages_failed": len(vision.errors),
+        "pages_kept": len(keep_pages),
         "figures_found": total_figures,
         "chunks_created": chunks_created,
         "extracted_images_processed": len(inputs.extracted_images),
