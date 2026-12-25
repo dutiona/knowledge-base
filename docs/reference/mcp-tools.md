@@ -283,7 +283,7 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 | `year`             | `int \| None`       | no       | `None`  | Publication year                                                 |
 | `venue`            | `str \| None`       | no       | `None`  | Conference or journal name                                       |
 | `doi`              | `str \| None`       | no       | `None`  | Digital Object Identifier                                        |
-| `bibtex`           | `str \| None`       | no       | `None`  | Raw BibTeX entry (stored as-is for export)                       |
+| `bibtex`           | `str \| None`       | no       | `None`  | Raw BibTeX entry, stored redacted for export                     |
 | `source_uri`       | `str \| None`       | no       | `None`  | Path of an already-ingested file to link chunks to this paper    |
 | `skip_auto_relate` | `bool`              | no       | `False` | If true, skip auto-scheduling similarity scan (for bulk imports) |
 

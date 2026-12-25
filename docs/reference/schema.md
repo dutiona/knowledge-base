@@ -699,8 +699,8 @@ Search observability: queries where the best result fell below a confidence thre
 | Column               | Type    | Constraints                         | Default           | Description                                            |
 | -------------------- | ------- | ----------------------------------- | ----------------- | ------------------------------------------------------ |
 | `id`                 | INTEGER | PRIMARY KEY AUTOINCREMENT           | --                | Error ID                                               |
-| `query`              | TEXT    | NOT NULL                            | --                | Normalized query text                                  |
-| `query_hash`         | TEXT    | NOT NULL                            | --                | SHA-256 of normalized query (for dedup/rate-limit)     |
+| `query`              | TEXT    | NOT NULL                            | --                | Normalized query text, redacted first (#610)           |
+| `query_hash`         | TEXT    | NOT NULL                            | --                | SHA-256 of `query` as stored (for dedup/rate-limit)    |
 | `top_score`          | REAL    | --                                  | --                | RRF score of the top result (NULL if no results)       |
 | `top_chunk_id`       | INTEGER | FK -> chunks(id) ON DELETE SET NULL | --                | Top result chunk (NULL if no results or chunk deleted) |
 | `error_type`         | TEXT    | NOT NULL, CHECK                     | --                | One of: `low_confidence`, `no_results`                 |

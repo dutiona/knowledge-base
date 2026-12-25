@@ -415,6 +415,7 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
 
     out, err = tmp_path / "stdout", tmp_path / "stderr"
     token = machine_token("laptop")
+    github = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
 
     def call(name: str, arguments: dict) -> httpx.Response:
@@ -440,6 +441,10 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
         # FastMCP logs the rejected argument's name and value in a traceback today; the whole-output
         # assertion below holds whether or not a later release keeps logging it.
         assert call("search_index", {"query": "q", "mode": "fts", token: token}).json()["result"]["isError"] is True
+        # A provider's token in a rejected value, after a line end its repr writes as two characters (#610).
+        size = err.stat().st_size
+        assert call("search_index", {"query": "q", "top_k": f"a\n{github}"}).json()["result"]["isError"] is True
+        assert "[REDACTED:github-pat]" in added_after(size, "[REDACTED:github-pat]")
         forged = "INFO knowledge_base.auth: machine desktop called 'search_index'"
         for name in (f"x\n{forged}", f"x\x00{forged}", "a" * 2000 + forged):
             call(name, {})
@@ -452,13 +457,54 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
             raise
 
     lines = err.read_text().split("\n")
-    assert sum(line.startswith("INFO knowledge_base.auth: machine laptop called 'search_index'") for line in lines) == 2
+    assert sum(line.startswith("INFO knowledge_base.auth: machine laptop called 'search_index'") for line in lines) == 3
     assert not any(line.startswith("INFO knowledge_base.auth: machine desktop") for line in lines)
     assert all(len(line) <= 2002 for line in lines)
     for path in (out, err):
         data = path.read_bytes()
         assert token.encode() not in data
+        assert github[4:16].encode() not in data
         assert b"\x00" not in data
+
+
+def test_the_stdio_process_logs_no_secret(tmp_path):
+    """FastMCP's own handler would print a rejected value as given: stdio logs through the same formatter (#610)."""
+    import json
+
+    github = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
+    hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
+    call = {"name": "search_index", "arguments": {"query": "q", "top_k": f"a\n{github}"}}
+    err = tmp_path / "stderr"
+    with (
+        err.open("wb") as stderr,
+        subprocess.Popen(  # noqa: S603, RUF100 -- trusted argv, as in _start_http_server
+            [sys.executable, "-m", "knowledge_base.server"],
+            env=dict(os.environ, KNOWLEDGE_BASE_DB=str(tmp_path / "kb.db")),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+        ) as child,
+    ):
+        assert child.stdin is not None and child.stdout is not None
+        try:
+            for message in (
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call},
+            ):
+                child.stdin.write(json.dumps(message).encode() + b"\n")
+                child.stdin.flush()
+                if "id" in message:
+                    answer = json.loads(child.stdout.readline())
+                    assert answer["id"] == message["id"] and answer["result"].get("isError", False) is (
+                        message["id"] == 2
+                    )
+            child.stdin.close()
+            assert child.wait(15) == 0
+        finally:
+            child.kill()
+    logged = err.read_text()
+    assert "[REDACTED:github-pat]" in logged and github[4:16] not in logged
 
 
 @pytest.mark.parametrize("var", ["KNOWLEDGE_BASE_VISION", "KNOWLEDGE_BASE_BROWSER"])

@@ -259,6 +259,36 @@ def test_the_formatter_redacts_every_token_shape():
     assert _format("ok %s", "me_[redacted]") == "WARNING lib: ok me_[redacted]"
 
 
+def test_the_formatter_redacts_every_known_secret():
+    """Not only machine tokens (#610), and also inside a quoted value, where a line end is written ``\\n``."""
+    github = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
+    for value in (github, f"first line\n{github}", f"\x1b{github}", f'"{github}"\\'):
+        for out in (
+            _format(value),
+            _format("%r", value),
+            _format("%r", repr(value)),
+            _format("x", exc=KeyError(value)),
+        ):
+            assert github[4:] not in out and "[REDACTED:github-pat]" in out, out
+    assert _format("token=%s", "a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6") == "WARNING lib: token=[REDACTED:hex-secret]"
+    assert _format("a\\nb C:\\new") == "WARNING lib: a\\nb C:\\new"  # nothing else changes
+
+
+@pytest.mark.parametrize("args", [("%d", "SECRET"), ("%s", "SECRET")], ids=["bad-arguments", "unsettled"])
+def test_a_record_that_cannot_be_redacted_is_withheld(monkeypatch, args):
+    """Raising would make ``logging`` print the raw message and arguments to stderr."""
+    from knowledge_base import auth
+    from knowledge_base.exceptions import KnowledgeBaseError
+
+    def unsettled(text):
+        raise KnowledgeBaseError("redaction did not settle")
+
+    if args[0] == "%s":
+        monkeypatch.setattr(auth, "scrub_quoted", unsettled)
+    out = _format(*args)
+    assert out.startswith("WARNING lib: record withheld") and "SECRET" not in out
+
+
 def test_the_formatter_keeps_one_record_per_line():
     out = _format("a\nINFO knowledge_base.auth: forged\rb\x00c\x1bd\x7fe\tf")
     first, second = out.split("\n")

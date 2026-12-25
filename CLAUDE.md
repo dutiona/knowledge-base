@@ -114,7 +114,7 @@ Read these when the task touches the corresponding area:
 - **Content-hash deduplication**: SHA-256 on chunk content prevents duplicate ingestion
 - **Thread-local connections**: each thread gets its own `sqlite3.Connection`, never shared
 - **Batched SQL**: IN-clause queries batched to stay under SQLite's 999 variable limit (`db.py:_batched_execute`)
-- **Redaction**: text stored as chunk content passes `redact.scrub()` before it is hashed or embedded; a new insert site needs a leak case in `tests/test_redact_paths.py`. `tests/fixtures/redaction-cases.jsonl` is shared byte for byte with memory-engine: change it only through a linked pair of PRs
+- **Redaction**: text stored as chunk content passes `redact.scrub()` before it is hashed or embedded, and so does free text stored in any other table; a new insert site needs a leak case in `tests/test_redact_paths.py`. `tests/fixtures/redaction-cases.jsonl` is shared byte for byte with memory-engine: change it only through a linked pair of PRs
 - **Map-reduce extraction**: short docs (<8000 chars) get single LLM call; longer docs split into per-chunk extraction then entity resolution
 
 ## Roadmap

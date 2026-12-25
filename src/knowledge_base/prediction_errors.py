@@ -11,6 +11,7 @@ import logging
 import sqlite3
 
 from .exceptions import NotFoundError
+from .redact import scrub
 from .search import SearchResult
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,8 @@ def _detect_and_log_inner(
         top_score = top.score
         top_chunk_id = top.chunk_id
 
+    # Before the hash, and before the lowercasing that would hide a case-sensitive prefix from the rules (#610).
+    query = scrub(query)
     qhash = _query_hash(query)
 
     # Rate limit: at most 1 per (query_hash, error_type, source_type_filter) per hour

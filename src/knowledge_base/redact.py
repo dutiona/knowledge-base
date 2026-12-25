@@ -31,7 +31,7 @@ import regex
 
 from .exceptions import KnowledgeBaseError
 
-__all__ = ["TOKEN_SHAPE", "findings", "link_extents", "redact", "redact_json", "scrub"]
+__all__ = ["TOKEN_SHAPE", "findings", "link_extents", "redact", "redact_json", "scrub", "scrub_quoted"]
 
 #: ``me_`` followed by 32 base62 characters (ADR-0020 §4).
 TOKEN_SHAPE = "me_[0-9A-Za-z]{32}"  # noqa: S105 -- a pattern, not a secret
@@ -358,6 +358,10 @@ def _collect(text: str) -> _Spans:
 def redact(text: str) -> tuple[str, list[str]]:
     """One pass: ``text`` with each match replaced by ``[REDACTED:<rule>]``, and the rules in text order."""
     spans = _collect(text)
+    return _replaced(text, spans), list(spans.rules)
+
+
+def _replaced(text: str, spans: _Spans) -> str:
     out: list[str] = []
     cursor = 0
     for start, end, rule in zip(spans.starts, spans.ends, spans.rules, strict=True):
@@ -365,7 +369,7 @@ def redact(text: str) -> tuple[str, list[str]]:
         out.append(f"[REDACTED:{rule}]")
         cursor = end
     out.append(text[cursor:])
-    return "".join(out), list(spans.rules)
+    return "".join(out)
 
 
 def redact_in_context(text: str, contexts: Iterable[tuple[str, str]]) -> tuple[str, list[str]]:
@@ -421,6 +425,19 @@ def scrub(text: str) -> str:
             return text
         text = again
     raise KnowledgeBaseError("redaction did not settle; nothing was stored")
+
+
+_ESCAPE = regex.compile(r"\\+(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[abfnrtv0'\"/])")
+
+
+def scrub_quoted(text: str) -> str:
+    """:func:`scrub` for text that quotes other text: a log line holding a ``repr``, an LLM's raw JSON.
+
+    There a line end is written ``\\n``, whose letter hides the word boundary the prefix rules need, so the text is read
+    once more with each escape sequence as blanks, position for position.
+    """
+    text = scrub(text)
+    return _replaced(text, _collect(_ESCAPE.sub(lambda m: " " * len(m[0]), text)))
 
 
 _WORD_CHAR = regex.compile(rf"[{_ALNUM}_]")

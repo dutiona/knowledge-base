@@ -227,11 +227,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         except KnowledgeBaseError as exc:
             print(f"knowledge-base: {exc}", file=sys.stderr)
             sys.exit(78)
+        log_to_stderr()
         if app is None:
             mcp.run(transport="stdio")
             return
         host, port = args.http
-        log_to_stderr()
         http = uvicorn.Server(uvicorn_config(app, host, port))
         http.run()
         if not http.started:  # run() returns normally after a failed startup; uvicorn's own CLI exits 3 here
