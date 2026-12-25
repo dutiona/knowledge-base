@@ -34,7 +34,7 @@ def submit_job(
     If a pending/running job already exists for the same (paper_id, job_type),
     returns the existing job_id instead of creating a duplicate.
     """
-    params_json = json.dumps(params or {}, sort_keys=True)
+    params_json = json.dumps(redact_json(params or {}), sort_keys=True)
 
     # Extract DB path from connection so the worker uses the same database
     db_path = _get_db_path(conn)
@@ -208,10 +208,10 @@ class _JobWorker:
             if exc.errors:
                 result_data["errors"] = exc.errors
             if exc.raw:
-                result_data["raw"] = scrub_quoted(exc.raw)
+                result_data["raw"] = exc.raw
             conn.execute(
                 "UPDATE jobs SET status = 'failed', error = ?, result = ?, completed_at = datetime('now') WHERE id = ?",
-                (detail, json.dumps(redact_json(result_data)), job_id),
+                (detail, json.dumps(redact_json(result_data, scrub_quoted)), job_id),
             )
             conn.commit()
             logger.error("Job %d failed: %s", job_id, detail)

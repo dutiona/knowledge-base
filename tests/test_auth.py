@@ -8,7 +8,7 @@ import pytest
 
 from knowledge_base.auth import TokenTable
 from knowledge_base.exceptions import ValidationError
-from tests.conftest import machine_token, token_line
+from tests.conftest import GITHUB_TOKEN, machine_token, token_line
 
 ADR_VECTOR = "f7ca4ebc8eb419b37dea09411716d9aa5506b9e5572f1a5e8b3170e815ee13aa"
 
@@ -261,7 +261,7 @@ def test_the_formatter_redacts_every_token_shape():
 
 def test_the_formatter_redacts_every_known_secret():
     """Not only machine tokens (#610), and also inside a quoted value, where a line end is written ``\\n``."""
-    github = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
+    github = GITHUB_TOKEN
     for value in (github, f"first line\n{github}", f"\x1b{github}", f'"{github}"\\'):
         for out in (
             _format(value),
@@ -283,8 +283,7 @@ def test_a_record_that_cannot_be_redacted_is_withheld(monkeypatch, args):
     def unsettled(text):
         raise KnowledgeBaseError("redaction did not settle")
 
-    if args[0] == "%s":
-        monkeypatch.setattr(auth, "scrub_quoted", unsettled)
+    monkeypatch.setattr(auth, "scrub_quoted", unsettled)
     out = _format(*args)
     assert out.startswith("WARNING lib: record withheld") and "SECRET" not in out
 

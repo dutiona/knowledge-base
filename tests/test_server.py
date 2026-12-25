@@ -19,7 +19,7 @@ import pytest
 from fastmcp import FastMCP
 
 from knowledge_base import server
-from tests.conftest import token_line
+from tests.conftest import GITHUB_TOKEN, token_line
 
 # The full tool surface, grouped by the route module that registers it. Keeping
 # the groups explicit makes a dropped mount point obvious: a missing route shows
@@ -415,7 +415,6 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
 
     out, err = tmp_path / "stdout", tmp_path / "stderr"
     token = machine_token("laptop")
-    github = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
 
     def call(name: str, arguments: dict) -> httpx.Response:
@@ -443,7 +442,7 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
         assert call("search_index", {"query": "q", "mode": "fts", token: token}).json()["result"]["isError"] is True
         # A provider's token in a rejected value, after a line end its repr writes as two characters (#610).
         size = err.stat().st_size
-        assert call("search_index", {"query": "q", "top_k": f"a\n{github}"}).json()["result"]["isError"] is True
+        assert call("search_index", {"query": "q", "top_k": f"a\n{GITHUB_TOKEN}"}).json()["result"]["isError"] is True
         assert "[REDACTED:github-pat]" in added_after(size, "[REDACTED:github-pat]")
         forged = "INFO knowledge_base.auth: machine desktop called 'search_index'"
         for name in (f"x\n{forged}", f"x\x00{forged}", "a" * 2000 + forged):
@@ -463,48 +462,27 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
     for path in (out, err):
         data = path.read_bytes()
         assert token.encode() not in data
-        assert github[4:16].encode() not in data
+        assert GITHUB_TOKEN[4:16].encode() not in data
         assert b"\x00" not in data
 
 
 def test_the_stdio_process_logs_no_secret(tmp_path):
     """FastMCP's own handler would print a rejected value as given: stdio logs through the same formatter (#610)."""
-    import json
+    from fastmcp import Client
+    from fastmcp.client.transports import StdioTransport
 
-    github = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
-    hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
-    call = {"name": "search_index", "arguments": {"query": "q", "top_k": f"a\n{github}"}}
     err = tmp_path / "stderr"
-    with (
-        err.open("wb") as stderr,
-        subprocess.Popen(  # noqa: S603, RUF100 -- trusted argv, as in _start_http_server
-            [sys.executable, "-m", "knowledge_base.server"],
-            env=dict(os.environ, KNOWLEDGE_BASE_DB=str(tmp_path / "kb.db")),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=stderr,
-        ) as child,
-    ):
-        assert child.stdin is not None and child.stdout is not None
-        try:
-            for message in (
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello},
-                {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call},
-            ):
-                child.stdin.write(json.dumps(message).encode() + b"\n")
-                child.stdin.flush()
-                if "id" in message:
-                    answer = json.loads(child.stdout.readline())
-                    assert answer["id"] == message["id"] and answer["result"].get("isError", False) is (
-                        message["id"] == 2
-                    )
-            child.stdin.close()
-            assert child.wait(15) == 0
-        finally:
-            child.kill()
+    env = dict(os.environ, KNOWLEDGE_BASE_DB=str(tmp_path / "kb.db"))
+    transport = StdioTransport(sys.executable, ["-m", "knowledge_base.server"], env=env, keep_alive=False, log_file=err)
+
+    async def rejected_call() -> bool:
+        async with Client(transport) as client:
+            answer = await client.call_tool_mcp("search_index", {"query": "q", "top_k": f"a\n{GITHUB_TOKEN}"})
+            return answer.isError
+
+    assert asyncio.run(rejected_call())
     logged = err.read_text()
-    assert "[REDACTED:github-pat]" in logged and github[4:16] not in logged
+    assert "[REDACTED:github-pat]" in logged and GITHUB_TOKEN[4:16] not in logged
 
 
 @pytest.mark.parametrize("var", ["KNOWLEDGE_BASE_VISION", "KNOWLEDGE_BASE_BROWSER"])

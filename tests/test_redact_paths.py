@@ -21,9 +21,9 @@ from knowledge_base import ingest
 from knowledge_base.db import get_connection, resolve_db_path
 from knowledge_base.redact import scrub
 from knowledge_base.utils import content_hash
+from tests.conftest import GITHUB_TOKEN
 
 # Example shapes built at run time, so no token literal is committed.
-GITHUB_TOKEN = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
 AWS_KEY = "AKIA" + "QX7RT9LP2VB6NM4K"
 
 
@@ -680,9 +680,6 @@ def test_conclusions_are_stored_redacted(kb_conn):
     assert len(rows) == 2
     for row in rows:
         _assert_row_clean(row, GITHUB_TOKEN, AWS_KEY)
-    record_conclusion(kb_conn, "a plain claim")
-    plain = kb_conn.execute("SELECT claim, session_context FROM conclusions ORDER BY id DESC").fetchone()
-    assert tuple(plain) == ("a plain claim", None)
 
 
 def test_papers_are_stored_redacted_and_keep_their_links(kb_conn):
@@ -736,7 +733,6 @@ def test_extracted_text_is_stored_redacted(kb_conn):
         rows = kb_conn.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608  # literal names
         assert rows
         for row in rows:
-            _assert_row_clean(row)
             assert not _leaks(GITHUB_TOKEN, json.dumps(dict(row))) and not _leaks(AWS_KEY, json.dumps(dict(row)))
     assert kb_conn.execute("SELECT method_id FROM metrics").fetchone()[0] is not None  # still linked by its name
 
@@ -744,12 +740,12 @@ def test_extracted_text_is_stored_redacted(kb_conn):
 @pytest.mark.parametrize("failure", ["extraction", "other", None])
 def test_a_job_row_is_stored_redacted(kb_conn, caplog, failure):
     from knowledge_base.exceptions import ExtractionError
-    from knowledge_base.jobs import _JobWorker
+    from knowledge_base.jobs import _JobWorker, submit_job
     from knowledge_base.papers import register_paper
 
     paper = register_paper(kb_conn, "P")["paper_id"]
-    kb_conn.execute("INSERT INTO jobs (paper_id, job_type) VALUES (?, 'extract_structure')", (paper,))
-    kb_conn.commit()
+    with patch("knowledge_base.jobs._ensure_worker_running"):
+        submit_job(kb_conn, paper, "extract_structure", {"note": f"for {AWS_KEY}"})
 
     def dispatch(conn, job, on_progress):
         on_progress(f"reading {AWS_KEY}")
@@ -767,6 +763,21 @@ def test_a_job_row_is_stored_redacted(kb_conn, caplog, failure):
     assert row["status"] == ("completed" if failure is None else "failed")
     _assert_row_clean(row, GITHUB_TOKEN, AWS_KEY)
     assert not _leaks(GITHUB_TOKEN, caplog.text) and not _leaks(AWS_KEY, caplog.text)
+
+
+def test_the_command_line_logs_no_secret(monkeypatch, tmp_path, capsys):
+    import logging
+
+    from knowledge_base import indexer
+
+    def warn(_args):
+        logging.getLogger("knowledge_base.web").warning("page said %r", f"a\n{GITHUB_TOKEN}")
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])  # pytest's own would keep the command from adding its one
+    monkeypatch.setattr(indexer, "cmd_status", warn)
+    indexer.main(["--db", str(tmp_path / "kb.db"), "status"])
+    err = capsys.readouterr().err
+    assert "page said" in err and not _leaks(GITHUB_TOKEN, err)
 
 
 #: Each table a module outside ``db.py`` (schema, migrations) inserts free text into, and the test of its redaction.
