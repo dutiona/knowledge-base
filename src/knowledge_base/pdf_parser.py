@@ -1,0 +1,174 @@
+"""Parse a PDF in child processes that a memory ceiling and a time limit bound (#687).
+
+pymupdf4llm keeps about 20 MB a page until its call returns, so a document is parsed a slice of pages at a time, each
+slice in its own child. The limits are enforced from this side: MuPDF holds the GIL, so a thread of the child could
+not run, and macOS ignores ``RLIMIT_AS``. The calling process never loads the parser.
+
+``python -m knowledge_base.pdf_parser`` is the child.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import logging
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, cast
+
+from .exceptions import PdfParseError
+
+logger = logging.getLogger(__name__)
+
+PAGES_PER_CHILD = 20
+MEMORY_LIMIT_MB = 3072
+TIME_LIMIT_S = 600  # a slice of OCR pages can take minutes
+
+_POLL_S = 0.05
+_RUSAGE_INFO_V0 = 0
+_PHYS_FOOTPRINT = 9  # index in rusage_info_v0 read as uint64: a 16-byte uuid, then ri_phys_footprint is the 8th field
+
+# FastMCP runs tool calls in threads: the ceiling bounds the host only while one child runs at a time.
+_one_child = threading.Lock()
+
+
+def parse_pdf(path: Path, image_dir: Path | None = None) -> list[tuple[int | None, str]]:
+    """The ``(page number, markdown)`` of every page of *path*, its figures written to *image_dir*.
+
+    When pymupdf4llm is missing or refuses the document, every page is its flat text instead, numbered ``None``.
+    Raises :class:`PdfParseError`, naming the file, when a slice breaks a limit or the parser fails.
+    """
+    pages, refusal = _parse(path, "markdown", image_dir)
+    if refusal is not None:
+        logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", refusal)
+        pages, _ = _parse(path, "flat", None)
+    return pages
+
+
+def _parse(path: Path, mode: str, image_dir: Path | None) -> tuple[list[tuple[int | None, str]], str | None]:
+    """The pages of *path*, or why pymupdf4llm refused it."""
+    pages: list[tuple[int | None, str]] = []
+    first, page_count = 0, 1  # the first child reports the real count
+    while first < page_count:
+        part = _run_child(path, mode, first, image_dir)
+        if "refusal" in part:
+            return [], part["refusal"]
+        page_count = part["page_count"]
+        pages += [(number, text) for number, text in part["pages"]]
+        first += PAGES_PER_CHILD
+    return pages, None
+
+
+def _run_child(path: Path, mode: str, first: int, image_dir: Path | None) -> dict[str, Any]:
+    """Parse the slice of *path* that starts at the 0-based page *first*, in one watched child."""
+    where = f"{path}: the slice of the PDF from page {first + 1}"
+    with _one_child, tempfile.TemporaryDirectory(prefix="kb-pdf-") as tmp:
+        out, err = Path(tmp) / "pages.json", Path(tmp) / "stderr"
+        # -P keeps the working directory off the child's import path.
+        argv = [sys.executable, "-P", "-m", __name__, mode, str(path), str(first), str(PAGES_PER_CHILD), str(out)]
+        if image_dir is not None:
+            argv.append(str(image_dir))
+        with err.open("wb") as stderr:
+            child = subprocess.Popen(  # noqa: S603  # trusted argv, no shell
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr
+            )
+        try:
+            broken = _watch(child)
+        finally:
+            child.kill()
+            child.wait()
+        if broken is not None:
+            raise PdfParseError(f"{where} {broken}")
+        if child.returncode != 0:
+            said = err.read_text(errors="replace").strip().splitlines()
+            raise PdfParseError(f"{where} failed: {said[-1] if said else f'the parser exited {child.returncode}'}")
+        return json.loads(out.read_text())
+
+
+def _watch(child: subprocess.Popen) -> str | None:
+    """Wait for *child* to exit; what it did wrong if it must be killed instead."""
+    deadline = time.monotonic() + TIME_LIMIT_S
+    while child.poll() is None:
+        used = _memory_mb(child.pid)
+        if used is None:  # it is exiting, or nothing bounds it
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                return "cannot be bounded: the parser's memory is unreadable"
+        elif used > MEMORY_LIMIT_MB:
+            return f"exceeded the parser's memory limit of {MEMORY_LIMIT_MB} MB"
+        elif time.monotonic() > deadline:
+            return f"exceeded the parser's time limit of {TIME_LIMIT_S} s"
+        time.sleep(_POLL_S)
+    return None
+
+
+def _memory_mb(pid: int) -> float | None:
+    """What *pid* costs the host, compressed and swapped pages included; None when it cannot be read."""
+    if sys.platform == "darwin":
+        info = (ctypes.c_uint64 * 16)()
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        if libproc.proc_pid_rusage(pid, _RUSAGE_INFO_V0, ctypes.byref(info)) != 0:
+            return None
+        return info[_PHYS_FOOTPRINT] / 2**20
+    try:
+        lines = Path(f"/proc/{pid}/status").read_text().splitlines()
+    except OSError:
+        return None
+    kib = [int(line.split()[1]) for line in lines if line.startswith(("VmRSS:", "VmSwap:"))]
+    return sum(kib) / 2**10 if kib else None  # a zombie has neither line
+
+
+def _markdown_pages(path: str, wanted: range, image_dir: str | None) -> list[tuple[int, str]]:
+    import pymupdf4llm
+
+    if image_dir:
+        Path(image_dir).mkdir(parents=True, exist_ok=True)
+    # With page_chunks=True, to_markdown returns a list of per-page dicts
+    # (the stub annotates it as str), so narrow to the documented shape.
+    chunks = cast(
+        "list[dict[str, Any]]",
+        pymupdf4llm.to_markdown(
+            path,
+            pages=list(wanted),
+            write_images=image_dir is not None,
+            image_path=image_dir or "",
+            image_format="png",
+            page_chunks=True,
+            force_text=True,
+        ),
+    )
+    pages = []
+    for index, chunk in zip(wanted, chunks, strict=True):
+        meta = chunk.get("metadata", {})
+        pages.append((meta.get("page_number") or meta.get("page") or index + 1, chunk["text"]))
+    return pages
+
+
+def main() -> None:
+    # The kernel ends this process at the limit even when the parent that watches it is gone.
+    signal.alarm(TIME_LIMIT_S + 5)
+    mode, path, first, count, out, *image_dir = sys.argv[1:]
+
+    import fitz  # pymupdf
+
+    with fitz.open(path) as doc:
+        page_count = doc.page_count
+        wanted = range(int(first), min(int(first) + int(count), page_count))
+        flat = [(None, doc[i].get_text()) for i in wanted] if mode == "flat" else []
+    result: dict[str, Any] = {"page_count": page_count, "pages": flat}
+    if mode == "markdown" and wanted:
+        try:
+            result["pages"] = _markdown_pages(path, wanted, image_dir[0] if image_dir else None)
+        except (ImportError, RuntimeError, OSError) as exc:
+            result = {"refusal": f"{type(exc).__name__}: {exc}"}
+    Path(out).write_text(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

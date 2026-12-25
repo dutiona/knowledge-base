@@ -224,6 +224,20 @@ def test_cmd_ingest_directory(tmp_path, capsys):
     assert sources == 2
 
 
+def test_cmd_ingest_directory_reports_a_failed_file(tmp_path, capsys):
+    """One file's failure is printed even in quiet mode, and the command exits non-zero after the others."""
+    conn, _db_path = _setup(tmp_path)
+    conn.close()
+    results = [
+        {"file": "a.pdf", "chunks_added": 0, "chunks_skipped": 0, "error": "a.pdf exceeded a limit"},
+        {"file": "b.pdf", "chunks_added": 2, "chunks_skipped": 0},
+    ]
+    args = _make_args(tmp_path, path=str(tmp_path), source_type=None, session_id=None, quiet=True)
+    with patch("knowledge_base.ingest.ingest_directory", return_value=results), pytest.raises(SystemExit, match="1"):
+        cmd_ingest(args)
+    assert json.loads(capsys.readouterr().err) == {"error": "1 of 2 files failed", "details": results[:1]}
+
+
 def test_cmd_ingest_nonexistent(tmp_path):
     _setup(tmp_path)
     args = _make_args(tmp_path, path=str(tmp_path / "nope.md"), source_type=None, session_id=None)

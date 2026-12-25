@@ -83,6 +83,7 @@ def test_ingest_directory_aggregates_per_file_results(kb_conn, tmp_path):
         {"file": "a.md", "chunks_added": 5, "chunks_skipped": 2},
         {"file": "b.md", "chunks_added": 3, "chunks_skipped": 0},
         {"file": "c.md", "chunks_added": 0, "chunks_skipped": 4},
+        {"file": "d.pdf", "chunks_added": 0, "chunks_skipped": 0, "error": "d.pdf exceeded a limit"},
     ]
 
     with (
@@ -99,7 +100,7 @@ def test_ingest_directory_aggregates_per_file_results(kb_conn, tmp_path):
     args, _ = mock_dir.call_args
     assert args[0] is kb_conn
     assert args[1] == d.resolve()
-    assert result["files_processed"] == 3
+    assert (result["files_processed"], result["files_failed"]) == (4, 1)
     assert result["chunks_added"] == 8  # 5 + 3 + 0
     assert result["chunks_skipped"] == 6  # 2 + 0 + 4
     assert result["details"] == per_file

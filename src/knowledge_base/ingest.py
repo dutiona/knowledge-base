@@ -9,10 +9,8 @@ import os
 import re
 import shutil
 import sqlite3
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, cast
-
-import fitz  # pymupdf
 
 from .chunking import (
     CHUNK_OVERLAP,
@@ -36,8 +34,9 @@ from .migrate import _main_db_path
 from .redact import redact_json, scrub
 from .embed_swap import declared_provider_config, record_truncation, space_embedder
 from .embeddings import Cuts, split_inputs
-from .exceptions import NotFoundError, ValidationError
+from .exceptions import NotFoundError, PdfParseError, ValidationError
 from .folder_summaries import drop_summary, update_folder_summary
+from .pdf_parser import parse_pdf
 from .utils import content_hash as _content_hash
 from .utils import without_userinfo
 
@@ -258,16 +257,6 @@ def _get_chunk_strategy(conn: sqlite3.Connection) -> str:
     return row["value"] if row else "mechanical"
 
 
-def _extract_pdf_text(path: Path) -> str:
-    """Flat text extraction — fallback when pymupdf4llm is unavailable."""
-    doc = fitz.open(str(path))
-    pages = []
-    for page in doc:
-        pages.append(scrub(cast("str", page.get_text())))  # "text" mode returns a str; the stub says more
-    doc.close()
-    return "\n\n".join(pages)
-
-
 def pdf_image_dir(path: Path, conn: sqlite3.Connection | None = None) -> Path:
     """Content-hash keyed directory for extracted images.
 
@@ -285,48 +274,38 @@ def pdf_image_dir(path: Path, conn: sqlite3.Connection | None = None) -> Path:
 
 
 def _extract_pdf_markdown(path: Path, image_dir: Path | None = None) -> tuple[str, dict[int, int]]:
-    """Extract structured markdown from a PDF using pymupdf4llm.
+    """The redacted markdown of a PDF and its page map: the offset at which each page starts, to its number.
 
-    Returns (markdown_text, page_map) where page_map maps char offsets
-    in the returned string to page numbers. Falls back to
-    _extract_pdf_text() on ImportError or RuntimeError.
+    The map is empty when the parser fell back to flat text, whose pages carry no number.
     """
+    page_map: dict[int, int] = {}
+    offset = 0
+    texts = []
+    for number, raw in parse_pdf(path, image_dir):
+        # Redact each page before its length moves the next offset, so page_map stays exact.
+        page_text = scrub(raw)
+        if number is not None:
+            page_map[offset] = number
+        texts.append(page_text)
+        offset += len(page_text) + len(_PAGE_SEPARATOR)
+    return _PAGE_SEPARATOR.join(texts), page_map
+
+
+def _extract_pdf(path: Path, image_dir: Path) -> tuple[str, dict[int, int]]:
+    """:func:`_extract_pdf_markdown` into a fresh *image_dir*; a failure leaves the figures of an earlier ingest."""
+    earlier = image_dir.with_name(f"{image_dir.name}.earlier")
+    if image_dir.exists():
+        shutil.rmtree(earlier, ignore_errors=True)
+        image_dir.rename(earlier)
     try:
-        import pymupdf4llm
-    except ImportError:
-        logger.warning("pymupdf4llm not available, falling back to flat extraction")
-        return _extract_pdf_text(path), {}
-    try:
-        if image_dir:
-            image_dir.mkdir(parents=True, exist_ok=True)
-        # With page_chunks=True, to_markdown returns a list of per-page dicts
-        # (the stub annotates it as str), so narrow to the documented shape.
-        pages = cast(
-            "list[dict[str, Any]]",
-            pymupdf4llm.to_markdown(
-                str(path),
-                write_images=image_dir is not None,
-                image_path=str(image_dir) if image_dir else "",
-                image_format="png",
-                page_chunks=True,
-                force_text=True,
-            ),
-        )
-        page_map: dict[int, int] = {}
-        offset = 0
-        texts = []
-        for pno, p in enumerate(pages):
-            meta = p.get("metadata", {})
-            page_num = meta.get("page_number") or meta.get("page") or pno + 1
-            # Redact each page before its length moves the next offset, so page_map stays exact.
-            page_text = scrub(p["text"])
-            page_map[offset] = page_num
-            texts.append(page_text)
-            offset += len(page_text) + len(_PAGE_SEPARATOR)
-        return _PAGE_SEPARATOR.join(texts), page_map
-    except (RuntimeError, OSError) as exc:
-        logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", exc)
-        return _extract_pdf_text(path), {}
+        extracted = _extract_pdf_markdown(path, image_dir=image_dir)
+    except BaseException:
+        shutil.rmtree(image_dir, ignore_errors=True)
+        if earlier.exists():
+            earlier.rename(image_dir)
+        raise
+    shutil.rmtree(earlier, ignore_errors=True)
+    return extracted
 
 
 def _extract_markdown_text(path: Path) -> str:
@@ -361,9 +340,7 @@ def _file_chunks(conn: sqlite3.Connection, path: Path, source_type: str) -> tupl
 
     if source_type == "pdf":
         image_dir = pdf_image_dir(path, conn)
-        if image_dir.exists():
-            shutil.rmtree(image_dir)
-        text, page_map = _extract_pdf_markdown(path, image_dir=image_dir)
+        text, page_map = _extract_pdf(path, image_dir)
     else:
         text = _extract_markdown_text(path)
         page_map: dict[int, int] = {}
@@ -414,10 +391,8 @@ def _file_chunks(conn: sqlite3.Connection, path: Path, source_type: str) -> tupl
                 split.append((piece, pages, [name for at, name in refs if start <= at < end]))
                 start = end
         try:
-            import pymupdf4llm
-
-            extractor_tag = f"pymupdf4llm@{pymupdf4llm.__version__}"
-        except (ImportError, AttributeError):
+            extractor_tag = f"pymupdf4llm@{version('pymupdf4llm')}"
+        except PackageNotFoundError:
             extractor_tag = "pymupdf4llm"
         items = []
         for i, (chunk_text, chunk_pages, images) in enumerate(split):
@@ -795,7 +770,13 @@ def ingest_directory(
     affected_folders: set[str] = set()
     for f in sorted(directory.rglob("*")):
         if f.is_file() and f.suffix.lower() in extensions:
-            result = ingest_file(conn, f, session_id=session_id, _skip_folder_summary=True)
+            try:
+                result = ingest_file(conn, f, session_id=session_id, _skip_folder_summary=True)
+            except PdfParseError as exc:  # the document's own failure: the next file is ingested (#687)
+                logger.warning("%s", exc)
+                source_uri = f.resolve().as_posix()
+                results.append({"file": source_uri, "chunks_added": 0, "chunks_skipped": 0, "error": str(exc)})
+                continue
             results.append(result)
             affected_folders.add(f.resolve().parent.as_posix())
 

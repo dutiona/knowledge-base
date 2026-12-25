@@ -9,11 +9,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
-import sys
 from contextlib import nullcontext
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-import fitz
 import httpx
 import pytest
 
@@ -107,13 +105,6 @@ def test_documents_identical_after_redaction_store_one_chunk(kb_conn, stub_docum
     assert (first["chunks_added"], second["chunks_added"], second["chunks_skipped"]) == (1, 0, 1)
 
 
-def _pdf_module(pages: list[dict]) -> MagicMock:
-    module = MagicMock()
-    module.__version__ = "1.27.2.1"
-    module.to_markdown.return_value = pages
-    return module
-
-
 def test_file_ingest_redacts_markdown_code_and_pdf(kb_conn, stub_document_embedder, tmp_path):
     md = tmp_path / "deploy.md"
     md.write_text(_document(GITHUB_TOKEN))
@@ -121,10 +112,10 @@ def test_file_ingest_redacts_markdown_code_and_pdf(kb_conn, stub_document_embedd
     code.write_text(f'API_KEY = "{GITHUB_TOKEN}"\n\n\ndef region():\n    return "eu-west-1"\n')
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
-    pages = [{"metadata": {"page": 1}, "text": f"## Setup\nThe key is {AWS_KEY}.\n"}]
+    pages = [(1, f"## Setup\nThe key is {AWS_KEY}.\n")]
     ingest.ingest_file(kb_conn, md)
     ingest.ingest_file(kb_conn, code)
-    with patch.dict(sys.modules, {"pymupdf4llm": _pdf_module(pages)}):
+    with patch.object(ingest, "parse_pdf", return_value=pages):
         ingest.ingest_file(kb_conn, pdf, source_type="pdf")
     _assert_clean(kb_conn, stub_document_embedder, GITHUB_TOKEN, AWS_KEY)
     names = [json.loads(r["metadata"]).get("name") for r in kb_conn.execute("SELECT metadata FROM chunks")]
@@ -132,12 +123,8 @@ def test_file_ingest_redacts_markdown_code_and_pdf(kb_conn, stub_document_embedd
 
 
 def test_flat_pdf_fallback_is_redacted(tmp_path):
-    pdf = tmp_path / "flat.pdf"
-    doc = fitz.open()
-    doc.new_page().insert_text((72, 72), f"The key is {AWS_KEY} here")
-    doc.save(str(pdf))
-    doc.close()
-    text = ingest._extract_pdf_text(pdf)
+    with patch.object(ingest, "parse_pdf", return_value=[(None, f"The key is {AWS_KEY} here")]):
+        text, _page_map = ingest._extract_pdf_markdown(tmp_path / "flat.pdf")
     assert "[REDACTED:aws-access-key]" in text
     assert not _leaks(AWS_KEY, text)
 
@@ -146,8 +133,8 @@ def test_pdf_page_map_counts_redacted_text(tmp_path):
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
     page1 = f"## Setup\nThe key is {AWS_KEY}.\n"
-    pages = [{"metadata": {"page": 1}, "text": page1}, {"metadata": {"page": 2}, "text": "## Results\nGood.\n"}]
-    with patch.dict(sys.modules, {"pymupdf4llm": _pdf_module(pages)}):
+    pages = [(1, page1), (2, "## Results\nGood.\n")]
+    with patch.object(ingest, "parse_pdf", return_value=pages):
         text, page_map = ingest._extract_pdf_markdown(pdf)
     assert page_map == {0: 1, len(scrub(page1)) + 2: 2}
     assert text[len(scrub(page1)) + 2 :].startswith("## Results")
