@@ -1334,6 +1334,24 @@ def test_extract_figures_per_page_error(mock_vision, mock_embed, tmp_path):
     assert result["figures_found"] == 1
 
 
+@patch("knowledge_base.vision._embed_with_config")
+@patch("knowledge_base.vision._vision_call")
+def test_a_failed_vision_call_never_names_its_endpoint(mock_vision, mock_embed, tmp_path, caplog):
+    """httpx puts the URL in a status error's text, and a job stores these errors as its result (#662)."""
+    import httpx
+
+    from knowledge_base.vision import extract_figures
+
+    request = httpx.Request("POST", "http://vision.example.test/api/chat")
+    mock_vision.side_effect = httpx.HTTPStatusError(
+        f"Server error for url '{request.url}'", request=request, response=httpx.Response(500, request=request)
+    )
+    conn, paper_id, _ = _setup_paper_with_pdf(tmp_path, ["Page 0 with Figure 1: test"])
+    result = extract_figures(conn, paper_id=paper_id, pages=[0])
+    assert result["errors"] == ["Page 0 region None: HTTPStatusError (HTTP 500)"]
+    assert "Vision call failed" in caplog.text and "vision.example.test" not in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Step 8: Page boundary tests for MCP tool layer
 # ---------------------------------------------------------------------------

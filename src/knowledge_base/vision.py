@@ -30,7 +30,7 @@ from .db import bump_chunk_count, delete_chunks_cascade, get_vec_table_name
 from .exceptions import NotFoundError, ValidationError
 from .redact import scrub
 from .settings import VISION_VAR, switch_on
-from .utils import _sanitize_url, egress_client, loopback_opt_in, validate_base_url
+from .utils import _sanitize_url, egress_client, error_text, loopback_opt_in, validate_base_url
 from .ingest import (
     _content_hash,
     _embed_with_config,
@@ -1816,12 +1816,13 @@ def _dispatch_vision_calls(
                 page_figures_by_region.setdefault(page_num, {})[region_idx] = figures
             except Exception as exc:
                 pages_failed += 1
-                errors.append(f"Page {page_num} region {region_idx}: {exc}")
+                detail = error_text(exc)  # stored and logged: never httpx's own text (#662)
+                errors.append(f"Page {page_num} region {region_idx}: {detail}")
                 logger.warning(
                     "Vision call failed for page %d region %s: %s",
                     page_num,
                     region_idx,
-                    exc,
+                    detail,
                 )
                 # Best-effort: if this was an extracted image with a known
                 # caption, create a fallback figure dict from the caption alone
