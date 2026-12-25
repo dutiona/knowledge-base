@@ -131,8 +131,8 @@ Response:
 
 - **Some calls fail:** the job is `completed`. A page with a failed call keeps the figures an earlier run stored, and
   what its other calls found is dropped; `pages_kept` counts these pages. The other pages are replaced. A page without
-  stored figures gets what this run found, with an image's caption in place of a description that failed. Such captions
-  are not kept against a later run that describes one of the page's figures.
+  stored figures gets what this run found, with an image's caption in place of a description that failed. A page that
+  holds only such captions is replaced by the first run that describes one of its figures.
 - **Every call fails** (the vision server is down): the job is `failed`, its `error` quotes the first failure, and every
   stored figure stays. Only the captions of pages that had no figure are stored.
 
