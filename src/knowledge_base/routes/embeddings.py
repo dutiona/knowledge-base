@@ -109,7 +109,7 @@ def promote_embed_space_tool(name: str) -> str:
 
     Also updates config (embed_model, embed_dim, embed_provider, chunk_strategy)
     and invalidates all 'similar' relationships. Only a space of the declared
-    identity can be promoted.
+    identity that holds every chunk, whatever its strategy, can be promoted.
 
     Args:
         name: Name of the space to promote.

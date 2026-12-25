@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from knowledge_base import comparison
 from knowledge_base.comparison import (
     _spearman_rho,
     batch_compare_spaces,
@@ -39,12 +40,12 @@ def _setup(tmp_path, dim=DIM):
     return conn
 
 
-def _add_chunk(conn, content, index=0):
+def _add_chunk(conn, content, index=0, strategy="mechanical"):
     h = hashlib.sha256(content.encode()).hexdigest()[:16]
     cursor = conn.execute(
         "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES (?, ?, 'pdf', '/test/paper.pdf', ?, 'mechanical')",
-        (h, content, index),
+        "VALUES (?, ?, 'pdf', '/test/paper.pdf', ?, ?)",
+        (h, content, index, strategy),
     )
     conn.commit()
     return cursor.lastrowid
@@ -79,14 +80,14 @@ def _mock_provider(fake_fn):
     return mock
 
 
-def _create_and_backfill(conn, name, model="test-model", dim=DIM, strategy="mechanical"):
+def _create_and_backfill(conn, name, model="test-model", dim=DIM, strategy="mechanical", every_strategy=False):
     """Create a space and backfill it with fake embeddings."""
     create_space(conn, name, model, dim, chunk_strategy=strategy)
     with patch(
         "knowledge_base.embed_swap.get_provider",
         return_value=_mock_provider(_fake_embed),
     ):
-        backfill_space(conn, name)
+        backfill_space(conn, name, every_strategy=every_strategy)
 
 
 @patch("knowledge_base.search.embed_query", side_effect=_fake_embed_single)
@@ -137,16 +138,37 @@ def test_compare_spaces_one_empty(mock_es, tmp_path):
 @patch("knowledge_base.search.embed_query", side_effect=_fake_embed_single)
 def test_compare_spaces_cross_strategy_warning(mock_es, tmp_path):
     conn = _setup(tmp_path)
-    for i in range(3):
-        _add_chunk(conn, f"chunk {i}", index=i)
+    _add_chunk(conn, "a note", index=0)
+    _add_chunk(conn, "a paper", index=1, strategy="semantic")
 
     _create_and_backfill(conn, "mech_space", strategy="mechanical")
     _create_and_backfill(conn, "sem_space", strategy="semantic")
 
     result = compare_spaces(conn, "test query", "mech_space", "sem_space", top_k=10, mode="vec")
 
-    assert len(result["warnings"]) > 0
-    assert "Cross-strategy" in result["warnings"][0]
+    assert len(result["warnings"]) == 1
+    assert "Cross-strategy comparison (mechanical vs semantic)" in result["warnings"][0]
+    with patch.object(comparison, "_strategies_held", wraps=comparison._strategies_held) as held:
+        batch = batch_compare_spaces(conn, "mech_space", "sem_space", ["one", "two", "three"])
+    assert batch["warnings"] == result["warnings"]
+    assert held.call_count == 2  # each one scans a whole table: once per space, not per query
+
+
+@pytest.mark.parametrize(
+    ("whole_strategy", "other", "warned"),
+    [("mechanical", {"strategy": "mechanical"}, True), ("semantic", {"every_strategy": True}, False)],
+)
+@patch("knowledge_base.search.embed_query", side_effect=_fake_embed_single)
+def test_the_cross_strategy_warning_reads_what_the_spaces_hold(mock_es, tmp_path, whole_strategy, other, warned):
+    """A space built whole records one strategy and holds both (#674), so its recorded one says nothing."""
+    conn = _setup(tmp_path)
+    _add_chunk(conn, "a note", index=0)
+    _add_chunk(conn, "a paper", index=1, strategy="semantic")
+    _create_and_backfill(conn, "whole", strategy=whole_strategy, every_strategy=True)
+    _create_and_backfill(conn, "other", **other)
+
+    warnings = compare_spaces(conn, "test query", "whole", "other")["warnings"]
+    assert ["(mechanical+semantic vs mechanical)" in w for w in warnings] == [True] * warned
 
 
 def test_compare_spaces_invalid_name(tmp_path):

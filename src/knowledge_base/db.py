@@ -673,14 +673,6 @@ def _resolve_vec_table(conn: sqlite3.Connection, table_name: str | None) -> str:
     return table_name or get_vec_table_name(conn)
 
 
-def get_active_chunk_strategy(conn: sqlite3.Connection) -> str:
-    """Return the active space's chunk_strategy, falling back to 'mechanical'."""
-    row = conn.execute("SELECT chunk_strategy FROM embed_spaces WHERE status = 'active'").fetchone()
-    if row is None:
-        return "mechanical"
-    return row["chunk_strategy"]
-
-
 def bump_chunk_count(conn: sqlite3.Connection, table_name: str, delta: int) -> None:
     """Increment ``embed_spaces.chunk_count`` for the active space by *delta* (#392).
 

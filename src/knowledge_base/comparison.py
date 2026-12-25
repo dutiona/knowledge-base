@@ -18,6 +18,21 @@ def _spearman_rho(ranks_a: list[int], ranks_b: list[int]) -> float:
     return 1 - (6 * d_squared) / (n * (n**2 - 1))
 
 
+def _strategies_held(conn: sqlite3.Connection, table: str) -> str:
+    """The strategies of the chunks *table* holds; a space's recorded one does not say it (#674)."""
+    rows = conn.execute(
+        f"SELECT DISTINCT chunk_strategy FROM chunks WHERE id IN (SELECT chunk_id FROM [{table}])"  # noqa: S608  # trusted internal identifier
+    )
+    return "+".join(sorted(r[0] for r in rows)) or "no chunk"
+
+
+def _strategy_warnings(conn: sqlite3.Connection, space_a: str, space_b: str) -> list[str]:
+    held_a, held_b = (_strategies_held(conn, get_space(conn, name)["table_name"]) for name in (space_a, space_b))
+    if held_a == held_b:
+        return []
+    return [f"Cross-strategy comparison ({held_a} vs {held_b}): metrics measure corpus overlap, not embedding quality."]
+
+
 def compare_spaces(
     conn: sqlite3.Connection,
     query: str,
@@ -27,6 +42,13 @@ def compare_spaces(
     mode: str = "vec",
 ) -> dict:
     """Compare search results for the same query across two embedding spaces."""
+    return {
+        **_compare(conn, query, space_a, space_b, top_k, mode),
+        "warnings": _strategy_warnings(conn, space_a, space_b),
+    }
+
+
+def _compare(conn: sqlite3.Connection, query: str, space_a: str, space_b: str, top_k: int, mode: str) -> dict:
     info_a = get_space(conn, space_a)
     info_b = get_space(conn, space_b)
 
@@ -65,15 +87,6 @@ def compare_spaces(
         ranks_b = [rerank_b[cid] for cid in common_by_a]
         rank_correlation = round(_spearman_rho(ranks_a, ranks_b), 4)
 
-    # Warnings
-    warnings = []
-    if info_a["chunk_strategy"] != info_b["chunk_strategy"]:
-        warnings.append(
-            f"Cross-strategy comparison ({info_a['chunk_strategy']} vs "
-            f"{info_b['chunk_strategy']}): metrics measure corpus overlap, "
-            f"not embedding quality."
-        )
-
     return {
         "query": query,
         "space_a": {
@@ -110,7 +123,6 @@ def compare_spaces(
             "jaccard": round(jaccard, 4),
             "rank_correlation": rank_correlation,
         },
-        "warnings": warnings,
     }
 
 
@@ -126,16 +138,13 @@ def batch_compare_spaces(
     overlaps = []
     jaccards = []
     correlations = []
-    all_warnings: set[str] = set()
 
     for query in queries:
-        result = compare_spaces(conn, query, space_a, space_b, top_k, mode)
-        m = result["metrics"]
+        m = _compare(conn, query, space_a, space_b, top_k, mode)["metrics"]
         overlaps.append(m["overlap_at_k"])
         jaccards.append(m["jaccard"])
         if m["rank_correlation"] is not None:
             correlations.append(m["rank_correlation"])
-        all_warnings.update(result.get("warnings", []))
 
     def _stats(values: list[float]) -> dict:
         if not values:
@@ -157,5 +166,5 @@ def batch_compare_spaces(
             **_stats(correlations),
             "valid_count": len(correlations),
         },
-        "warnings": sorted(all_warnings),
+        "warnings": _strategy_warnings(conn, space_a, space_b),
     }

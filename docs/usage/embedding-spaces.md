@@ -65,7 +65,7 @@ populating  -->  active  -->  deprecated  -->  (cleaned up)
 
 This creates the `embed_spaces` registry entry and the backing `chunks_vec_bge_m3_1024` virtual table. The space starts in `populating` status. It records the shape given here (model, dim, `matryoshka_base_dim`, and an optional `query_instruction`: omitted, the model's default; `""`, none) and the declared endpoint's provider and served artifact, since that endpoint fills it. A space of another model than the declared one is accepted only when the endpoint serves the model a request names: `ollama`, or `openai` at exactly `https://api.openai.com`, with no served artifact declared. Under `llama.cpp`, `onnx` or `openai_compat`, or any declared served artifact, it is refused with the differing field. Vectors are stored as `float32`.
 
-The `chunk_strategy` parameter controls which chunks get embedded: only chunks of that strategy are selected.
+The `chunk_strategy` parameter controls which chunks the backfill embeds: only chunks of that strategy are selected.
 
 #### 2. Backfill embeddings
 
@@ -96,9 +96,10 @@ Atomically:
 
 After promotion, all new ingestion and search queries use the promoted space's vec table.
 
-A space is promoted only when nothing is left to embed: every chunk of its strategy has a vector or a refusal, and it
-holds at least one vector. Otherwise the promotion says how many chunks are backfilled (run the backfill again); for a
-deprecated space it names `knowledge-base-ingest re-embed`, since a deprecated space cannot be backfilled.
+A space is promoted only when nothing is left to embed: every chunk of the store, whatever its strategy, has a vector or
+a refusal in it, and it holds at least one vector. Otherwise the promotion says how many chunks are backfilled (run the
+backfill again). A deprecated space cannot be backfilled: the refusal names `knowledge-base-ingest re-embed`. A space
+whose missing chunks are of the other strategy cannot be completed by its backfill, so it stays a comparison space.
 
 Only a space of the whole declared identity (every ADR-0015 field the `KNOWLEDGE_BASE_EMBED_*` variables declare) can
 be promoted: the declaration is the active identity. Every other call into a space (backfill, search, comparison)
@@ -129,11 +130,12 @@ Returns all spaces with their status, model, dimension, chunk strategy, and back
 
 ### Interaction with chunk_strategy (#100)
 
-Each embedding space is scoped to a single strategy (`mechanical` or `semantic`). This means:
+The active space serves every chunk: ingestion writes each new vector into it, whatever the chunk's strategy, and
+`re-embed` rebuilds it with all of them. Only PDFs are ever cut as `semantic`; notes, code and web pages are always
+`mechanical`, so a store often holds both.
 
-- A `mechanical` space only embeds chunks produced by fixed-size or AST-aware chunking.
-- A `semantic` space only embeds chunks produced by semantic boundary detection.
-- You can have two active-quality spaces (one per strategy) by promoting one and keeping the other in `populating` for comparison, though only one can be `active` at a time.
+A space you create and backfill yourself is scoped to a single strategy (`mechanical` or `semantic`), for comparison. It
+can be promoted only when the store holds no chunk of the other strategy, since those would disappear from vector search.
 
 ### Re-embedding the active identity
 
@@ -144,7 +146,7 @@ run beside a server exits 1 naming it, for example `the store is in use by knowl
 2026-11-21T19:00:00Z)`, and a server started during a re-embed exits 78 naming the re-embed. Under the hood it:
 
 1. Creates a new space named `<model>_<dim>` with the whole declared identity
-2. Backfills it
+2. Backfills it with every chunk, whatever its strategy
 3. Promotes it
 4. Re-embeds folder summaries
 
@@ -262,4 +264,4 @@ You can also pass `space_name` to `search_index` to query a non-active space dir
 }
 ```
 
-**Cross-strategy warnings:** When comparing spaces with different `chunk_strategy` values (e.g., `mechanical` vs `semantic`), the comparison tools emit a warning. In this case, low overlap is expected -- the spaces index different chunks entirely -- so the metrics measure corpus overlap rather than embedding quality. Apples-to-apples model comparison requires spaces with the same chunking strategy.
+**Cross-strategy warnings:** When the two spaces hold chunks of different strategies (e.g., `mechanical` against `semantic`, or against the active space of a store that holds both), the comparison tools emit a warning. In this case, low overlap is expected -- the spaces index different chunks -- so the metrics measure corpus overlap rather than embedding quality. Apples-to-apples model comparison requires spaces that hold the same strategies.

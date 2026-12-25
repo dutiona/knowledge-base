@@ -398,3 +398,103 @@ def test_promote_refuses_a_target_removed_while_it_embedded(kb_conn):
     assert after_config == before[0]
     assert after_spaces == [row for row in before[1] if row[0] != "same"]
     assert ("default", "active", TEST_EMBED_MODEL) in after_spaces
+
+
+# --- #674: a rebuilt space holds every chunk the old one served, whatever its strategy ---
+
+
+def _mixed_corpus(conn, tmp_path, monkeypatch) -> None:
+    """A PDF cut semantically, then a markdown note and a web page, which are always mechanical."""
+    from knowledge_base import ingest
+
+    monkeypatch.setattr(
+        ingest, "_extract_pdf_markdown", lambda _path, image_dir=None: ("## Methods\n\nA paper on attention.", {0: 1})
+    )
+    conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', 'semantic')")
+    conn.commit()
+    (tmp_path / "paper.pdf").write_bytes(b"%PDF-1.7 not parsed: the extractor is patched")
+    (tmp_path / "note.md").write_text("A note on attention.\n")
+    ingest_file(conn, tmp_path / "paper.pdf")
+    ingest_file(conn, tmp_path / "note.md")
+    ingest.ingest_text(conn, "A page on attention.", source_uri="https://docs.example.test/p", source_type="web")
+
+
+def _chunk_ids(conn, strategy: str | None = None) -> set[int]:
+    return {r[0] for r in conn.execute("SELECT id FROM chunks WHERE ? IS NULL OR chunk_strategy = ?", (strategy,) * 2)}
+
+
+def _vector_ids(conn, space_name: str) -> set[int]:
+    table = conn.execute("SELECT table_name FROM embed_spaces WHERE name = ?", (space_name,)).fetchone()[0]
+    return {r[0] for r in conn.execute(f"SELECT chunk_id FROM [{table}]")}  # noqa: S608
+
+
+def _vec_hits(conn, strategy: str) -> set[int]:
+    from knowledge_base.search import search
+
+    return {r.chunk_id for r in search(conn, "attention", mode="vec", chunk_strategy=strategy)}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("active_strategy", ["mechanical", "semantic"])
+def test_re_embed_keeps_the_chunks_of_both_strategies(kb_conn, tmp_path, monkeypatch, active_strategy):
+    kb_conn.execute("UPDATE embed_spaces SET chunk_strategy = ? WHERE status = 'active'", (active_strategy,))
+    _mixed_corpus(kb_conn, tmp_path, monkeypatch)
+    served = _vector_ids(kb_conn, "default")
+    assert served == _chunk_ids(kb_conn)
+    assert len(_chunk_ids(kb_conn, "semantic")) == 1
+    assert len(_chunk_ids(kb_conn, "mechanical")) == 2
+
+    _declare_new_model(monkeypatch)
+    result = re_embed(kb_conn)
+
+    assert _vector_ids(kb_conn, result["space"]) == served
+    space = kb_conn.execute("SELECT * FROM embed_spaces WHERE name = ?", (result["space"],)).fetchone()
+    assert (space["status"], space["chunk_count"], space["total_chunks"]) == ("active", 3, 3)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_mixed_corpus_is_served_whole_through_re_embed_and_rollback(kb_conn, tmp_path, monkeypatch):
+    from knowledge_base.embed_swap import promote_space
+
+    _mixed_corpus(kb_conn, tmp_path, monkeypatch)
+    _declare_new_model(monkeypatch)
+    rebuilt = re_embed(kb_conn)["space"]
+    for strategy in ("mechanical", "semantic"):
+        assert _vec_hits(kb_conn, strategy) == _chunk_ids(kb_conn, strategy)
+    # The old active space said 'mechanical'; the next PDF must still be cut as configure_chunking said.
+    assert _config_rows(kb_conn)["chunk_strategy"] == "semantic"
+
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MODEL", TEST_EMBED_MODEL)
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_DIM", str(TEST_EMBED_DIM))
+    assert promote_space(kb_conn, "default") == {"promoted": "default", "deprecated": rebuilt}
+    for strategy in ("mechanical", "semantic"):
+        assert _vec_hits(kb_conn, strategy) == _chunk_ids(kb_conn, strategy)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_promote_refuses_a_space_that_would_drop_the_other_strategy(kb_conn, tmp_path, monkeypatch):
+    from knowledge_base.embed_swap import promote_space
+
+    _mixed_corpus(kb_conn, tmp_path, monkeypatch)
+    create_space(kb_conn, "notes", TEST_EMBED_MODEL, TEST_EMBED_DIM, "mechanical")
+    backfill_space(kb_conn, "notes")
+    assert _vector_ids(kb_conn, "notes") == _chunk_ids(kb_conn, "mechanical")  # still a one-strategy experiment
+    before = (_config_rows(kb_conn), _space_rows(kb_conn))
+
+    with pytest.raises(ValueError, match=r"1 of 3 chunks .* not 'mechanical'.*would lose them"):
+        promote_space(kb_conn, "notes")
+    assert (_config_rows(kb_conn), _space_rows(kb_conn)) == before
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_promote_refuses_a_space_whose_strategy_has_no_chunk(kb_conn, tmp_path):
+    from knowledge_base.embed_swap import promote_space
+
+    (tmp_path / "note.md").write_text("A note on attention.\n")
+    ingest_file(kb_conn, tmp_path / "note.md")
+    create_space(kb_conn, "papers", TEST_EMBED_MODEL, TEST_EMBED_DIM, "semantic")
+    assert backfill_space(kb_conn, "papers")["chunks_processed"] == 0
+
+    with pytest.raises(ValueError, match=r"1 of 1 chunks .* not 'semantic'"):
+        promote_space(kb_conn, "papers")
+    assert ("default", "active", TEST_EMBED_MODEL) in _space_rows(kb_conn)
