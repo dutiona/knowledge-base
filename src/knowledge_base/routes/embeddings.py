@@ -34,7 +34,6 @@ def embed_config() -> str:
     active = get_active_space(conn)
     if active:
         config["active_space"] = active["name"]
-        config["chunk_strategy"] = active["chunk_strategy"]
         config["element_type"] = active.get("element_type", "float32")
         if active.get("matryoshka_base_dim"):
             config["matryoshka_base_dim"] = active["matryoshka_base_dim"]
