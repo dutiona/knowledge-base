@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .db import RELATIONSHIP_TYPES, escape_like
 from .exceptions import NotFoundError, ValidationError
+from .redact import redact_json
 from .utils import TITLE_STOPWORDS as _STOPWORDS, compute_file_hash  # re-export
 
 __all__ = [
@@ -154,8 +155,12 @@ def register_paper(
     bibtex: str | None = None,
     source_uri: str | None = None,
 ) -> dict:
-    """Register a paper. Optionally link to already-ingested chunks via source_uri."""
-    authors_json = json.dumps(authors or [])
+    """Register a paper. Optionally link to already-ingested chunks via source_uri.
+
+    Its text is stored redacted; ``source_uri`` identifies a file and is stored as given.
+    """
+    title, authors, venue, doi, bibtex = redact_json([title, authors or [], venue, doi, bibtex])
+    authors_json = json.dumps(authors)
 
     # Canonicalize source_uri before any lookups
     if source_uri:

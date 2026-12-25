@@ -238,6 +238,10 @@ def operator_ollama(monkeypatch) -> str:
     return "ollama.example.test"
 
 
+#: A GitHub token's shape, built at run time as below.
+GITHUB_TOKEN = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
+
+
 def machine_token(machine: str) -> str:
     """A well-shaped ADR-0020 token for ``machine``, built at run time so no token literal is committed."""
     return "me_" + machine.rjust(32, "0")

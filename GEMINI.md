@@ -77,7 +77,7 @@ Tests in `tests/`, one file per module. Test/source ratio: 1.35x.
 - **Thread safety**: thread-local `sqlite3.Connection` objects. Never share connections across threads.
 - **Deduplication**: SHA-256 content hash on chunk content. Maintain this for any new content types.
 - **SQL safety**: use `_batched_execute`/`_batched_select` from `db.py` for IN-clause queries (SQLite 999 variable limit)
-- **Redaction**: text stored as chunk content passes `redact.scrub()` before it is hashed or embedded; `tests/fixtures/redaction-cases.jsonl` is shared byte for byte with memory-engine
+- **Redaction**: text stored as chunk content passes `redact.scrub()` before it is hashed or embedded, and so does free text stored in any other table; `tests/fixtures/redaction-cases.jsonl` is shared byte for byte with memory-engine
 
 ## Issue & PR Labels
 

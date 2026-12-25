@@ -21,9 +21,9 @@ from knowledge_base import ingest
 from knowledge_base.db import get_connection, resolve_db_path
 from knowledge_base.redact import scrub
 from knowledge_base.utils import content_hash
+from tests.conftest import GITHUB_TOKEN
 
 # Example shapes built at run time, so no token literal is committed.
-GITHUB_TOKEN = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay" + "Ab3d"
 AWS_KEY = "AKIA" + "QX7RT9LP2VB6NM4K"
 
 
@@ -645,3 +645,179 @@ def test_a_malformed_url_error_names_no_userinfo(kb_conn):
     with pytest.raises(ValidationError) as raised:
         ingest_url(kb_conn, "https://reader:example-pass@[::1/p")
     assert "example-pass" not in str(raised.value)
+
+
+# --- the stores outside ingestion, and the log (#610) ---
+
+
+def _assert_row_clean(row: sqlite3.Row, *secrets: str) -> None:
+    """No column of *row* holds a piece of a secret, whatever its case, and each secret left its placeholder."""
+    stored = json.dumps(dict(row)).lower()
+    for secret in secrets:
+        assert not _leaks(secret.lower(), stored), stored
+    assert stored.count("[redacted:") >= len(secrets)
+
+
+def test_a_logged_query_is_stored_redacted(kb_conn):
+    """The log lowercases a query, which would hide an ``AKIA`` key from the rules: it is redacted first."""
+    from knowledge_base.routes.search import search_index
+
+    other = "AKIA" + "ZX7RT9LP2VB6NM4K"
+    with patch("knowledge_base.routes.search._get_conn", return_value=kb_conn):
+        for key in (AWS_KEY, other):
+            search_index(f"Who Uses {key} and {GITHUB_TOKEN}", mode="fts")
+    (row,) = kb_conn.execute("SELECT * FROM prediction_errors").fetchall()  # the hash is of the redacted query too
+    _assert_row_clean(row, AWS_KEY, GITHUB_TOKEN)
+    assert row["query"].startswith("who uses [redacted:aws-access-key]")
+
+
+def test_conclusions_are_stored_redacted(kb_conn):
+    from knowledge_base.conclusions import record_conclusion, supersede_conclusion
+
+    old = record_conclusion(kb_conn, f"The key is {GITHUB_TOKEN}", session_context=f"read {AWS_KEY}")["conclusion_id"]
+    supersede_conclusion(kb_conn, old, f"It was {GITHUB_TOKEN}", session_context=f"rotated {AWS_KEY}")
+    rows = kb_conn.execute("SELECT * FROM conclusions").fetchall()
+    assert len(rows) == 2
+    for row in rows:
+        _assert_row_clean(row, GITHUB_TOKEN, AWS_KEY)
+
+
+def test_papers_are_stored_redacted_and_keep_their_links(kb_conn):
+    from knowledge_base.papers import register_paper
+
+    link = f"https://papers.example.test/p.pdf?sig={QUERY_VALUE}"
+    register_paper(
+        kb_conn,
+        f"Title {GITHUB_TOKEN}",
+        authors=["Ada Lovelace", f"Bob {AWS_KEY}"],
+        venue=f"Venue {GITHUB_TOKEN}",
+        doi=f"10.1/{AWS_KEY}",
+        bibtex=f"@inproceedings{{DBLP:conf/nips/VaswaniSPUJGKP17,\n url = {{{link}}},\n note = {{{GITHUB_TOKEN}}}\n}}",
+    )
+    row = kb_conn.execute("SELECT * FROM papers").fetchone()
+    _assert_row_clean(row, GITHUB_TOKEN, AWS_KEY)
+    assert json.loads(row["authors"]) == ["Ada Lovelace", "Bob [REDACTED:aws-access-key]"]
+    assert row["bibtex"].startswith("@inproceedings{DBLP:conf/nips/VaswaniSPUJGKP17,") and link in row["bibtex"]
+
+
+def test_recorded_entities_are_stored_redacted(kb_conn):
+    from knowledge_base.extraction import record_dataset, record_method, record_metric
+    from knowledge_base.papers import register_paper
+
+    paper = register_paper(kb_conn, "P")["paper_id"]
+    record_method(kb_conn, f"m {GITHUB_TOKEN}", paper, f"uses {AWS_KEY}")
+    record_dataset(kb_conn, f"d {GITHUB_TOKEN}", paper, f"uses {AWS_KEY}")
+    record_metric(kb_conn, f"x {GITHUB_TOKEN}", 1.0, paper, unit=f"per {AWS_KEY}")
+    for table in ("methods", "datasets", "metrics"):
+        (row,) = kb_conn.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608  # literal names
+        _assert_row_clean(row, GITHUB_TOKEN, AWS_KEY)
+
+
+def test_extracted_text_is_stored_redacted(kb_conn):
+    """The model's answer is redacted before its lengths are cut: a cut token could be too short for the rules."""
+    from knowledge_base.extraction import MAX_DESCRIPTION_LEN, _extract_single_pass
+    from knowledge_base.papers import register_paper
+
+    paper = register_paper(kb_conn, "P")["paper_id"]
+    ingest._insert_chunk(kb_conn, content_hash="h", content="c", source_type="pdf", source_uri="/p.pdf", chunk_index=0)
+    (chunk,) = kb_conn.execute("SELECT id, content FROM chunks").fetchall()
+    cut = "word " * ((MAX_DESCRIPTION_LEN - 15) // 5) + GITHUB_TOKEN
+    answer = {
+        "methods": [{"name": f"m {GITHUB_TOKEN}", "description": cut}],
+        "datasets": [{"name": f"d {GITHUB_TOKEN}", "description": f"uses {AWS_KEY}"}],
+        "metrics": [{"metric": f"x {AWS_KEY}", "value": 1, "method": f"m {GITHUB_TOKEN}"}],
+    }
+    with patch("knowledge_base.extraction._llm_call", return_value=json.dumps(answer)):
+        _extract_single_pass(kb_conn, paper, [dict(chunk)])
+    for table in ("methods", "datasets", "metrics", "entities", "entity_mentions"):
+        rows = kb_conn.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608  # literal names
+        assert rows
+        for row in rows:
+            assert not _leaks(GITHUB_TOKEN, json.dumps(dict(row))) and not _leaks(AWS_KEY, json.dumps(dict(row)))
+    assert kb_conn.execute("SELECT method_id FROM metrics").fetchone()[0] is not None  # still linked by its name
+
+
+@pytest.mark.parametrize("failure", ["extraction", "other", None])
+def test_a_job_row_is_stored_redacted(kb_conn, caplog, failure):
+    from knowledge_base.exceptions import ExtractionError
+    from knowledge_base.jobs import _JobWorker, submit_job
+    from knowledge_base.papers import register_paper
+
+    paper = register_paper(kb_conn, "P")["paper_id"]
+    with patch("knowledge_base.jobs._ensure_worker_running"):
+        submit_job(kb_conn, paper, "extract_structure", {"note": f"for {AWS_KEY}"})
+
+    def dispatch(conn, job, on_progress):
+        on_progress(f"reading {AWS_KEY}")
+        if failure == "extraction":
+            # A model's raw JSON writes a line end as ``\n``, whose letter touches the token.
+            raw = json.dumps({"description": f"line\n{GITHUB_TOKEN}"}) + " trailing"
+            raise ExtractionError(f"bad {AWS_KEY}", errors=[{"error": f"bad {GITHUB_TOKEN}"}], raw=raw)
+        if failure == "other":
+            raise ValueError(f"bad {GITHUB_TOKEN}")
+        return {"errors": [f"page 1: {GITHUB_TOKEN}"]}
+
+    with patch.object(_JobWorker, "_dispatch", side_effect=dispatch), caplog.at_level("INFO"):
+        _JobWorker()._tick(kb_conn)
+    row = kb_conn.execute("SELECT * FROM jobs").fetchone()
+    assert row["status"] == ("completed" if failure is None else "failed")
+    _assert_row_clean(row, GITHUB_TOKEN, AWS_KEY)
+    assert not _leaks(GITHUB_TOKEN, caplog.text) and not _leaks(AWS_KEY, caplog.text)
+
+
+def test_the_command_line_logs_no_secret(monkeypatch, tmp_path, capsys):
+    import logging
+
+    from knowledge_base import indexer
+
+    def warn(_args):
+        logging.getLogger("knowledge_base.web").warning("page said %r", f"a\n{GITHUB_TOKEN}")
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])  # pytest's own would keep the command from adding its one
+    monkeypatch.setattr(indexer, "cmd_status", warn)
+    indexer.main(["--db", str(tmp_path / "kb.db"), "status"])
+    err = capsys.readouterr().err
+    assert "page said" in err and not _leaks(GITHUB_TOKEN, err)
+
+
+#: Each table a module outside ``db.py`` (schema, migrations) inserts free text into, and the test of its redaction.
+TEXT_STORES = {
+    ("conclusions", "conclusions"): "test_conclusions_are_stored_redacted",
+    ("extraction", "entities"): "test_extracted_text_is_stored_redacted",
+    ("extraction", "entity_mentions"): "test_extracted_text_is_stored_redacted",
+    ("extraction", "metrics"): "test_recorded_entities_are_stored_redacted",
+    ("extraction", "{table}"): "test_recorded_entities_are_stored_redacted",  # methods, datasets
+    ("folder_summaries", "folder_summaries"): "test_folder_summary_is_a_fixpoint",
+    ("ingest", "chunks"): "test_every_chunk_insert_site_is_covered",
+    ("jobs", "jobs"): "test_a_job_row_is_stored_redacted",
+    ("papers", "papers"): "test_papers_are_stored_redacted_and_keep_their_links",
+    ("prediction_errors", "prediction_errors"): "test_a_logged_query_is_stored_redacted",
+}
+#: Tables that hold no free text: identities (paths, session and space names), ids, numbers, vectors, configuration.
+NOT_TEXT = {
+    "chunk_sessions",
+    "config",
+    "embed_refusals",
+    "embed_spaces",
+    "embed_truncations",
+    "folder_summaries_vec",
+    "folder_summary_truncations",
+    "paper_paths",
+    "relationships",
+    "{tbl}",  # a space's vectors
+}
+
+
+def test_every_text_store_is_covered():
+    """A new table (#533's query log, say) redacts its text and gets a leak case here, or is named as holding none."""
+    import re
+
+    package = Path(ingest.__file__).parent
+    sites = {
+        (source.relative_to(package).with_suffix("").as_posix(), table)
+        for source in package.rglob("*.py")
+        if source.name != "db.py"
+        for table in re.findall(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+\[?([\w{}]+)", source.read_text(encoding="utf-8"))
+    }
+    assert {s for s in sites if s[1] not in NOT_TEXT} == set(TEXT_STORES)
+    assert all(name in globals() for name in TEXT_STORES.values())

@@ -20,7 +20,7 @@ from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 
 from .exceptions import ValidationError
-from .redact import TOKEN_SHAPE
+from .redact import TOKEN_SHAPE, scrub_quoted
 
 __all__ = [
     "TOKEN_SHAPE",
@@ -180,23 +180,26 @@ class RedactingFormatter(logging.Formatter):
 
     Client data reaches the log through code KB does not own (the MCP SDK logs an unknown tool's raw
     name; FastMCP logs argument values in validation tracebacks). Every token shape is redacted (more
-    widely than ADR-0020's boundary rule: in a log, over-redaction is the safe side), controls are
-    escaped, long lines are broken, and every continuation line is indented, so no client text can
-    start what looks like a record.
+    widely than ADR-0020's boundary rule: in a log, over-redaction is the safe side), then every other
+    secret the rules of ``redact.py`` match; controls are escaped, long lines are broken, and every
+    continuation line is indented, so no client text can start what looks like a record.
     """
 
     def __init__(self) -> None:
         super().__init__("%(levelname)s %(name)s: %(message)s")
 
     def format(self, record: logging.LogRecord) -> str:
-        text = _TOKEN_TEXT.sub("me_[redacted]", super().format(record))
-        text = _CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", text)
+        try:
+            text = _TOKEN_TEXT.sub("me_[redacted]", super().format(record))
+            text = scrub_quoted(_CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", text))
+        except Exception as exc:  # logging would print the record's raw message and arguments to stderr instead
+            text = f"{record.levelname} {record.name}: record withheld, not redacted ({type(exc).__name__})"
         pieces = [line[i : i + _LINE_MAX] for line in text.split("\n") for i in range(0, max(len(line), 1), _LINE_MAX)]
         return "\n  ".join(pieces)
 
 
 def log_to_stderr() -> None:
-    """HTTP mode's logging: one redacting stderr handler on the root, FastMCP's records routed through it."""
+    """The server's logging: one redacting stderr handler on the root, FastMCP's records routed through it."""
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(RedactingFormatter())
     logging.basicConfig(handlers=[handler], force=True)

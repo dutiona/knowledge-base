@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 
 from . import migrate as _mig
+from .auth import RedactingFormatter
 from .db import get_connection, init_schema, open_declared_db, resolve_db_path
 from .exceptions import KnowledgeBaseError
 from .jobs import shutdown_worker
@@ -438,11 +439,9 @@ def main(argv: list[str] | None = None) -> None:
     # default. From here on, args.db is a concrete resolved Path.
     args.db = resolve_db_path(args.db)
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.WARNING,
-        stream=sys.stderr,
-        format="%(levelname)s: %(message)s",
-    )
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(RedactingFormatter())
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, handlers=[handler])
 
     if args.command is None:
         parser.print_help()

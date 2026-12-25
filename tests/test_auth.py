@@ -8,7 +8,7 @@ import pytest
 
 from knowledge_base.auth import TokenTable
 from knowledge_base.exceptions import ValidationError
-from tests.conftest import machine_token, token_line
+from tests.conftest import GITHUB_TOKEN, machine_token, token_line
 
 ADR_VECTOR = "f7ca4ebc8eb419b37dea09411716d9aa5506b9e5572f1a5e8b3170e815ee13aa"
 
@@ -257,6 +257,35 @@ def test_the_formatter_redacts_every_token_shape():
     assert token not in traced
     assert traced.count("me_[redacted]") == 1
     assert _format("ok %s", "me_[redacted]") == "WARNING lib: ok me_[redacted]"
+
+
+def test_the_formatter_redacts_every_known_secret():
+    """Not only machine tokens (#610), and also inside a quoted value, where a line end is written ``\\n``."""
+    github = GITHUB_TOKEN
+    for value in (github, f"first line\n{github}", f"\x1b{github}", f'"{github}"\\'):
+        for out in (
+            _format(value),
+            _format("%r", value),
+            _format("%r", repr(value)),
+            _format("x", exc=KeyError(value)),
+        ):
+            assert github[4:] not in out and "[REDACTED:github-pat]" in out, out
+    assert _format("token=%s", "a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6") == "WARNING lib: token=[REDACTED:hex-secret]"
+    assert _format("a\\nb C:\\new") == "WARNING lib: a\\nb C:\\new"  # nothing else changes
+
+
+@pytest.mark.parametrize("args", [("%d", "SECRET"), ("%s", "SECRET")], ids=["bad-arguments", "unsettled"])
+def test_a_record_that_cannot_be_redacted_is_withheld(monkeypatch, args):
+    """Raising would make ``logging`` print the raw message and arguments to stderr."""
+    from knowledge_base import auth
+    from knowledge_base.exceptions import KnowledgeBaseError
+
+    def unsettled(text):
+        raise KnowledgeBaseError("redaction did not settle")
+
+    monkeypatch.setattr(auth, "scrub_quoted", unsettled)
+    out = _format(*args)
+    assert out.startswith("WARNING lib: record withheld") and "SECRET" not in out
 
 
 def test_the_formatter_keeps_one_record_per_line():

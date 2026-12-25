@@ -12,6 +12,7 @@ from typing import Any
 
 from .db import get_connection, init_schema
 from .exceptions import ExtractionError
+from .redact import redact_json, scrub, scrub_quoted
 from .utils import error_text
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ def submit_job(
     If a pending/running job already exists for the same (paper_id, job_type),
     returns the existing job_id instead of creating a duplicate.
     """
-    params_json = json.dumps(params or {}, sort_keys=True)
+    params_json = json.dumps(redact_json(params or {}), sort_keys=True)
 
     # Extract DB path from connection so the worker uses the same database
     db_path = _get_db_path(conn)
@@ -182,7 +183,7 @@ class _JobWorker:
                 return
             # Inside the job's open transaction the row rides with it: committing here would store the job's writes.
             opened = not conn.in_transaction
-            conn.execute("UPDATE jobs SET progress = ? WHERE id = ?", (msg, job_id))
+            conn.execute("UPDATE jobs SET progress = ? WHERE id = ?", (scrub(msg), job_id))
             if opened:
                 conn.commit()
 
@@ -195,13 +196,13 @@ class _JobWorker:
             result = self._dispatch(conn, job, on_progress)
             conn.execute(
                 "UPDATE jobs SET status = 'completed', result = ?, completed_at = datetime('now') WHERE id = ?",
-                (json.dumps(result), job_id),
+                (json.dumps(redact_json(result)), job_id),
             )
             conn.commit()
             logger.info("Job %d completed", job_id)
         except ExtractionError as exc:
             conn.rollback()  # what the job left uncommitted must not commit with its failure (#643)
-            detail = error_text(exc)  # a stored, caller-visible error never quotes httpx (#662)
+            detail = scrub(error_text(exc))  # a stored, caller-visible error never quotes httpx (#662)
             # Preserve structured error data (per-chunk failures, raw LLM output)
             result_data: dict[str, Any] = {"error": detail}
             if exc.errors:
@@ -210,13 +211,13 @@ class _JobWorker:
                 result_data["raw"] = exc.raw
             conn.execute(
                 "UPDATE jobs SET status = 'failed', error = ?, result = ?, completed_at = datetime('now') WHERE id = ?",
-                (detail, json.dumps(result_data), job_id),
+                (detail, json.dumps(redact_json(result_data, scrub_quoted)), job_id),
             )
             conn.commit()
             logger.error("Job %d failed: %s", job_id, detail)
         except Exception as exc:
             conn.rollback()  # as above (#643)
-            detail = error_text(exc)  # as above (#662)
+            detail = scrub(error_text(exc))  # as above (#662)
             conn.execute(
                 "UPDATE jobs SET status = 'failed', error = ?, completed_at = datetime('now') WHERE id = ?",
                 (detail, job_id),

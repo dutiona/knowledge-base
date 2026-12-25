@@ -263,7 +263,9 @@ KB never sends 403 and has no unauthenticated route, so a liveness probe expects
 transport is plain HTTP: keep the port reachable from the host only (a loopback bind, or for a container the
 [published-port setup](docs/getting-started/installation.md#container-image)) behind a TLS proxy such as
 `tailscale serve`. Each tool call writes one stderr line naming the machine and the tool, and any token shape in any
-log line is written `me_[redacted]`. A stop lets calls already started finish, bounded by the unit's stop timeout.
+log line is written `me_[redacted]`, any other secret the [redaction rules](docs/usage/ingesting-documents.md#redaction)
+match `[REDACTED:<rule>]` (stdio logs the same way). A stop lets calls already started finish, bounded by the unit's
+stop timeout.
 Only `knowledge-base --http` serves HTTP through the token check; any other HTTP server of either hub (the full stdio
 hub or the network hub) runs no tool.
 

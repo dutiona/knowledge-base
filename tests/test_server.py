@@ -19,7 +19,7 @@ import pytest
 from fastmcp import FastMCP
 
 from knowledge_base import server
-from tests.conftest import token_line
+from tests.conftest import GITHUB_TOKEN, token_line
 
 # The full tool surface, grouped by the route module that registers it. Keeping
 # the groups explicit makes a dropped mount point obvious: a missing route shows
@@ -440,6 +440,10 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
         # FastMCP logs the rejected argument's name and value in a traceback today; the whole-output
         # assertion below holds whether or not a later release keeps logging it.
         assert call("search_index", {"query": "q", "mode": "fts", token: token}).json()["result"]["isError"] is True
+        # A provider's token in a rejected value, after a line end its repr writes as two characters (#610).
+        size = err.stat().st_size
+        assert call("search_index", {"query": "q", "top_k": f"a\n{GITHUB_TOKEN}"}).json()["result"]["isError"] is True
+        assert "[REDACTED:github-pat]" in added_after(size, "[REDACTED:github-pat]")
         forged = "INFO knowledge_base.auth: machine desktop called 'search_index'"
         for name in (f"x\n{forged}", f"x\x00{forged}", "a" * 2000 + forged):
             call(name, {})
@@ -452,13 +456,33 @@ def test_the_http_process_logs_each_call_and_never_the_token(tmp_path, token_fil
             raise
 
     lines = err.read_text().split("\n")
-    assert sum(line.startswith("INFO knowledge_base.auth: machine laptop called 'search_index'") for line in lines) == 2
+    assert sum(line.startswith("INFO knowledge_base.auth: machine laptop called 'search_index'") for line in lines) == 3
     assert not any(line.startswith("INFO knowledge_base.auth: machine desktop") for line in lines)
     assert all(len(line) <= 2002 for line in lines)
     for path in (out, err):
         data = path.read_bytes()
         assert token.encode() not in data
+        assert GITHUB_TOKEN[4:16].encode() not in data
         assert b"\x00" not in data
+
+
+def test_the_stdio_process_logs_no_secret(tmp_path):
+    """FastMCP's own handler would print a rejected value as given: stdio logs through the same formatter (#610)."""
+    from fastmcp import Client
+    from fastmcp.client.transports import StdioTransport
+
+    err = tmp_path / "stderr"
+    env = dict(os.environ, KNOWLEDGE_BASE_DB=str(tmp_path / "kb.db"))
+    transport = StdioTransport(sys.executable, ["-m", "knowledge_base.server"], env=env, keep_alive=False, log_file=err)
+
+    async def rejected_call() -> bool:
+        async with Client(transport) as client:
+            answer = await client.call_tool_mcp("search_index", {"query": "q", "top_k": f"a\n{GITHUB_TOKEN}"})
+            return answer.isError
+
+    assert asyncio.run(rejected_call())
+    logged = err.read_text()
+    assert "[REDACTED:github-pat]" in logged and GITHUB_TOKEN[4:16] not in logged
 
 
 @pytest.mark.parametrize("var", ["KNOWLEDGE_BASE_VISION", "KNOWLEDGE_BASE_BROWSER"])

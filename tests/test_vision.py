@@ -1304,8 +1304,10 @@ def test_extract_figures_empty_pages_is_noop(tmp_path):
 
 @patch("knowledge_base.vision._embed_with_config")
 @patch("knowledge_base.vision._vision_call")
-def test_extract_figures_per_page_error(mock_vision, mock_embed, tmp_path):
-    """One page fails, others succeed."""
+def test_extract_figures_per_page_error(mock_vision, mock_embed, tmp_path, caplog):
+    """One page fails, others succeed; its error never quotes httpx, which names the endpoint (#662)."""
+    import httpx
+
     from knowledge_base.vision import extract_figures
 
     def side_effect(b64, prompt, *, base_url, model, **_config):
@@ -1319,7 +1321,9 @@ def test_extract_figures_per_page_error(mock_vision, mock_embed, tmp_path):
                     "entities_mentioned": [],
                 }
             ]
-        raise RuntimeError("Vision API timeout")
+        request = httpx.Request("POST", "http://vision.example.test/api/chat")
+        response = httpx.Response(500, request=request)
+        raise httpx.HTTPStatusError(f"Server error for url '{request.url}'", request=request, response=response)
 
     mock_vision.side_effect = side_effect
     mock_embed.return_value = ([[0.4] * TEST_EMBED_DIM], {})
@@ -1330,7 +1334,9 @@ def test_extract_figures_per_page_error(mock_vision, mock_embed, tmp_path):
 
     assert result["pages_processed"] == 1
     assert result["pages_failed"] == 1
-    assert len(result["errors"]) == 1
+    (error,) = result["errors"]
+    assert error.endswith(": HTTPStatusError (HTTP 500)")
+    assert "Vision call failed" in caplog.text and "vision.example.test" not in caplog.text
     assert result["figures_found"] == 1
 
 

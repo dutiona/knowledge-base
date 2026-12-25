@@ -16,6 +16,7 @@ import httpx
 
 from .exceptions import ExtractionError, NotFoundError
 from .llm import _get_llm_config, _llm_call
+from .redact import redact_json, scrub
 from .utils import egress_client, error_text
 
 logger = logging.getLogger(__name__)
@@ -56,8 +57,8 @@ _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def _sanitize_str(s: str, max_len: int) -> str:
-    """Strip control characters and truncate."""
-    return _CONTROL_CHAR_RE.sub("", s)[:max_len]
+    """Strip control characters, redact, then truncate: a cut secret could be too short for the rules."""
+    return scrub(_CONTROL_CHAR_RE.sub("", s))[:max_len]
 
 
 def _validate_extraction(data: object) -> dict:
@@ -183,6 +184,7 @@ def _record_entity(
     """Insert-or-update a named entity (method/dataset) and return its ID."""
     if table not in _ENTITY_TABLES:
         raise ValueError(f"Invalid entity table: {table!r}")
+    name, description = redact_json([name, description])
     conn.execute(
         f"INSERT INTO {table} (name, paper_id, description, chunk_id, source)"  # noqa: S608  # trusted internal identifier, not user input
         " VALUES (?, ?, ?, ?, ?)"
@@ -263,6 +265,7 @@ def record_metric(
     source: str = "user",
 ) -> dict:
     """Record a metric value."""
+    name, unit = redact_json([name, unit])
     cursor = conn.execute(
         "INSERT INTO metrics (name, value, unit, dataset_id, method_id, paper_id, chunk_id, source)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

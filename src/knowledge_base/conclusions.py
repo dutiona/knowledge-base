@@ -7,6 +7,7 @@ import sqlite3
 
 from .db import escape_like
 from .exceptions import KnowledgeBaseError, NotFoundError, ValidationError
+from .redact import redact_json
 
 __all__ = [
     "get_conclusion_chain",
@@ -42,6 +43,7 @@ def record_conclusion(
         if missing:
             raise NotFoundError(f"Chunk IDs not found: {missing}")
 
+    claim, session_context = redact_json([claim, session_context])
     cursor = conn.execute(
         "INSERT INTO conclusions (claim, confidence, source_chunk_ids, session_context) VALUES (?, ?, ?, ?)",
         (claim, confidence, json.dumps(chunk_ids), session_context),

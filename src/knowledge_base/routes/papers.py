@@ -67,7 +67,7 @@ def register_paper_tool(
         year: Publication year.
         venue: Conference or journal name.
         doi: Digital Object Identifier.
-        bibtex: Raw BibTeX entry (stored as-is for export).
+        bibtex: Raw BibTeX entry, stored for export; like the other fields, a secret in it is stored redacted.
         source_uri: Path of an already-ingested file to link chunks to this paper.
         skip_auto_relate: If True, skip auto-scheduling similarity scan (useful for bulk imports).
     """
