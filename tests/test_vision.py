@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from knowledge_base.db import get_connection, init_schema
-from knowledge_base.exceptions import NotFoundError, ValidationError
+from knowledge_base.exceptions import ExtractionError, NotFoundError, ValidationError
 from knowledge_base.vision import _FIGURE_BASE, _FIGS_PER_PAGE, _figure_chunks_query
 from tests.declared_env import TEST_EMBED_DIM
 
@@ -1338,6 +1338,153 @@ def test_extract_figures_per_page_error(mock_vision, mock_embed, tmp_path, caplo
     assert error.endswith(": HTTPStatusError (HTTP 500)")
     assert "Vision call failed" in caplog.text and "vision.example.test" not in caplog.text
     assert result["figures_found"] == 1
+
+
+def _vision_down(b64, prompt, **_config):
+    raise httpx.ConnectError("connection refused")
+
+
+def _describe(text: str):
+    """A vision model that finds one figure, described as *text* and the image it was sent."""
+
+    def call(b64, prompt, **_config):
+        return [{"figure_type": "chart", "description": f"{text} {hash(b64)}", "title": None, "entities_mentioned": []}]
+
+    return call
+
+
+def _stored_figures(conn) -> dict[int, list[tuple[int, str]]]:
+    """The stored figure chunks by 0-based page, as ``(id, content)``."""
+    stored: dict[int, list[tuple[int, str]]] = {}
+    for row in conn.execute("SELECT id, content, metadata FROM chunks WHERE source_type = 'figure' ORDER BY id"):
+        stored.setdefault(json.loads(row["metadata"])["page"], []).append((row["id"], row["content"]))
+    return stored
+
+
+@pytest.mark.parametrize("pages", [None, [0]], ids=["auto", "explicit"])
+def test_a_figure_job_whose_calls_all_fail_is_failed_and_keeps_the_figures(tmp_path, stub_document_embedder, pages):
+    """#699: it deleted them and was recorded as completed. Page 1 is no candidate of an auto run, and stays too."""
+    from knowledge_base.jobs import _JobWorker, get_job, submit_job
+    from knowledge_base.vision import _heuristic_filter, extract_figures
+
+    conn, paper_id, pdf_path = _setup_paper_with_pdf(tmp_path)
+    assert _heuristic_filter(pdf_path) == [0]
+    with patch("knowledge_base.vision._vision_call", side_effect=_describe("first")):
+        extract_figures(conn, paper_id, pages=[0, 1])
+    before = _stored_figures(conn)
+    assert sorted(before) == [0, 1]
+
+    with patch("knowledge_base.jobs._ensure_worker_running"):
+        job_id = submit_job(conn, paper_id, "extract_figures", {"pages": pages})
+    with patch("knowledge_base.vision._vision_call", side_effect=_vision_down):
+        _JobWorker()._tick(conn)
+
+    job = get_job(conn, job_id)
+    assert job is not None
+    assert job["status"] == "failed"
+    assert "vision" in job["error"] and "ConnectError" in job["error"]
+    (error,) = json.loads(job["result"])["errors"]
+    assert "ConnectError" in error
+    assert _stored_figures(conn) == before
+
+
+@pytest.mark.parametrize("pages", [None, [0, 1]], ids=["auto", "explicit"])
+def test_a_page_with_a_failed_call_keeps_its_figures_while_the_others_are_replaced(
+    tmp_path, stub_document_embedder, pages
+):
+    """#699: every requested page lost its stored figures, whatever had happened to its calls."""
+    import base64
+
+    from knowledge_base.vision import _render_page, extract_figures
+
+    conn, paper_id, pdf_path = _setup_paper_with_pdf(tmp_path, ["Figure 1: loss", "Figure 2: accuracy"])
+    with patch("knowledge_base.vision._vision_call", side_effect=_describe("first")):
+        extract_figures(conn, paper_id, pages=[0, 1])
+    before = _stored_figures(conn)
+
+    failing = base64.b64encode(_render_page(pdf_path, 1)).decode("ascii")
+
+    def page_1_down(b64, prompt, **config):
+        return (_vision_down if b64 == failing else _describe("second"))(b64, prompt, **config)
+
+    with patch("knowledge_base.vision._vision_call", side_effect=page_1_down):
+        result = extract_figures(conn, paper_id, pages=pages)
+
+    after = _stored_figures(conn)
+    assert after[1] == before[1]
+    ((_, replaced),) = after[0]
+    assert replaced.startswith("second")
+    assert (result["pages_processed"], result["pages_failed"], result["pages_kept"]) == (1, 1, 1)
+    assert (result["figures_found"], result["chunks_created"], len(result["errors"])) == (1, 1, 1)
+
+
+def _paper_with_two_captioned_images(tmp_path, mock_img_dir):
+    from PIL import Image
+
+    conn, paper_id, pdf_path = _setup_paper_with_pdf(tmp_path)
+    mock_img_dir.return_value = tmp_path
+    for name, color in (("a.png", "red"), ("b.png", "blue")):
+        Image.new("RGB", (8, 8), color=color).save(tmp_path / name)
+    text = "![](a.png)\n\nFigure 1: Loss.\n\n" + "Text.\n\n" * 5 + "![](b.png)\n\nFigure 2: Accuracy.\n"
+    conn.execute(
+        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
+        "VALUES ('two', ?, 'pdf', ?, 1, ?)",
+        (text, pdf_path, json.dumps({"images": ["a.png", "b.png"], "pages": [1]})),
+    )
+    conn.commit()
+    return conn, paper_id
+
+
+@patch("knowledge_base.vision.pdf_image_dir")
+def test_captions_stored_during_an_outage_give_way_to_the_first_description(
+    mock_img_dir, tmp_path, stub_document_embedder
+):
+    """A caption that stands in for a failed description (#699) is no figure to keep when a sibling's call fails."""
+    from knowledge_base.vision import extract_figures
+
+    conn, paper_id = _paper_with_two_captioned_images(tmp_path, mock_img_dir)
+    with patch("knowledge_base.vision._vision_call", side_effect=_vision_down), pytest.raises(ExtractionError):
+        extract_figures(conn, paper_id, pages=[0])
+    captions = _stored_figures(conn)
+    assert [text for _, text in captions[0]] == ["Figure 1: Loss.", "Figure 2: Accuracy."]
+    with patch("knowledge_base.vision._vision_call", side_effect=_vision_down), pytest.raises(ExtractionError):
+        extract_figures(conn, paper_id, pages=[0])
+    assert _stored_figures(conn) == captions
+
+    def second_image_down(b64, prompt, **config):
+        return (_vision_down if "Figure 2" in prompt else _describe("described"))(b64, prompt, **config)
+
+    with patch("knowledge_base.vision._vision_call", side_effect=second_image_down):
+        result = extract_figures(conn, paper_id, pages=[0])
+    assert result["pages_kept"] == 0
+    figures = _stored_figures(conn)[0]
+    assert len(figures) == 2
+    assert "described" in figures[0][1] and figures[1][1] == "Figure 2: Accuracy."
+
+    with patch("knowledge_base.vision._vision_call", side_effect=second_image_down):
+        assert extract_figures(conn, paper_id, pages=[0])["pages_kept"] == 1
+    assert _stored_figures(conn)[0] == figures
+
+
+@patch("knowledge_base.vision.pdf_image_dir")
+def test_failed_pages_are_counted_once_and_named_as_the_tool_names_them(mock_img_dir, tmp_path, stub_document_embedder):
+    """Two failed images of one page counted as two pages, and the tool's page 1 was reported as page 0."""
+    from knowledge_base.vision import extract_figures
+
+    conn, paper_id = _paper_with_two_captioned_images(tmp_path, mock_img_dir)
+
+    def images_down(b64, prompt, **config):
+        return (_vision_down if "Figure " in prompt else _describe("described"))(b64, prompt, **config)
+
+    with patch("knowledge_base.vision._vision_call", side_effect=images_down):
+        result = extract_figures(conn, paper_id, pages=[0, 1])
+    assert result["pages_failed"] == 1
+    assert sorted(e.split(" region")[0] for e in result["errors"]) == ["Page 1", "Page 1"]
+
+    captions = _stored_figures(conn)[0]
+    with patch("knowledge_base.vision._vision_call", side_effect=images_down):
+        assert extract_figures(conn, paper_id, pages=[0, 1])["pages_kept"] == 1
+    assert _stored_figures(conn)[0] == captions
 
 
 # ---------------------------------------------------------------------------
@@ -3454,68 +3601,6 @@ def test_extract_figures_metadata_enrichment_layers(mock_vision, mock_embed, tmp
     assert "vision_llm" in meta["enrichment_layers"]
     # No caption extracted = no pymupdf4llm layer
     assert "pymupdf4llm" not in meta["enrichment_layers"]
-
-
-# ---------------------------------------------------------------------------
-# Best-effort degradation tests
-# ---------------------------------------------------------------------------
-
-
-@patch("knowledge_base.vision.pdf_image_dir")
-@patch("knowledge_base.vision._embed_with_config")
-@patch("knowledge_base.vision._vision_call")
-def test_extract_figures_degrades_to_caption_on_vision_failure(mock_vision, mock_embed, mock_img_dir, tmp_path):
-    """When vision fails but caption exists, a caption-only chunk is created."""
-    from knowledge_base.vision import extract_figures
-    import struct
-    import zlib
-
-    mock_vision.side_effect = Exception("Vision API timeout")
-    mock_embed.return_value = ([[0.1] * TEST_EMBED_DIM], {})
-
-    conn, paper_id, pdf_path = _setup_paper_with_pdf(tmp_path)
-
-    # Hermetic image dir
-    image_dir = tmp_path / "extracted_images"
-    mock_img_dir.return_value = image_dir
-    image_dir.mkdir(parents=True, exist_ok=True)
-
-    # Minimal PNG
-    sig = b"\x89PNG\r\n\x1a\n"
-    ihdr_data = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    ihdr_crc = zlib.crc32(b"IHDR" + ihdr_data) & 0xFFFFFFFF
-    ihdr = struct.pack(">I", 13) + b"IHDR" + ihdr_data + struct.pack(">I", ihdr_crc)
-    raw = zlib.compress(b"\x00\x00\x00\x00")
-    idat_crc = zlib.crc32(b"IDAT" + raw) & 0xFFFFFFFF
-    idat = struct.pack(">I", len(raw)) + b"IDAT" + raw + struct.pack(">I", idat_crc)
-    iend_crc = zlib.crc32(b"IEND") & 0xFFFFFFFF
-    iend = struct.pack(">I", 0) + b"IEND" + struct.pack(">I", iend_crc)
-    (image_dir / "img-0001.png").write_bytes(sig + ihdr + idat + iend)
-
-    chunk_text = "![](img-0001.png)\n\nFigure 1: Key results.\n\nMore text."
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', ?, 1, ?)",
-        (
-            "deg_hash",
-            chunk_text,
-            str(pdf_path),
-            json.dumps({"images": ["img-0001.png"], "pages": [1]}),
-        ),
-    )
-    conn.commit()
-
-    result = extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
-    # Vision failed but caption exists — should still create a chunk
-    assert result["chunks_created"] >= 1
-
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
-    assert fig_chunk is not None
-    assert "Key results" in fig_chunk["content"]
-
-    meta = json.loads(fig_chunk["metadata"])
-    assert meta["enrichment_layers"] == ["pymupdf4llm"]
-    assert "vision_llm" not in meta["enrichment_layers"]
 
 
 @patch("knowledge_base.vision.pdf_image_dir")

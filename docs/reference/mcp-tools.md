@@ -1035,8 +1035,9 @@ Get the status and progress of a background extraction job.
 
 A failed job's `error` names the failure class and, for an HTTP failure, its status
 (`HTTPStatusError (HTTP 503)`); it never carries the endpoint's URL or an httpx error's own text. `result.errors`
-holds one such message per failed chunk or entity-resolution call. An `extract_structure` job whose entity resolution
-failed is `failed`, with its findings stored and their aliases unmerged.
+holds one such message per failed chunk, entity-resolution call or vision call. An `extract_structure` job whose entity
+resolution failed is `failed`, with its findings stored and their aliases unmerged. An `extract_figures` job whose every
+vision call failed is `failed`, with the stored figures kept.
 
 ### list_jobs_tool
 

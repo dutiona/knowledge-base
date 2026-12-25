@@ -6,6 +6,8 @@ Raised by library functions instead of returning ``{"error": ...}`` dicts. A too
 
 from __future__ import annotations
 
+from typing import Any
+
 __all__ = [
     "EmbeddingModelMismatchError",
     "ExtractionError",
@@ -51,13 +53,13 @@ class PdfParseError(KnowledgeBaseError):
 
 
 class ExtractionError(KnowledgeBaseError):
-    """LLM extraction or entity resolution failure."""
+    """LLM extraction, entity resolution or figure extraction failure."""
 
     def __init__(
         self,
         message: str,
         *,
-        errors: list[dict] | None = None,
+        errors: list[Any] | None = None,
         raw: str | None = None,
     ) -> None:
         super().__init__(message)

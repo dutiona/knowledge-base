@@ -30,7 +30,7 @@ Some figures are vector-drawn (plots, diagrams composed of PDF drawing primitive
 
 7. **Enrichment** -- OmniParser text/icons are merged into figure descriptions (keyed by image name for extracted images, by page number for vector pages).
 
-8. **Storage** -- Figure descriptions are embedded and stored as chunks with `source_type='figure'`. Old figure chunks are deleted first (unscoped for full refresh, page-scoped for explicit pages). Vector-rendered PNGs and mixed-page vector region crops are saved to `<data-dir>/figures/<paper_id>/`, where the data dir is resolved per `kb_data_dir()`: the `KNOWLEDGE_BASE_DATA_DIR` environment variable if set, else the directory containing the live database (so artifacts follow a relocated DB), else `~/.local/share/knowledge-base/`.
+8. **Storage** -- Figure descriptions are embedded and stored as chunks with `source_type='figure'`. Old figure chunks are deleted first (unscoped for full refresh, page-scoped for explicit pages). A page with a failed vision call keeps its stored figures; see [When vision calls fail](#when-vision-calls-fail). Vector-rendered PNGs and mixed-page vector region crops are saved to `<data-dir>/figures/<paper_id>/`, where the data dir is resolved per `kb_data_dir()`: the `KNOWLEDGE_BASE_DATA_DIR` environment variable if set, else the directory containing the live database (so artifacts follow a relocated DB), else `~/.local/share/knowledge-base/`.
 
 ### Known limitations
 
@@ -124,6 +124,19 @@ Response:
   "message": "Use get_job_status(job_id) to poll progress."
 }
 ```
+
+### When vision calls fail
+
+`result.errors` holds one message per failed call, with its 1-based page; `pages_failed` counts the pages.
+
+- **Some calls fail:** the job is `completed`. A page with a failed call keeps the figures an earlier run stored, and
+  what its other calls found is dropped; `pages_kept` counts these pages. The other pages are replaced. A page without
+  stored figures gets what this run found, with an image's caption in place of a description that failed. A page that
+  holds only such captions is replaced by the first run that describes one of its figures.
+- **Every call fails** (the vision server is down): the job is `failed`, its `error` quotes the first failure, and every
+  stored figure stays. Only the captions of pages that had no figure are stored.
+
+Submit the extraction again to fill in what is missing.
 
 ## ETA Gate
 
