@@ -552,9 +552,10 @@ def re_embed(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
     declared = load_embed_settings()
     new_model, new_dim = declared.model, declared.dim
 
-    # Inherit chunk_strategy from current active space
     active = get_active_space(conn)
-    strategy = active["chunk_strategy"] if active else "mechanical"
+    # The space holds every strategy. Promotion copies this one to the config row that says how to cut the next PDF.
+    configured = conn.execute("SELECT value FROM config WHERE key = 'chunk_strategy'").fetchone()
+    strategy = configured["value"] if configured else "mechanical"
 
     # Generate unique space name
     sanitized = re.sub(r"[^a-zA-Z0-9_]", "_", new_model)
