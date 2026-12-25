@@ -53,6 +53,7 @@ src/knowledge_base/
   store_lock.py    # the store lock: one writer process per database (#596)
   db.py            # SQLite schema, migrations, connection helpers
   ingest.py        # PDF/code/web/markdown ingestion pipeline
+  pdf_parser.py    # PDF pages from bounded child processes
   redact.py        # Secret redaction (memory-engine's rules); redact_store.py: the redact command
   search.py        # Hybrid search (FTS5 + sqlite-vec + RRF)
   extraction.py    # LLM-powered structured extraction (map-reduce)

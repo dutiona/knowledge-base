@@ -11,6 +11,7 @@ __all__ = [
     "ExtractionError",
     "KnowledgeBaseError",
     "NotFoundError",
+    "PdfParseError",
     "RequestFloorError",
     "ValidationError",
 ]
@@ -43,6 +44,10 @@ class RequestFloorError(ValidationError):
 
 class EmbeddingModelMismatchError(KnowledgeBaseError):
     """ADR-0015 §3: an embedding identity differs from the recorded one (ME: ``EmbeddingModelMismatch``)."""
+
+
+class PdfParseError(KnowledgeBaseError):
+    """The parser failed on a PDF, or was killed at its memory or time limit (#687); it names the file."""
 
 
 class ExtractionError(KnowledgeBaseError):

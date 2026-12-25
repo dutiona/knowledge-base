@@ -12,6 +12,8 @@ Page numbers are tracked per chunk and stored in chunk metadata. Extracted image
 
 If pymupdf4llm is not installed, ingestion falls back to flat text extraction via PyMuPDF (`fitz`), which loses structural information.
 
+The parser runs in a child process, 20 pages at a time, and each child is killed at 3 GB of memory or after 600 seconds. A PDF that breaks a limit, or that the parser cannot read, fails alone: nothing of it is stored, the error names the file, and an earlier ingest of it stays as it was. In a directory the next file is ingested; the failed file is listed with its `error` in `details` and counted in `files_failed`, and `knowledge-base-ingest` exits non-zero.
+
 ## Markdown and Text Files
 
 Markdown (`.md`), plain text (`.txt`), Typst (`.typ`), and reStructuredText (`.rst`) files are all read as plain text and chunked using fixed-size splitting: 1000 characters per chunk with 200-character overlap. No header-aware chunking is applied to these formats -- header-aware splitting is only used for PDFs (via pymupdf4llm's markdown output).
@@ -149,6 +151,7 @@ The response includes per-file results:
 ```json
 {
   "files_processed": 3,
+  "files_failed": 0,
   "chunks_added": 47,
   "chunks_skipped": 0,
   "details": [

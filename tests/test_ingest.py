@@ -5,6 +5,7 @@ import json
 import socket
 import sqlite3
 import subprocess
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -12,8 +13,6 @@ from knowledge_base.chunking import chunk_python_ast as _chunk_python_ast
 from knowledge_base.chunking import chunk_text as _chunk_text
 from knowledge_base.db import _cleanup_conclusion_refs, get_connection, init_schema
 from knowledge_base.ingest import (
-    _extract_pdf_markdown,
-    _extract_pdf_text,
     ingest_directory,
     ingest_file,
     pdf_image_dir,
@@ -3145,100 +3144,20 @@ def test_ingest_detects_duplicate_by_hash(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_pymupdf4llm(pages_data):
-    """Create a mock pymupdf4llm module that returns given pages_data."""
-    mock_mod = MagicMock()
-    mock_mod.__version__ = "1.27.2.1"
-    mock_mod.to_markdown.return_value = pages_data
-    return mock_mod
-
-
 _SIMPLE_PAGES = [
-    {
-        "metadata": {"page": 1},
-        "text": "## Introduction\nThis paper presents a novel approach.\n",
-    },
-    {
-        "metadata": {"page": 2},
-        "text": "## Methods\nWe used a transformer architecture.\n",
-    },
+    (1, "## Introduction\nThis paper presents a novel approach.\n"),
+    (2, "## Methods\nWe used a transformer architecture.\n"),
 ]
 
 
-@pytest.mark.usefixtures("stub_document_embedder")
-def test_extract_pdf_markdown_basic(tmp_path):
-    """Mock pymupdf4llm returns structured markdown with page map."""
-    import sys
-
-    pdf = tmp_path / "test.pdf"
-    pdf.write_bytes(b"%PDF-1.4 fake")
-
-    mock_mod = _make_mock_pymupdf4llm(_SIMPLE_PAGES)
-    with patch.dict(sys.modules, {"pymupdf4llm": mock_mod}):
-        text, page_map = _extract_pdf_markdown(pdf)
-
-    assert "## Introduction" in text
-    assert "## Methods" in text
-    # page_map should have two entries
-    assert len(page_map) == 2
-    assert 1 in page_map.values()
-    assert 2 in page_map.values()
-
-
-@pytest.mark.usefixtures("stub_document_embedder")
-def test_extract_pdf_markdown_with_images(tmp_path):
-    """image_dir is created and passed to to_markdown."""
-    import sys
-
-    pdf = tmp_path / "test.pdf"
-    pdf.write_bytes(b"%PDF-1.4 fake")
-    image_dir = tmp_path / "images"
-
-    mock_mod = _make_mock_pymupdf4llm(_SIMPLE_PAGES)
-    with patch.dict(sys.modules, {"pymupdf4llm": mock_mod}):
-        _text, _page_map = _extract_pdf_markdown(pdf, image_dir=image_dir)
-
-    assert image_dir.exists()
-    # Verify to_markdown was called with write_images=True
-    call_kwargs = mock_mod.to_markdown.call_args
-    assert call_kwargs[1]["write_images"] is True
-    assert call_kwargs[1]["image_path"] == str(image_dir)
-
-
-@pytest.mark.usefixtures("stub_document_embedder")
-def test_extract_pdf_markdown_fallback_on_import_error(tmp_path):
-    """Falls back to flat extraction when pymupdf4llm is unavailable."""
-    import sys
-
-    pdf = tmp_path / "test.pdf"
-    # Create a minimal valid PDF so fitz.open works
-    import fitz
-
-    doc = fitz.open()
-    page = doc.new_page()
-    page.insert_text((72, 72), "Hello fallback world")
-    doc.save(str(pdf))
-    doc.close()
-
-    # Remove pymupdf4llm from sys.modules to trigger ImportError
-    saved = sys.modules.pop("pymupdf4llm", None)
-    try:
-        with patch.dict(sys.modules, {"pymupdf4llm": None}):
-            text, page_map = _extract_pdf_markdown(pdf)
-    finally:
-        if saved is not None:
-            sys.modules["pymupdf4llm"] = saved
-
-    assert "Hello fallback world" in text
-    assert page_map == {}
-    assert text == _extract_pdf_text(pdf)
+def _parsed(pages):
+    """The parser's child answers *pages*; tests/test_pdf_parser.py covers the child itself."""
+    return patch("knowledge_base.ingest.parse_pdf", return_value=pages)
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_ingest_pdf_uses_markdown_chunks(tmp_path):
     """End-to-end: ingest a PDF → chunks have markdown structure + metadata."""
-    import sys
-
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -3246,8 +3165,7 @@ def test_ingest_pdf_uses_markdown_chunks(tmp_path):
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
 
-    mock_mod = _make_mock_pymupdf4llm(_SIMPLE_PAGES)
-    with patch.dict(sys.modules, {"pymupdf4llm": mock_mod}):
+    with _parsed(_SIMPLE_PAGES):
         result = ingest_file(conn, pdf, source_type="pdf")
 
     assert result["chunks_added"] >= 1
@@ -3266,8 +3184,6 @@ def test_ingest_pdf_uses_markdown_chunks(tmp_path):
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_reingest_pdf_uses_markdown(tmp_path):
     """Reingest produces markdown-aware chunks for PDFs."""
-    import sys
-
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -3275,8 +3191,7 @@ def test_reingest_pdf_uses_markdown(tmp_path):
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
 
-    mock_mod = _make_mock_pymupdf4llm(_SIMPLE_PAGES)
-    with patch.dict(sys.modules, {"pymupdf4llm": mock_mod}):
+    with _parsed(_SIMPLE_PAGES):
         ingest_file(conn, pdf, source_type="pdf")
         result = reingest_file(conn, pdf)
 
@@ -3292,8 +3207,6 @@ def test_reingest_pdf_uses_markdown(tmp_path):
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_pdf_chunk_metadata_extractor(tmp_path):
     """PDF chunk metadata includes extractor version and page numbers."""
-    import sys
-
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -3301,15 +3214,14 @@ def test_pdf_chunk_metadata_extractor(tmp_path):
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
 
-    mock_mod = _make_mock_pymupdf4llm(_SIMPLE_PAGES)
-    with patch.dict(sys.modules, {"pymupdf4llm": mock_mod}):
+    with _parsed(_SIMPLE_PAGES):
         ingest_file(conn, pdf, source_type="pdf")
 
     rows = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'pdf'").fetchall()
     assert len(rows) >= 1
     for r in rows:
         meta = json.loads(r["metadata"])
-        assert meta["extractor"] == "pymupdf4llm@1.27.2.1"
+        assert meta["extractor"] == f"pymupdf4llm@{version('pymupdf4llm')}"
         assert "pages" in meta
         assert isinstance(meta["pages"], list)
 
@@ -4414,14 +4326,11 @@ def _failing_second_insert():
 
 @pytest.mark.parametrize("kind", ["markdown", "python", "pdf"])
 def test_a_failed_file_ingest_leaves_no_rows(kb_conn, stub_document_embedder, tmp_path, kind):
-    import sys
-
     from knowledge_base.db import get_vec_table_name
-    from tests.test_redact_paths import _pdf_module
 
     pages = [
-        {"metadata": {"page": 1}, "text": "## Methods\n" + "We erode the image with a disk. " * 60 + "\n"},
-        {"metadata": {"page": 2}, "text": "## Results\n" + "The opening keeps the large grains. " * 60 + "\n"},
+        (1, "## Methods\n" + "We erode the image with a disk. " * 60 + "\n"),
+        (2, "## Results\n" + "The opening keeps the large grains. " * 60 + "\n"),
     ]
     if kind == "markdown":
         f = tmp_path / "notes.md"
@@ -4434,7 +4343,7 @@ def test_a_failed_file_ingest_leaves_no_rows(kb_conn, stub_document_embedder, tm
         f.write_bytes(b"%PDF-1.4 fake")
     with (
         _failing_second_insert(),
-        patch.dict(sys.modules, {"pymupdf4llm": _pdf_module(pages)}),
+        _parsed(pages),
         pytest.raises(sqlite3.OperationalError),
     ):
         ingest_file(kb_conn, f, source_type="pdf" if kind == "pdf" else None, session_id="s")
