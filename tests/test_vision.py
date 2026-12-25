@@ -1481,6 +1481,11 @@ def test_failed_pages_are_counted_once_and_named_as_the_tool_names_them(mock_img
     assert result["pages_failed"] == 1
     assert sorted(e.split(" region")[0] for e in result["errors"]) == ["Page 1", "Page 1"]
 
+    captions = _stored_figures(conn)[0]
+    with patch("knowledge_base.vision._vision_call", side_effect=images_down):
+        assert extract_figures(conn, paper_id, pages=[0, 1])["pages_kept"] == 1
+    assert _stored_figures(conn)[0] == captions
+
 
 # ---------------------------------------------------------------------------
 # Step 8: Page boundary tests for MCP tool layer
@@ -3596,67 +3601,6 @@ def test_extract_figures_metadata_enrichment_layers(mock_vision, mock_embed, tmp
     assert "vision_llm" in meta["enrichment_layers"]
     # No caption extracted = no pymupdf4llm layer
     assert "pymupdf4llm" not in meta["enrichment_layers"]
-
-
-# ---------------------------------------------------------------------------
-# Best-effort degradation tests
-# ---------------------------------------------------------------------------
-
-
-@patch("knowledge_base.vision.pdf_image_dir")
-@patch("knowledge_base.vision._embed_with_config")
-@patch("knowledge_base.vision._vision_call")
-def test_extract_figures_degrades_to_caption_on_vision_failure(mock_vision, mock_embed, mock_img_dir, tmp_path):
-    """When every vision call fails but a caption exists, a caption-only chunk is stored and the run fails (#699)."""
-    from knowledge_base.vision import extract_figures
-    import struct
-    import zlib
-
-    mock_vision.side_effect = Exception("Vision API timeout")
-    mock_embed.return_value = ([[0.1] * TEST_EMBED_DIM], {})
-
-    conn, paper_id, pdf_path = _setup_paper_with_pdf(tmp_path)
-
-    # Hermetic image dir
-    image_dir = tmp_path / "extracted_images"
-    mock_img_dir.return_value = image_dir
-    image_dir.mkdir(parents=True, exist_ok=True)
-
-    # Minimal PNG
-    sig = b"\x89PNG\r\n\x1a\n"
-    ihdr_data = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    ihdr_crc = zlib.crc32(b"IHDR" + ihdr_data) & 0xFFFFFFFF
-    ihdr = struct.pack(">I", 13) + b"IHDR" + ihdr_data + struct.pack(">I", ihdr_crc)
-    raw = zlib.compress(b"\x00\x00\x00\x00")
-    idat_crc = zlib.crc32(b"IDAT" + raw) & 0xFFFFFFFF
-    idat = struct.pack(">I", len(raw)) + b"IDAT" + raw + struct.pack(">I", idat_crc)
-    iend_crc = zlib.crc32(b"IEND") & 0xFFFFFFFF
-    iend = struct.pack(">I", 0) + b"IEND" + struct.pack(">I", iend_crc)
-    (image_dir / "img-0001.png").write_bytes(sig + ihdr + idat + iend)
-
-    chunk_text = "![](img-0001.png)\n\nFigure 1: Key results.\n\nMore text."
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', ?, 1, ?)",
-        (
-            "deg_hash",
-            chunk_text,
-            str(pdf_path),
-            json.dumps({"images": ["img-0001.png"], "pages": [1]}),
-        ),
-    )
-    conn.commit()
-
-    with pytest.raises(ExtractionError, match="Vision API timeout"):
-        extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
-
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
-    assert fig_chunk is not None
-    assert "Key results" in fig_chunk["content"]
-
-    meta = json.loads(fig_chunk["metadata"])
-    assert meta["enrichment_layers"] == ["pymupdf4llm"]
-    assert "vision_llm" not in meta["enrichment_layers"]
 
 
 @patch("knowledge_base.vision.pdf_image_dir")

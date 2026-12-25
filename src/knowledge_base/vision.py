@@ -1915,29 +1915,14 @@ def _figure_chunks_query(source_uri: str, pages: list[int] | None) -> tuple[str,
     ``_FIGURE_BASE + page * _FIGS_PER_PAGE``) is OR-joined so only those pages'
     figures are matched; otherwise every figure for *source_uri* is selected.
     """
-    if pages:
-        page_clauses: list[str] = []
-        page_params: list[int] = []
-        for p in pages:
-            page_clauses.append("(chunk_index >= ? AND chunk_index < ?)")
-            page_params.extend(
-                [
-                    _FIGURE_BASE + p * _FIGS_PER_PAGE,
-                    _FIGURE_BASE + (p + 1) * _FIGS_PER_PAGE,
-                ]
-            )
-        page_filter = f" AND ({' OR '.join(page_clauses)})"
-        # page_filter is built from fixed internal SQL fragments
-        # ("(chunk_index >= ? AND chunk_index < ?)" joined by " OR "); all values
-        # flow through ? placeholders, never string interpolation.
-        sql = (
-            f"SELECT id, chunk_index, metadata FROM chunks WHERE source_uri = ? AND source_type = 'figure'{page_filter}"  # noqa: S608  # trusted internal identifier, not user input
-        )
-        return sql, (source_uri, *page_params)
-    return (
-        "SELECT id, chunk_index, metadata FROM chunks WHERE source_uri = ? AND source_type = 'figure'",
-        (source_uri,),
-    )
+    sql = "SELECT id, chunk_index, metadata FROM chunks WHERE source_uri = ? AND source_type = 'figure'"
+    if not pages:
+        return sql, (source_uri,)
+    page_params: list[int] = []
+    for p in pages:
+        page_params.extend([_FIGURE_BASE + p * _FIGS_PER_PAGE, _FIGURE_BASE + (p + 1) * _FIGS_PER_PAGE])
+    page_filter = " OR ".join(["(chunk_index >= ? AND chunk_index < ?)"] * len(pages))
+    return f"{sql} AND ({page_filter})", (source_uri, *page_params)
 
 
 def _figure_page(chunk_index: int) -> int:
@@ -1948,16 +1933,22 @@ def _figure_page(chunk_index: int) -> int:
 def _pages_to_keep(conn: sqlite3.Connection, source_uri: str, vision: VisionResults) -> set[int]:
     """The pages whose stored figures this run must not replace (#699).
 
-    A page with a failed call keeps them, unless they are only captions stored in place of failed descriptions. A run
-    whose every call failed keeps them all, on the pages it did not look at too.
+    A page with a failed call keeps them, unless they are only captions stored in place of failed descriptions and
+    this run described a figure of the page. A run whose every call failed keeps them all, on the pages it did not
+    look at too.
     """
+    described = {p for p, figures in vision.page_results.items() if any(not f.get("_vision_failed") for f in figures)}
     sql, params = _figure_chunks_query(source_uri, None)
     keep: set[int] = set()
     for row in conn.execute(sql, params):
         page = _figure_page(row["chunk_index"])
-        layers = json.loads(row["metadata"] or "{}").get("enrichment_layers")
-        described = layers is None or "vision_llm" in layers
-        if vision.all_failed or (page in vision.failed_pages and described):
+        if vision.all_failed or (
+            page in vision.failed_pages
+            and (
+                page not in described
+                or "vision_llm" in json.loads(row["metadata"] or "{}").get("enrichment_layers", ["vision_llm"])
+            )
+        ):
             keep.add(page)
     return keep
 
@@ -2201,8 +2192,7 @@ def extract_figures(
     Thread-safe architecture: all SQLite access happens on the main thread.
     Vision API calls are dispatched to a thread pool.
 
-    A page with a failed call keeps its stored figures (``pages_kept``). When every call failed, no stored figure is
-    touched, the captions of pages that had none are stored, and ``ExtractionError`` reports the failure (#699).
+    Raises ``ExtractionError`` when every vision call failed (#699); ``_pages_to_keep`` says which figures stay.
     """
     config = _get_vision_config(conn)  # first: refuses while vision is off
 
