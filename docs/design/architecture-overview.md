@@ -57,7 +57,7 @@ graph LR
 
 **`query_log.py`** -- The query log. The `search_index` route stores one row per search, outages included: the redacted query, its arguments, the queried space, each leg's candidates and the served chunks. `judge_query` adds the user's one-word verdict. It feeds the retrieval golden set; internal `search()` callers are not logged.
 
-**`extraction.py`** -- LLM-powered structured extraction of methods, datasets, and metrics from paper chunks. Short documents (<8000 chars) use a single LLM call. Longer documents use map-reduce: per-chunk extraction followed by LLM-based entity resolution (for methods and datasets only; metrics bypass resolution) and atomic storage. Also provides `configure_llm` for switching between Ollama and OpenAI-compatible providers, with an advisory connectivity probe after saving config.
+**`extraction.py`** -- LLM-powered structured extraction of methods, datasets, and metrics from paper chunks. Short documents (<8000 chars) use a single LLM call. Longer documents use map-reduce: per-chunk extraction followed by LLM-based entity resolution (for methods and datasets only; metrics bypass resolution; in calls of bounded size) and atomic storage. A finding its text does not hold is dropped, and a failed resolution call fails the extraction after the findings are stored. Also provides `configure_llm` for switching between Ollama and OpenAI-compatible providers, with an advisory connectivity probe after saving config.
 
 **`vision.py`** -- Figure extraction from PDF pages using vision models. Renders candidate pages as PNG (2x resolution via PyMuPDF), sends to a vision API (OpenAI-compatible chat completions format), validates and stores figure descriptions as searchable `figure` chunks. Optional OmniParser enrichment adds OCR text and icon detection. Uses ThreadPoolExecutor for parallel vision API calls while keeping all SQLite access on the main thread.
 
@@ -161,4 +161,4 @@ The server uses three mechanisms for thread safety:
 
 **RRF over learned fusion.** Reciprocal Rank Fusion (k=60) merges FTS5 and vector results without any training data. The fixed k=60 parameter follows the original Cormack et al. recommendation and works well across domains without tuning.
 
-**Map-reduce for unbounded documents.** Papers can have hundreds of chunks. Rather than concatenating (context window limits) or sampling (information loss), map-reduce extracts facts per-chunk and then resolves entities across chunks in a separate LLM call. This scales linearly with document length.
+**Map-reduce for unbounded documents.** Papers can have hundreds of chunks. Rather than concatenating (context window limits) or sampling (information loss), map-reduce extracts facts per-chunk and then resolves entities across chunks in separate LLM calls of bounded size. This scales linearly with document length.

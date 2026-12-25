@@ -716,7 +716,8 @@ def test_extracted_text_is_stored_redacted(kb_conn):
     from knowledge_base.papers import register_paper
 
     paper = register_paper(kb_conn, "P")["paper_id"]
-    ingest._insert_chunk(kb_conn, content_hash="h", content="c", source_type="pdf", source_uri="/p.pdf", chunk_index=0)
+    text = scrub(f"m {GITHUB_TOKEN}, d {GITHUB_TOKEN}, x {AWS_KEY}: 1")  # as every ingest path stores it
+    ingest._insert_chunk(kb_conn, content_hash="h", content=text, source_type="pdf", source_uri="/p.pdf", chunk_index=0)
     (chunk,) = kb_conn.execute("SELECT id, content FROM chunks").fetchall()
     cut = "word " * ((MAX_DESCRIPTION_LEN - 15) // 5) + GITHUB_TOKEN
     answer = {

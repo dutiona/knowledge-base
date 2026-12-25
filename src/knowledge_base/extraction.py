@@ -8,12 +8,14 @@ import math
 import re
 import sqlite3
 import time
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
 
+from .chunking import IMAGE_REF_RE
 from .exceptions import ExtractionError, NotFoundError
 from .llm import _get_llm_config, _llm_call
 from .redact import redact_json, scrub
@@ -51,6 +53,10 @@ MAX_METRICS_PER_EXTRACTION = 200
 MAX_RESOLUTION_GROUPS = 100
 MAX_MEMBERS_PER_GROUP = 50
 MAX_SURFACE_FORMS = 20
+
+# A text shorter than this, image references aside, is a heading, a caption or a page header: sent alone, it makes the
+# model invent. Measured on the 35,066 chunks of the #528 corpus: 4% are shorter, and next to none reports a result.
+MIN_TEXT_CHARS = 100
 
 # Control-character pattern (keep tabs, newlines, carriage returns)
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -131,6 +137,63 @@ def _validate_extraction(data: object) -> dict:
         cleaned["metrics"].append(clean_met)
 
     return cleaned
+
+
+def _too_short(text: str) -> bool:
+    """Whether a chunk sent alone cannot hold a finding."""
+    return len(" ".join(IMAGE_REF_RE.sub("", text).split())) < MIN_TEXT_CHARS
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _names(folded: str, name: str) -> bool:
+    """Whether the folded text writes *name*: from a word start, whatever its case, spacing or punctuation."""
+    letters = [re.escape(ch) for ch in _fold(name) if ch.isalnum()]
+    return bool(letters) and re.search(r"(?<![^\W_])" + r"[\W_]*".join(letters), folded) is not None
+
+
+_NUMBER_RE = re.compile(r"((?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(?:\s?([kmb])\b)?", re.IGNORECASE)
+_NUMBER_SUFFIXES = {"": 1.0, "k": 1e3, "m": 1e6, "b": 1e9}
+
+
+def _reports(text: str, value: float) -> bool:
+    """Whether *text* writes *value*, up to its sign, as a number, a percentage (0.95 for 95%) or with a k, M or B."""
+    for digits, suffix in _NUMBER_RE.findall(text):
+        number = float(digits.replace(",", ""))
+        if any(math.isclose(abs(value), number * f) for f in (1.0, 0.01, _NUMBER_SUFFIXES[suffix.lower()])):
+            return True
+    return False
+
+
+def _ground(extraction: dict, text: str) -> dict:
+    """Keep the findings *text* holds, under names it uses, and count the others as ``ungrounded`` (#695).
+
+    A method or dataset needs its name or a surface form in the text, and takes the first one found there as its name.
+    A metric needs its value there; its name may be the model's own words, but not the prompt's.
+    """
+    folded = _fold(text)
+    ungrounded = 0
+    renamed: dict[str, str] = {}
+    grounded: dict = {}
+    for key in ("methods", "datasets"):
+        grounded[key] = []
+        for item in extraction[key]:
+            forms = [f for f in dict.fromkeys([item["name"], *item.get("surface_forms", [])]) if _names(folded, f)]
+            if not forms:
+                ungrounded += 1
+                continue
+            renamed[item["name"]] = forms[0]
+            grounded[key].append({**item, "name": forms[0], "surface_forms": forms})
+    grounded["metrics"] = []
+    for met in extraction["metrics"]:
+        if not _reports(text, met["value"]) or (_names(_PROMPTS, met["metric"]) and not _names(folded, met["metric"])):
+            ungrounded += 1
+            continue
+        links = {k: renamed.get(met[k], met[k]) for k in ("method", "dataset") if k in met}
+        grounded["metrics"].append({**met, **links})
+    return {**grounded, "ungrounded": ungrounded}
 
 
 def _validate_resolution(data: object) -> dict:
@@ -423,16 +486,19 @@ Return a JSON object with three arrays:
 2. "datasets": array of {{"name": "dataset name", "description": "brief description", "surface_forms": ["name1", "alias1", ...]}}
 3. "metrics": array of {{"metric": "metric name", "value": number, "unit": "unit string", "method": "method name", "dataset": "dataset name"}}
 
-For surface_forms, include ALL names/aliases used to refer to the entity in this chunk
-(e.g., ["our method", "CNN-LSTM", "the proposed approach"]).
+For surface_forms, include ALL names/aliases used to refer to the entity in this chunk.
+Copy every name exactly as the text writes it.
 
 Only extract information that is explicitly stated. Do not infer or hallucinate.
+If the text names no method, dataset or metric, return empty arrays.
 For metrics, only include numeric values that are clearly reported results.
 
 Text:
 {text}
 
 JSON:"""  # noqa: E501  # JSON-schema example lines in LLM prompt; wrapping would alter the prompt sent to the model
+
+_PROMPTS = _fold(_EXTRACT_PROMPT + _MAP_PROMPT)
 
 
 def _map_extract(
@@ -456,7 +522,7 @@ def _map_extract(
     )
     raw = _llm_call(prompt, cfg=cfg, client=client)
     try:
-        result = _validate_extraction(json.loads(raw))
+        result = _ground(_validate_extraction(json.loads(raw)), chunk_text)
     except json.JSONDecodeError as e:
         raise ValueError(f"LLM returned invalid JSON for chunk {chunk_id}: {e}") from e
     for item in result.get("methods") or []:
@@ -520,23 +586,67 @@ Mentions:
 JSON:"""
 
 
+# One resolution call reads at most this many characters of mentions. Its answer repeats the names, so this bounds the
+# answer too: a call over a whole paper outgrows the model's context or the request's time limit (#695).
+_RESOLVE_BATCH_CHARS = 8000
+
+
+def _resolution_batches(mentions: list[dict]) -> list[list[dict]]:
+    """Split the mentions into calls of bounded size, close spellings side by side: only one call's names can merge."""
+    batches: list[list[dict]] = []
+    size = 0
+    for mention in sorted(mentions, key=lambda m: (m["type"], _fold(m["name"]))):
+        chars = len(json.dumps(mention, indent=2))
+        if not batches or size + chars > _RESOLVE_BATCH_CHARS:
+            batches.append([])
+            size = 0
+        batches[-1].append(mention)
+        size += chars
+    return batches
+
+
+def _resolve_batch(mentions: list[dict], elsewhere: set[str], cfg: dict, client: httpx.Client | None) -> list[dict]:
+    """One resolution call. A group's canonical name is one the paper uses: the model's own becomes the first member.
+
+    *elsewhere* holds the names the other calls group: here such a name is only a surface form, not a member.
+    """
+    raw = _llm_call(_RESOLVE_PROMPT.format(entities=json.dumps(mentions, indent=2)), cfg=cfg, client=client)
+    try:
+        groups = _validate_resolution(json.loads(raw))["groups"]
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Entity resolution returned invalid JSON: {e}") from e
+    used = {form.lower() for m in mentions for form in (m["name"], *m["surface_forms"])}
+    kept = []
+    for group in groups:
+        members = [m for m in group.get("members", []) if m.lower() in used - elsewhere]
+        if members:
+            canonical = group["canonical"] if group["canonical"].lower() in used else members[0]
+            kept.append({**group, "canonical": canonical, "members": members})
+    return kept
+
+
 def _resolve_entities(
     all_extractions: list[dict],
     cfg: dict,
     *,
     client: httpx.Client | None = None,
 ) -> dict:
-    """Merge entities across chunks by resolving aliases."""
-    entity_list = _collect_entity_mentions(all_extractions)
-    if not entity_list:
-        return {"groups": []}
+    """Merge entities across chunks by resolving aliases, in as many calls as the paper needs.
 
-    prompt = _RESOLVE_PROMPT.format(entities=json.dumps(entity_list, indent=2))
-    raw = _llm_call(prompt, cfg=cfg, client=client)
-    try:
-        return _validate_resolution(json.loads(raw))
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Entity resolution returned invalid JSON: {e}") from e
+    A failed call is recorded in ``errors`` and leaves its own mentions unmerged; ``calls`` counts them all.
+    """
+    batches = _resolution_batches(_collect_entity_mentions(all_extractions))
+    names = [{m["name"].lower() for m in batch} for batch in batches]
+    groups: list[dict] = []
+    errors: list[dict] = []
+    for i, batch in enumerate(batches):
+        try:
+            groups += _resolve_batch(batch, set().union(*names) - names[i], cfg, client)
+        except Exception as e:
+            detail = error_text(e)  # stored and logged: never httpx's own text (#662)
+            logger.warning("Entity resolution call %d/%d failed: %s", i + 1, len(batches), detail)
+            errors.append({"resolution_call": i + 1, "error": detail})
+    return {"groups": groups, "errors": errors, "calls": len(batches)}
 
 
 def _clear_previous_extraction(conn: sqlite3.Connection, paper_id: int) -> None:
@@ -752,7 +862,7 @@ def _extract_single_pass(conn: sqlite3.Connection, paper_id: int, chunks: list[d
     except Exception as e:
         raise ExtractionError(f"LLM extraction failed: {error_text(e)}") from e
     try:
-        extracted = _validate_extraction(json.loads(raw))
+        extracted = _ground(_validate_extraction(json.loads(raw)), full_text)
     except (json.JSONDecodeError, ValueError) as e:
         raise ExtractionError(str(e), raw=raw) from e
 
@@ -859,6 +969,7 @@ def _extract_single_pass(conn: sqlite3.Connection, paper_id: int, chunks: list[d
         "methods_added": methods_added,
         "datasets_added": datasets_added,
         "metrics_added": metrics_added,
+        "ungrounded_dropped": extracted["ungrounded"],
     }
 
 
@@ -871,6 +982,9 @@ def _extract_map_reduce(
 ) -> dict:
     """Map-reduce path for long documents.
 
+    A chunk too short to hold a finding is not sent, only counted. When a resolution call fails, the findings are
+    stored with that call's aliases unmerged, then ``ExtractionError`` reports the failure (#695).
+
     ``max_workers`` controls the number of concurrent LLM calls during the map
     phase.  Defaults to 1 (sequential, backward-compatible).  Set higher to
     match your LLM server's parallel capacity (e.g. Ollama
@@ -881,7 +995,9 @@ def _extract_map_reduce(
     One shared client (``egress_client``) serves all workers.
     """
     cfg = _get_llm_config(conn)
-    effective_workers = min(max(max_workers, 1), len(chunks), _MAX_WORKERS_LIMIT)
+    paper_chunks = len(chunks)
+    chunks = [c for c in chunks if not _too_short(c["content"])]
+    effective_workers = max(1, min(max_workers, len(chunks), _MAX_WORKERS_LIMIT))
 
     # Phase 1: Map
     map_results: list[tuple[int, dict]] = []
@@ -890,8 +1006,9 @@ def _extract_map_reduce(
     completed_count = 0
 
     logger.info(
-        "Starting map phase: %d chunks, %d workers",
+        "Starting map phase: %d chunks (%d too short, not sent), %d workers",
         len(chunks),
+        paper_chunks - len(chunks),
         effective_workers,
     )
     with (
@@ -966,7 +1083,7 @@ def _extract_map_reduce(
     map_results.sort(key=lambda x: x[0])
     ordered_results = [r for _, r in map_results]
 
-    if not ordered_results:
+    if errors and not ordered_results:
         raise ExtractionError("All chunks failed extraction", errors=errors)
 
     # Phase 2: Resolve
@@ -982,11 +1099,7 @@ def _extract_map_reduce(
         on_progress("resolving entities...")
     logger.info("Starting entity resolution...")
     resolve_start = time.monotonic()
-    try:
-        resolution = _resolve_entities(ordered_results, cfg)
-    except Exception as e:
-        logger.warning("Entity resolution failed, proceeding without: %s", error_text(e))
-        resolution = {"groups": []}
+    resolution = _resolve_entities(ordered_results, cfg)
     resolve_elapsed = time.monotonic() - resolve_start
     n_groups = len(resolution.get("groups", []))
     logger.info(
@@ -1003,9 +1116,18 @@ def _extract_map_reduce(
     result["paper_id"] = paper_id
     result["chunks_processed"] = len(ordered_results)
     result["chunks_failed"] = len(errors)
+    result["chunks_skipped"] = paper_chunks - len(chunks)
+    result["ungrounded_dropped"] = sum(r["ungrounded"] for r in ordered_results)
     result["errors"] = errors
     result["extraction_seconds"] = total_elapsed
     result["resolution_seconds"] = resolve_elapsed
+    if resolution["errors"]:
+        raise ExtractionError(
+            f"Entity resolution failed in {len(resolution['errors'])} of {resolution['calls']} calls; stored with"
+            f" unmerged aliases: {result['methods_added']} methods, {result['datasets_added']} datasets,"
+            f" {result['metrics_added']} metrics",
+            errors=errors + resolution["errors"],
+        )
     return result
 
 
