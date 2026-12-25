@@ -91,7 +91,7 @@ Atomically:
 
 - Sets the new space to `active`
 - Sets the old active space to `deprecated`
-- Syncs the `config` table (`embed_model`, `embed_dim`, `embed_provider`, `chunk_strategy`)
+- Syncs the `config` table (`embed_model`, `embed_dim`, `embed_provider`); how PDFs are cut stays as `configure_chunking` set it
 - Invalidates all `similar` relationships (they depend on the embedding space)
 
 After promotion, all new ingestion and search queries use the promoted space's vec table.

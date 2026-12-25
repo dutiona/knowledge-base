@@ -34,7 +34,6 @@ def embed_config() -> str:
     active = get_active_space(conn)
     if active:
         config["active_space"] = active["name"]
-        config["chunk_strategy"] = active["chunk_strategy"]
         config["element_type"] = active.get("element_type", "float32")
         if active.get("matryoshka_base_dim"):
             config["matryoshka_base_dim"] = active["matryoshka_base_dim"]
@@ -107,7 +106,7 @@ def backfill_embed_space_tool(name: str, batch_size: int = 32) -> str:
 def promote_embed_space_tool(name: str) -> str:
     """Promote an embedding space to active. Deprecates the current active space.
 
-    Also updates config (embed_model, embed_dim, embed_provider, chunk_strategy)
+    Also updates config (embed_model, embed_dim, embed_provider)
     and invalidates all 'similar' relationships. Only a space of the declared
     identity that holds every chunk, whatever its strategy, can be promoted.
 

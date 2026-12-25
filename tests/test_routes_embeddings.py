@@ -150,14 +150,15 @@ def test_embed_config_default_active_space_augments(kb_conn):
     with patch.object(emb, "_get_conn", return_value=kb_conn):
         result = json.loads(emb.embed_config())
     assert result["active_space"] == "default"
-    assert result["chunk_strategy"] == "mechanical"
+    # The space's recorded strategy is not how PDFs are cut: configure_chunking and status say that.
+    assert "chunk_strategy" not in result
     assert result["element_type"] == "float32"
     # default space carries no matryoshka_base_dim.
     assert "matryoshka_base_dim" not in result
 
 
 def test_embed_config_with_custom_active_space_augments(kb_conn):
-    """A custom active space augments active_space/chunk_strategy/element_type/matryoshka."""
+    """A custom active space augments active_space/element_type/matryoshka."""
     _drop_default_active(kb_conn)
     _insert_space(
         kb_conn,
@@ -171,7 +172,6 @@ def test_embed_config_with_custom_active_space_augments(kb_conn):
     with patch.object(emb, "_get_conn", return_value=kb_conn):
         result = json.loads(emb.embed_config())
     assert result["active_space"] == "qwen_512"
-    assert result["chunk_strategy"] == "semantic"
     assert result["element_type"] == "int8"
     assert result["matryoshka_base_dim"] == 1024
 
