@@ -467,6 +467,8 @@ def test_a_mixed_corpus_is_served_whole_through_re_embed_and_rollback(kb_conn, t
     monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MODEL", TEST_EMBED_MODEL)
     monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_DIM", str(TEST_EMBED_DIM))
     assert promote_space(kb_conn, "default") == {"promoted": "default", "deprecated": rebuilt}
+    # Nor does promoting by hand a space that recorded another strategy change it: configure_chunking alone does.
+    assert _config_rows(kb_conn)["chunk_strategy"] == "semantic"
     for strategy in ("mechanical", "semantic"):
         assert _vec_hits(kb_conn, strategy) == _chunk_ids(kb_conn, strategy)
 

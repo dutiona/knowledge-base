@@ -479,10 +479,6 @@ def _swap_active(conn: sqlite3.Connection, space: sqlite3.Row) -> str | None:
         "INSERT OR REPLACE INTO config (key, value) VALUES ('embed_provider', ?)",
         (space["provider"],),
     )
-    conn.execute(
-        "INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', ?)",
-        (space["chunk_strategy"],),
-    )
     # Invalidate similarity relationships (embedding space changed)
     conn.execute("DELETE FROM relationships WHERE relation_type = 'similar'")
     return old_name
@@ -552,9 +548,7 @@ def re_embed(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
     new_model, new_dim = declared.model, declared.dim
 
     active = get_active_space(conn)
-    # The space holds every strategy. Promotion copies this one to the config row that says how to cut the next PDF.
-    configured = conn.execute("SELECT value FROM config WHERE key = 'chunk_strategy'").fetchone()
-    strategy = configured["value"] if configured else "mechanical"
+    strategy = active["chunk_strategy"] if active else "mechanical"  # only recorded: the space gets every chunk
 
     # Generate unique space name
     sanitized = re.sub(r"[^a-zA-Z0-9_]", "_", new_model)
