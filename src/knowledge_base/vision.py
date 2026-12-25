@@ -1818,7 +1818,7 @@ def _dispatch_vision_calls(
             except Exception as exc:
                 failed_pages.add(page_num)
                 detail = error_text(exc)  # stored and logged: never httpx's own text (#662)
-                errors.append(f"Page {page_num} region {region_idx}: {detail}")
+                errors.append(f"Page {page_num + 1} region {region_idx}: {detail}")  # 1-based, as the tool takes it
                 logger.warning(
                     "Vision call failed for page %d region %s: %s",
                     page_num,
@@ -2312,7 +2312,7 @@ def extract_figures(
 
     result = {
         "pages_processed": len(vision.page_results),
-        "pages_failed": len(vision.errors),
+        "pages_failed": len(vision.failed_pages),
         "pages_kept": len(keep_pages),
         "figures_found": total_figures,
         "chunks_created": chunks_created,

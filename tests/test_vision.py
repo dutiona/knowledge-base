@@ -1466,6 +1466,22 @@ def test_captions_stored_during_an_outage_give_way_to_the_first_description(
     assert _stored_figures(conn)[0] == figures
 
 
+@patch("knowledge_base.vision.pdf_image_dir")
+def test_failed_pages_are_counted_once_and_named_as_the_tool_names_them(mock_img_dir, tmp_path, stub_document_embedder):
+    """Two failed images of one page counted as two pages, and the tool's page 1 was reported as page 0."""
+    from knowledge_base.vision import extract_figures
+
+    conn, paper_id = _paper_with_two_captioned_images(tmp_path, mock_img_dir)
+
+    def images_down(b64, prompt, **config):
+        return (_vision_down if "Figure " in prompt else _describe("described"))(b64, prompt, **config)
+
+    with patch("knowledge_base.vision._vision_call", side_effect=images_down):
+        result = extract_figures(conn, paper_id, pages=[0, 1])
+    assert result["pages_failed"] == 1
+    assert sorted(e.split(" region")[0] for e in result["errors"]) == ["Page 1", "Page 1"]
+
+
 # ---------------------------------------------------------------------------
 # Step 8: Page boundary tests for MCP tool layer
 # ---------------------------------------------------------------------------

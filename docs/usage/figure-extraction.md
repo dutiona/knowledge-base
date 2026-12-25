@@ -127,7 +127,7 @@ Response:
 
 ### When vision calls fail
 
-`result.errors` holds one message per failed call, and `pages_failed` counts them.
+`result.errors` holds one message per failed call, with its 1-based page; `pages_failed` counts the pages.
 
 - **Some calls fail:** the job is `completed`. A page with a failed call keeps the figures an earlier run stored, and
   what its other calls found is dropped; `pages_kept` counts these pages. The other pages are replaced. A page without
