@@ -304,6 +304,7 @@ def _extract_html_images(
     base_url: str | None = None,
     *,
     extra_html_sources: list[tuple[str, str]] | None = None,
+    partial: bool = False,
     failed: list[str] | None = None,
 ) -> int:
     """Extract inline ``<img>`` tags from HTML, describe via vision, store as figure chunks.
@@ -320,6 +321,9 @@ def _extract_html_images(
     (e.g. rendered DOM HTML from Playwright).  Images from these sources are
     merged with the primary HTML candidates and URL-deduplicated — images
     already found in the primary HTML are not re-downloaded.
+
+    *partial* says that the page has a source this run could not read (its
+    rendering failed): an image not seen here keeps its figure.
 
     An image whose download, decoding or description fails keeps the figure stored
     for it, and its URL is added to *failed*; the others are replaced (#702).
@@ -369,7 +373,8 @@ def _extract_html_images(
         return 0
 
     if not candidates:
-        _cleanup_stale_inline_images(conn, source_url)
+        if not partial:
+            _cleanup_stale_inline_images(conn, source_url)
         return 0
 
     # Cap
@@ -377,7 +382,8 @@ def _extract_html_images(
 
     # --- Download, convert, describe ---
     collected: list[tuple[str, dict]] = []  # (description, metadata_dict)
-    failed_urls: set[str] = set()  # as the metadata stores them
+    seen = {without_userinfo(url) for url, _alt in candidates}  # as the metadata stores them, like the next
+    failed_urls: set[str] = set()
 
     # Every request and redirect hop is floored and pinned by the client (#572), and each download keeps the
     # page's fetch limits (#588).
@@ -443,6 +449,10 @@ def _extract_html_images(
     texts = [desc for desc, _ in collected]
     embeddings, cuts = _embed_with_config(conn, texts)
 
+    def keep(row: sqlite3.Row) -> bool:
+        url = json.loads(row["metadata"]).get("image_url")
+        return url in failed_urls or (partial and url not in seen)
+
     # --- Replace the page's inline image figures (only after embeddings succeed) ---
     added, _ = _replace_figures(
         conn,
@@ -452,7 +462,7 @@ def _extract_html_images(
             (_WEB_IMAGE_CHUNK_INDEX_START + idx, desc, json.dumps(meta), emb_vec, cuts.get(idx))
             for idx, ((desc, meta), emb_vec) in enumerate(zip(collected, embeddings, strict=True))
         ],
-        keep=lambda row: json.loads(row["metadata"]).get("image_url") in failed_urls,
+        keep=keep,
     )
     return added
 
@@ -1063,7 +1073,7 @@ def ingest_url(
     if metadata and metadata.title:
         extracted_title = metadata.title
 
-    browser_rendered = False
+    browser_rendered = render_failed = False
     figures_extracted = 0
     failed: list[str] = []  # the images without a new description
     rendered_html_for_phase2: str | None = None
@@ -1074,6 +1084,7 @@ def ingest_url(
         browser_config = _get_browser_config(conn)
         if browser_config:
             render_result = _render_with_browser(url, browser_config)
+            render_failed = render_result is None
             if render_result:
                 try:
                     rendered_text = (
@@ -1148,6 +1159,7 @@ def ingest_url(
             source_url=source_uri,
             base_url=str(fetched.url),
             extra_html_sources=extra_sources,
+            partial=render_failed,
             failed=failed,
         )
         figures_extracted += inline_figures

@@ -86,7 +86,7 @@ def page(kb_conn, http_requests, fake_dns, public_net, monkeypatch, tmp_path) ->
     page = _Page(kb_conn, http_requests, tmp_path)
     monkeypatch.setattr("knowledge_base.vision._get_vision_config", lambda _conn: {"model": "vision"})
     monkeypatch.setattr("knowledge_base.vision._vision_call", page.vision)
-    monkeypatch.setattr("knowledge_base.web._get_browser_config", lambda _conn: page.rendered and {"mode": "local"})
+    monkeypatch.setattr("knowledge_base.web._get_browser_config", lambda _conn: {"mode": "local"})
     monkeypatch.setattr("knowledge_base.web._render_with_browser", lambda *_a: page.rendered)
     return page
 
@@ -183,3 +183,20 @@ def test_an_element_whose_screenshot_fails_keeps_its_place(tmp_path):
 
     captures = json.loads((tmp_path / "elements.json").read_text())
     assert [(c["tag"], (tmp_path / c["file"]).exists()) for c in captures] == [("canvas", False), ("svg", True)]
+
+
+def test_images_only_the_rendering_shows_stay_when_it_fails(page):
+    """The static HTML does not name them, which says nothing of the page."""
+    page.answers = {300: "static", 400: "injected by a script"}
+    page.images = {"a.png": _png(300), "b.png": _png(400)}
+    page.render()
+    page.rendered["html"] = page.html()
+    page.ingest()
+    assert page.figures() == ["injected by a script", "static"]
+
+    del page.images["b.png"]
+    page.answers[300] = "static, again"
+    page.rendered = None
+    page.ingest()
+
+    assert page.figures() == ["injected by a script", "static, again"]
