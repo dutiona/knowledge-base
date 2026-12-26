@@ -55,5 +55,6 @@ design/adr/*
 reference/mcp-tools
 reference/schema
 reference/glossary
+reference/retrieval-baseline
 requirements
 ```

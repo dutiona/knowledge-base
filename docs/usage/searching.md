@@ -98,6 +98,8 @@ Folder summaries only include **direct children** — files in subdirectories ar
 
 The boost is conservative (1.15x) and only applies in `hybrid` and `vec` modes. In `fts` mode, no embedding comparison is available, so no folder boost is applied.
 
+What the boost changes on the golden set, with and without documents outside the folders, is measured on the [retrieval baseline](../reference/retrieval-baseline.md) page.
+
 ## Cross-Encoder Reranking
 
 After RRF merging, an optional cross-encoder reranking stage scores each (query, candidate) pair jointly, capturing fine-grained query-document interactions that bi-encoder similarity and BM25 cannot express. This is a classic stage-2 precision pass: the bi-encoder + RRF stage retrieves a broad candidate set cheaply, and the cross-encoder re-scores them with full attention over both sequences.
