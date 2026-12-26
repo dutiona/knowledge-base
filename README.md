@@ -215,8 +215,8 @@ database (memory-engine's ADR-0020 §8): `knowledge-base`, stdio or `--http`, fo
 role, PID and start time, which the holder writes into the lock file) and the lock file: a server exits 78, a command
 exits 1 with its JSON error. A process releases the lock only after its background job worker has
 stopped. The read-only commands (`status`, `schema`, `migrate --check`, `redact` without `--rewrite`) take no lock and
-run beside a server; they refuse a missing database, or one that is not at this build's schema, rather than create or
-migrate it.
+run beside a server. Every command but `ingest`, `ingest-url` and `migrate` exits 1 on a missing database, or one that is
+not at this build's schema, and leaves it as it was.
 
 The kernel releases the lock when its holder exits, however it exits, so a killed server leaves nothing to clean up.
 Never delete the lock file: deleting a held one lets a second writer in. The lock holds between processes of one host,
