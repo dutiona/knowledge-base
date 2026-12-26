@@ -29,6 +29,7 @@ from .db import (
     delete_chunks_cascade,
     get_vec_table_name,
     insert_chunk_vec,
+    release_chunks,
     require_active_space,
 )
 from .migrate import _main_db_path
@@ -244,6 +245,63 @@ def _insert_chunk(
             record_truncation(conn, chunk_id, space, cut)
 
     return chunk_id
+
+
+#: A figure to store: its index, its text, its metadata JSON, its vector, and the embedder's cut of the text or None.
+Figure = tuple[int, str, str, list[float] | None, tuple[int, int] | None]
+
+
+def replace_figures(
+    conn: sqlite3.Connection, source_uri: str, old_ids: list[int], figures: list[Figure]
+) -> tuple[int, int]:
+    """Make *source_uri* hold *figures* in place of its figure chunks *old_ids*, in one transaction (#597).
+
+    A figure whose text is already stored is not stored again, so one extracted again unchanged keeps its id. Commits;
+    any failure rolls back, so the old figures stay and the thread's connection carries nothing to the next commit.
+
+    Returns the number of figures held and the number let go.
+    """
+    held: set[int] = set()
+    n_vectors = 0
+    vec_table = get_vec_table_name(conn)  # for every insert, and for one chunk_count bump (#392)
+    ingested_at = _now()
+    try:
+        for chunk_index, text, metadata, vector, cut in figures:
+            document = {
+                "source_uri": source_uri,
+                "source_type": "figure",
+                "chunk_index": chunk_index,
+                "metadata": metadata,
+                "ingested_at": ingested_at,
+            }
+            text_hash = _content_hash(text)
+            stored = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (text_hash,)).fetchone()
+            if stored:
+                _hold(conn, stored["id"], **document)
+                held.add(stored["id"])
+                continue
+            held.add(
+                _insert_chunk(
+                    conn,
+                    content_hash=text_hash,
+                    content=text,
+                    embedding=vector,
+                    vec_table=vec_table,
+                    bump_count=False,
+                    cut=cut,
+                    **document,
+                )
+            )
+            n_vectors += vector is not None
+        if n_vectors:
+            bump_chunk_count(conn, vec_table, n_vectors)
+        gone = [chunk_id for chunk_id in old_ids if chunk_id not in held]
+        release_chunks(conn, source_uri, gone)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return len(held), len(gone)
 
 
 _IMAGE_REF_RE = IMAGE_REF_RE  # back-compat alias used in this module
@@ -737,9 +795,10 @@ def reingest_file(
 def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
     """Remove the document stored under *source_uri* (#595, #631), in one transaction.
 
-    Every chunk under it goes, a web page's figures included, with its vectors in every space and every reference to
-    it. A file document is removed only once its file is gone (deleted or moved), with its folder's summary, which
-    the folder's next ingest rebuilds; while the file exists it is refused, since ``reingest`` replaces it.
+    It lets go of every chunk, a web page's figures included: one that no other document holds is deleted, with its
+    vectors in every space and every reference to it, and one that another document holds stays (#611). A file document
+    is removed only once its file is gone (deleted or moved), with its folder's summary, which the folder's next ingest
+    rebuilds; while the file exists it is refused, since ``reingest`` replaces it.
     """
     uri = without_userinfo(source_uri)  # ingest stores a URL without its userinfo
     is_file = not uri.lower().startswith(("http://", "https://", "content://"))
@@ -748,18 +807,18 @@ def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
             f"{uri} exists: reingest replaces a file document from its file; remove takes a URL, a content:// "
             "document, or a file document whose file is gone"
         )
-    ids = [r["id"] for r in conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (uri,))]
+    ids = [r["chunk_id"] for r in conn.execute("SELECT chunk_id FROM chunk_occurrences WHERE source_uri = ?", (uri,))]
     if not ids:
         raise NotFoundError(f"no document is stored under {uri}")
     try:
-        delete_chunks_cascade(conn, ids)
+        deleted = release_chunks(conn, uri, ids)
         if is_file:
             drop_summary(conn, Path(uri).parent.as_posix())
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
-    return {"source_uri": uri, "chunks_deleted": len(ids)}
+    return {"source_uri": uri, "chunks_deleted": deleted, "chunks_kept": len(ids) - deleted}
 
 
 def ingest_directory(

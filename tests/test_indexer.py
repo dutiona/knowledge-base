@@ -882,7 +882,7 @@ def test_remove_a_url_document(tmp_path, capsys, stub_document_embedder):
 
     main(["--db", str(db), "remove", "https://reader:example-pass@docs.example.test/page"])
 
-    assert json.loads(capsys.readouterr().out) == {"source_uri": _PAGE, "chunks_deleted": 2}
+    assert json.loads(capsys.readouterr().out) == {"source_uri": _PAGE, "chunks_deleted": 2, "chunks_kept": 0}
     conn = get_connection(db)
     assert _chunk_ids(conn, _PAGE) == []
     assert conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'attention'").fetchone()[0] == 0
@@ -897,20 +897,23 @@ def test_remove_a_url_document(tmp_path, capsys, stub_document_embedder):
     assert _chunk_ids(conn, "content:///other") == [other_chunk]
 
 
-def test_remove_a_content_document_takes_its_shared_passage_from_later_ones(tmp_path, stub_document_embedder):
+def test_remove_a_content_document_leaves_its_shared_passage_to_later_ones(tmp_path, stub_document_embedder):
     from knowledge_base.ingest import ingest_text
+    from knowledge_base.search import search
 
     conn, db = _setup(tmp_path)
     passage = "A passage two documents contain."
     ingest_text(conn, passage, source_uri="content://laptop/early.md", source_type="markdown")
     later = ingest_text(conn, passage, source_uri="content://laptop/later.md", source_type="markdown")
-    assert later == {"chunks_added": 0, "chunks_skipped": 1}  # stored once, under the first document
+    assert later == {"chunks_added": 0, "chunks_skipped": 1}  # stored once, held by both
     conn.close()
 
     main(["--db", str(db), "--quiet", "remove", "content://laptop/early.md"])
 
     conn = get_connection(db)
-    assert conn.execute("SELECT COUNT(*) FROM chunks WHERE content = ?", (passage,)).fetchone()[0] == 0
+    (hit,) = search(conn, "two documents contain", mode="fts")
+    assert hit.content == passage
+    assert [r[0] for r in conn.execute("SELECT source_uri FROM passages")] == ["content://laptop/later.md"]
 
 
 def test_remove_an_unknown_source_uri_changes_nothing(tmp_path, capsys):
@@ -964,7 +967,7 @@ def test_remove_a_deleted_files_document(tmp_path, capsys, stub_document_embedde
 
     main(["--db", str(db), "remove", uri])
 
-    assert json.loads(capsys.readouterr().out) == {"source_uri": uri, "chunks_deleted": 1}
+    assert json.loads(capsys.readouterr().out) == {"source_uri": uri, "chunks_deleted": 1, "chunks_kept": 0}
     conn = get_connection(db)
     assert _chunk_ids(conn, uri) == []
     assert conn.execute("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'granulometries'").fetchone()[0] == 0
@@ -1024,10 +1027,10 @@ def test_a_failed_remove_changes_nothing(tmp_path, stub_document_embedder, monke
     assert _dump(db) == before
 
 
-def test_remove_help_states_what_dedup_implies(capsys):
+def test_remove_help_says_what_stays(capsys):
     with pytest.raises(SystemExit):
         main(["remove", "--help"])
-    assert "only copy of a passage" in " ".join(capsys.readouterr().out.split())
+    assert "one that another document holds stays" in " ".join(capsys.readouterr().out.split())
 
 
 def test_cli_stderr_never_names_the_embedder(tmp_path, capsys, stub_document_embedder):

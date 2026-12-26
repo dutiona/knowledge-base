@@ -59,6 +59,7 @@ __all__ = [
     "init_schema",
     "insert_chunk_vec",
     "open_declared_db",
+    "release_chunks",
     "require_active_space",
     "resolve_db_path",
     "space_query_instruction",
@@ -823,6 +824,46 @@ def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int
     _batched_execute(conn, "DELETE FROM chunks WHERE id IN ({ph})", chunk_ids)
     _cleanup_conclusion_refs(conn, chunk_ids)
     return len(chunk_ids)
+
+
+def release_chunks(conn: sqlite3.Connection, source_uri: str, chunk_ids: list[int]) -> int:
+    """Make the document *source_uri* let go of *chunk_ids*, and delete those no other document holds; commits nothing.
+
+    The document's own paper lets go of them too: its abstract and named entities, and its entity mentions. What rests
+    on a passage, not on a document (conclusions, relationship evidence), keeps it while it is stored. A document left
+    holding nothing loses its sessions.
+
+    Returns the number of chunks deleted.
+    """
+    if not chunk_ids:
+        return 0
+    paper = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
+    if paper:
+        for sql in (
+            "UPDATE papers SET abstract_chunk_id = NULL WHERE id = ? AND abstract_chunk_id IN ({ph})",
+            "UPDATE methods SET chunk_id = NULL WHERE paper_id = ? AND chunk_id IN ({ph})",
+            "UPDATE datasets SET chunk_id = NULL WHERE paper_id = ? AND chunk_id IN ({ph})",
+            "UPDATE metrics SET chunk_id = NULL WHERE paper_id = ? AND chunk_id IN ({ph})",
+            "DELETE FROM entity_mentions WHERE entity_id IN (SELECT id FROM entities WHERE paper_id = ?)"
+            " AND chunk_id IN ({ph})",
+        ):
+            _batched_execute(conn, sql, chunk_ids, extra_params=[paper["paper_id"]])
+    _batched_execute(
+        conn, "DELETE FROM chunk_occurrences WHERE source_uri = ? AND chunk_id IN ({ph})", chunk_ids, [source_uri]
+    )
+    held = {
+        r[0]
+        for r in _batched_select(
+            conn, "SELECT DISTINCT chunk_id FROM chunk_occurrences WHERE chunk_id IN ({ph})", chunk_ids
+        )
+    }
+    deleted = delete_chunks_cascade(conn, [chunk_id for chunk_id in chunk_ids if chunk_id not in held])
+    conn.execute(
+        "DELETE FROM document_sessions WHERE source_uri = ?"
+        " AND NOT EXISTS (SELECT 1 FROM chunk_occurrences WHERE source_uri = document_sessions.source_uri)",
+        (source_uri,),
+    )
+    return deleted
 
 
 def _rebuild_vec_table(conn: sqlite3.Connection, name: str) -> None:

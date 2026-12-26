@@ -1337,7 +1337,8 @@ def _describe(text: str):
 def _stored_figures(conn) -> dict[int, list[tuple[int, str]]]:
     """The stored figure chunks by 0-based page, as ``(id, content)``."""
     stored: dict[int, list[tuple[int, str]]] = {}
-    for row in conn.execute("SELECT id, content, metadata FROM chunks WHERE source_type = 'figure' ORDER BY id"):
+    rows = conn.execute("SELECT id, content, metadata FROM passages WHERE source_type = 'figure' ORDER BY chunk_index")
+    for row in rows:
         stored.setdefault(json.loads(row["metadata"])["page"], []).append((row["id"], row["content"]))
     return stored
 
@@ -1558,7 +1559,7 @@ def test_extract_figures_transaction_rollback(mock_vision, mock_embed, tmp_path)
         return original_insert_chunk(*args, **kwargs)
 
     with (
-        patch("knowledge_base.vision._insert_chunk", side_effect=failing_insert),
+        patch("knowledge_base.ingest._insert_chunk", side_effect=failing_insert),
         pytest.raises(RuntimeError, match="Simulated insert failure"),
     ):
         extract_figures(conn, paper_id=paper_id, pages=[0])

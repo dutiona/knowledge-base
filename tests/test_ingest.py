@@ -2486,7 +2486,7 @@ def test_extract_html_images_dedup_by_content_hash(
 def test_extract_html_images_cross_page_content_hash(
     _mock_ip, mock_vision_cfg, mock_vision_call, http_requests, tmp_path
 ):
-    """Global content_hash uniqueness: same description from different pages → second skipped."""
+    """Global content_hash uniqueness: same description from different pages → both hold the one chunk."""
     conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
     mock_vision_cfg.return_value = _VISION_CFG
@@ -2503,7 +2503,10 @@ def test_extract_html_images_cross_page_content_hash(
     # Different page, different image URL, same vision description
     html2 = '<html><body><img src="https://other.com/fig.png"></body></html>'
     count2 = _extract_html_images(conn, html2, "https://page2.com/b")
-    assert count2 == 0  # global dedup
+    assert count2 == 1
+    assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
+    holders = conn.execute("SELECT source_uri FROM passages ORDER BY occurrence_id")
+    assert [r[0] for r in holders] == ["https://page1.com/a", "https://page2.com/b"]
 
 
 # --- Error handling ---

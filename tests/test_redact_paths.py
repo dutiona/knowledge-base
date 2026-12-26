@@ -391,7 +391,7 @@ def test_a_failed_figure_write_changes_nothing(
     with (
         patch("knowledge_base.vision._get_vision_config", return_value=_VISION),
         patch("knowledge_base.vision._vision_call", return_value=_another_figure()),
-        patch("knowledge_base.web._insert_chunk", side_effect=failure),
+        patch("knowledge_base.ingest._insert_chunk", side_effect=failure),
         patch("knowledge_base.db.delete_chunk_vecs", side_effect=failure) if site == "stale-cleanup" else nullcontext(),
         pytest.raises(sqlite3.OperationalError),
     ):
@@ -431,7 +431,7 @@ def test_a_figure_set_replaced_by_known_figures_is_committed(
         patch("knowledge_base.vision._get_vision_config", return_value=_VISION),
         patch("knowledge_base.vision._vision_call", return_value=_another_figure()),
     ):
-        assert site(kb_conn, tmp_path, http_requests) == 0
+        assert site(kb_conn, tmp_path, http_requests) == 1  # held, not stored again
     assert not kb_conn.in_transaction
     fresh = get_connection(tmp_path / "test.db")
     try:
@@ -474,7 +474,7 @@ def test_ingest_url_keeps_its_figures_when_their_write_fails(
     with (
         patch("knowledge_base.vision._get_vision_config", return_value=_VISION),
         patch("knowledge_base.vision._vision_call", return_value=_another_figure()),
-        patch("knowledge_base.web._insert_chunk", side_effect=sqlite3.OperationalError("disk I/O error")),
+        patch("knowledge_base.ingest.release_chunks", side_effect=sqlite3.OperationalError("disk I/O error")),
     ):
         result = ingest_url(kb_conn, url)
     assert result["figures_extracted"] == 0 and result["chunks_added"] > 0
@@ -503,8 +503,7 @@ def test_folder_summary_is_a_fixpoint(kb_conn, stub_document_embedder, tmp_path)
 #: Every function that inserts a chunk, and the test proving it redacts before it hashes or embeds.
 INSERT_SITES = {
     "ingest._insert_chunks": "test_file_ingest_redacts_markdown_code_and_pdf",
-    "web._replace_figures": "test_figure_text_is_neither_stored_nor_embedded",
-    "vision._persist_figures": "test_figure_text_is_neither_stored_nor_embedded[pdf-figures]",
+    "ingest.replace_figures": "test_figure_text_is_neither_stored_nor_embedded",
 }
 
 
