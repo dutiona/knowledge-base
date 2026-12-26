@@ -66,7 +66,6 @@ class _Form(NamedTuple):
 
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
 _NAME = regex.compile(r"[A-Za-z0-9_\-]+")
-_NAME_END = regex.compile(r"[A-Za-z0-9_\-]*\Z")
 #: ``API`` in ``APIToken``, a lower-case word with at most one upper-case letter before it, or digits.
 _WORD = regex.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 #: One or two whole runs of letters before a name, each a space away.
@@ -89,7 +88,7 @@ _LETTERS = regex.compile(r"(?:[A-Za-z]|[^\x00-\x7f\p{White_Space}])++")
 _DIGIT = regex.compile("[0-9]")
 _DIGITS = regex.compile("[0-9]+")
 _SYMBOL = regex.compile(r"[!@#$%^&*+?~]")
-_REFERENCE = regex.compile(r"[$%<{\[(/]|\.\.?/|~/|[a-z]{2,}+:\P{White_Space}")
+_REFERENCE = regex.compile(r"[$%<{\[(/]|\.\.?/|~/|[A-Za-z]*+://|[a-z]{2,}+:\P{White_Space}")
 _HEAD = regex.compile("[a-z0-9-]*")
 _IDENTIFIER = regex.compile("(?=[A-Za-z0-9]*_)[A-Za-z0-9_]+")
 #: Lower-case words with at most three digits at their ends, joined: ``auth-token-2``, ``color.accent.500``.

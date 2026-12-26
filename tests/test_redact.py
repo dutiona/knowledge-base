@@ -27,10 +27,13 @@ import pytest
 from knowledge_base.redact import TOKEN_SHAPE, redact, redact_json, scrub
 
 FIXTURE = Path(__file__).parent / "fixtures" / "redaction-cases.jsonl"
-FIXTURE_SHA256 = "e20de5c10013e8b55112aa86025f8234f31444f581b6acf7eae495151305f589"
+FIXTURE_SHA256 = "1821f0c497c6c817b4d9898691b2059ec257a254e64a106a2e43d635c06c90c2"
 _LINES = FIXTURE.read_text(encoding="utf-8").split("\n")
 HEADER = json.loads(_LINES[0])
-CASES = [json.loads(line) for line in _LINES[1:] if line]
+STORED = [json.loads(line) for line in _LINES[1:] if line]
+#: A line that a secret scanner reads a token in holds its strings in pieces: the cases are the joined ones.
+CASES = [{**c, "input": "".join(c["input"]), "output": "".join(c["output"])} for c in STORED]
+_PIECE = 8
 # Example shapes built at run time, so no token literal is committed.
 AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 GITHUB_TOKEN = "ghp_" + "0123456789abcdefghij" * 2
@@ -53,14 +56,22 @@ def _string(value: str, *, hide: bool) -> str:
     return '"' + "".join(out) + '"'
 
 
+def _text(value: str | list[str]) -> str:
+    """A case's string, whole or in pieces, as it is stored."""
+    if isinstance(value, str):
+        return _string(value, hide=True)
+    whole = "".join(value)
+    return "[" + ",".join(_string(whole[i : i + _PIECE], hide=True) for i in range(0, len(whole), _PIECE)) + "]"
+
+
 def encode_line(case: dict) -> str:
-    """One fixture line in its canonical form (the header when ``case`` has only ``about``)."""
+    """One stored line in its canonical form (the header when ``case`` has only ``about``)."""
     if set(case) == {"about"}:
         return '{"about":' + _string(case["about"], hide=False) + "}"
     rules = ",".join(_string(r, hide=False) for r in case["rules"])
     return (
-        f'{{"name":{_string(case["name"], hide=False)},"input":{_string(case["input"], hide=True)},'
-        f'"output":{_string(case["output"], hide=True)},"rules":[{rules}]}}'
+        f'{{"name":{_string(case["name"], hide=False)},"input":{_text(case["input"])},'
+        f'"output":{_text(case["output"])},"rules":[{rules}]}}'
     )
 
 
@@ -80,7 +91,7 @@ def test_fixture_is_canonical():
     names = [c["name"] for c in CASES]
     assert len(names) == len(set(names))
     assert all(re.fullmatch(r"[a-z0-9]+(?:[-.][a-z0-9]+)*", n) for n in names)
-    expected = "\n".join([encode_line(HEADER), *(encode_line(c) for c in CASES)]) + "\n"
+    expected = "\n".join([encode_line(HEADER), *(encode_line(c) for c in STORED)]) + "\n"
     assert FIXTURE.read_text(encoding="utf-8") == expected
 
 
