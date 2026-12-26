@@ -56,7 +56,7 @@ def _drain_jobs(
         ).fetchone()
         if row["n"] == 0:
             break
-        time.sleep(1.0)
+        time.sleep(0.1)
     else:
         logger.warning("Job drain timed out after %.0fs", timeout)
     rows = conn.execute(
