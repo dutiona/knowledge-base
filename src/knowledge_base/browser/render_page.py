@@ -37,10 +37,12 @@ def _capture_elements(page: Page, out_dir: Path) -> None:
     for el in elements:
         if len(captures) >= _MAX_ELEMENT_CAPTURES:
             break
+        filename = f"element_{len(captures)}.png"
         try:
             box = el.bounding_box()
-        except Exception as exc:
+        except Exception as exc:  # unknown, which is not absent: listed without its file, so its stored figure stays
             print(f"bounding_box failed: {exc}", file=sys.stderr)
+            captures.append({"file": filename, "tag": "unknown", "width": 0, "height": 0})
             continue
         if not box:
             continue
@@ -52,10 +54,9 @@ def _capture_elements(page: Page, out_dir: Path) -> None:
             continue
 
         tag = el.evaluate("el => el.tagName.toLowerCase()")
-        filename = f"element_{len(captures)}.png"
         try:
             el.screenshot(path=str(out_dir / filename))
-        except Exception as exc:  # listed without its file: the elements after it keep their place
+        except Exception as exc:  # listed all the same: the elements after it keep their place
             print(f"element screenshot failed: {exc}", file=sys.stderr)
 
         captures.append(

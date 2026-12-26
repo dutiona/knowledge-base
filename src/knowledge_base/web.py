@@ -322,8 +322,8 @@ def _extract_html_images(
     already found in the primary HTML are not re-downloaded.
 
     An image whose download, decoding or description fails keeps the figure stored
-    for it, and its URL is added to *failed*; the others are replaced (#702).  So
-    does an image only a rendering showed, when this run did not render the page.
+    for it, and its URL is added to *failed*; the others are replaced (#702).  An
+    image only a rendering showed keeps it too when this run did not render the page.
 
     Returns the number of figure chunks added.  Returns 0 if vision is not
     configured or no qualifying images are found.

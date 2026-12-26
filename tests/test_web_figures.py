@@ -168,22 +168,22 @@ def test_a_figure_the_page_no_longer_shows_goes(page):
     assert (result["figures_extracted"], result["figures_failed"]) == (0, 0)
 
 
-def test_an_element_whose_screenshot_fails_keeps_its_place(tmp_path):
-    """Its figure is found by that place, so the elements after it must not move up (#702)."""
-
-    def _element(tag: str, fails: bool = False) -> MagicMock:
-        element = MagicMock()
+@pytest.mark.parametrize("step", ["bounding_box", "screenshot"])
+def test_an_element_that_cannot_be_captured_keeps_its_place(tmp_path, step):
+    """Its figure is found by that place, so it is listed and the elements after it do not move up (#702)."""
+    lost, seen = MagicMock(), MagicMock()
+    for element in (lost, seen):
         element.bounding_box.return_value = {"x": 0, "y": 0, "width": 200, "height": 100}
-        element.evaluate.return_value = tag
-        element.screenshot.side_effect = RuntimeError("detached") if fails else lambda path: Path(path).touch()
-        return element
+        element.evaluate.return_value = "canvas"
+        element.screenshot.side_effect = lambda path: Path(path).touch()
+    getattr(lost, step).side_effect = RuntimeError("the page navigated")
 
     browser_page = MagicMock()
-    browser_page.query_selector_all.return_value = [_element("canvas", fails=True), _element("svg")]
+    browser_page.query_selector_all.return_value = [lost, seen]
     _capture_elements(browser_page, tmp_path)
 
     captures = json.loads((tmp_path / "elements.json").read_text())
-    assert [(c["tag"], (tmp_path / c["file"]).exists()) for c in captures] == [("canvas", False), ("svg", True)]
+    assert [(tmp_path / c["file"]).exists() for c in captures] == [False, True]
 
 
 @pytest.mark.parametrize("why", ["it fails", "it is not needed"])
