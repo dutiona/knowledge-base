@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 from unittest.mock import patch
 
 import pytest
@@ -292,16 +291,6 @@ def test_ingest_url_embedder_failure_never_names_the_embedder(kb_conn, status, r
     assert f"HTTP {status}" in text and "the page's text was not stored" in text
     assert not names_the_embedder(text)
     assert ("retry later" in text) is retry
-
-
-def test_ingest_url_concurrent_duplicate_says_retry(kb_conn):
-    race = sqlite3.IntegrityError("UNIQUE constraint failed: chunks.content_hash")
-    with (
-        patch("knowledge_base.routes.ingestion._get_conn", return_value=kb_conn),
-        patch("knowledge_base.routes.ingestion._ingest_url", side_effect=race),
-        pytest.raises(ToolError, match="another ingest stored some of the same passages meanwhile"),
-    ):
-        ingest_url("https://example.com")
 
 
 # ---------------------------------------------------------------------------

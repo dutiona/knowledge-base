@@ -46,7 +46,9 @@ from .utils import (
 )
 from .ingest import (
     _embed_with_config,
+    _hold,
     _insert_chunk,
+    _now,
     ingest_text,
 )
 from .redact import scrub
@@ -906,9 +908,10 @@ def _replace_figures(
     """Replace *source_url*'s figure chunks whose index is in *index_range* by *figures*, in one transaction (#597).
 
     Each figure is ``(chunk_index, text, metadata_json, vector, cut)``, *cut* the embedder's cut of *text* or None
-    (#648); one whose text another chunk already holds is skipped. Each writer owns its own index range, so the
-    screenshot, inline-image and element-capture figures of a page are replaced independently. Commits; any failure
-    rolls back, so the old figures stay and the thread's connection carries nothing to the next commit.
+    (#648); one whose text is already stored is not stored again: the page only holds it too. Each writer owns its own
+    index range, so the screenshot, inline-image and element-capture figures of a page are replaced independently.
+    Commits; any failure rolls back, so the old figures stay and the thread's connection carries nothing to the next
+    commit.
 
     Returns ``(figures_added, figures_removed)``.
     """
@@ -927,9 +930,20 @@ def _replace_figures(
         # One vec table for every insert and one chunk_count bump of the vectors inserted (#392).
         vec_table = get_vec_table_name(conn)
         added = n_inserted = 0
+        ingested_at = _now()
         for chunk_index, text, meta_json, vector, cut in figures:
             chunk_hash = _content_hash(text)
-            if conn.execute("SELECT 1 FROM chunks WHERE content_hash = ?", (chunk_hash,)).fetchone():
+            stored = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (chunk_hash,)).fetchone()
+            if stored:
+                _hold(
+                    conn,
+                    stored["id"],
+                    source_uri=source_url,
+                    source_type="figure",
+                    chunk_index=chunk_index,
+                    metadata=meta_json,
+                    ingested_at=ingested_at,
+                )
                 continue
             _insert_chunk(
                 conn,
@@ -943,6 +957,7 @@ def _replace_figures(
                 vec_table=vec_table,
                 bump_count=False,
                 cut=cut,
+                ingested_at=ingested_at,
             )
             added += 1
             n_inserted += vector is not None

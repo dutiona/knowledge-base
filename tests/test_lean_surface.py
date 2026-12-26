@@ -99,7 +99,7 @@ def test_ingest_fails_loudly_while_the_embedder_is_down(kb_http, stub_document_e
         assert failed["isError"] is True
         assert f"HTTP {status}" in _text(failed) and "nothing was stored" in _text(failed)
         assert not names_the_embedder(_text(failed))
-        assert (_count("chunks"), _count("chunk_sessions"), _count(_vec_table())) == (0, 0, 0)
+        assert (_count("chunks"), _count("document_sessions"), _count(_vec_table())) == (0, 0, 0)
 
     stub_document_embedder.down = None
     assert _call(kb_http, "ingest_text", {"name": "down.md", "content": _DOCUMENT})["isError"] is False
@@ -174,7 +174,7 @@ def test_a_concurrent_duplicate_rolls_back_and_a_retry_completes(kb_http, stub_d
     stub_document_embedder.answer = _racing_embed
     lost = _call(kb_http, "ingest_text", {"name": "race.md", "content": _DOCUMENT})
     assert lost["isError"] is True
-    assert "another ingest stored some of the same passages meanwhile" in _text(lost)
+    assert "another call changed some of the same passages meanwhile" in _text(lost)
     assert _count("chunks") == 1  # the winner's passage; the rollback itself is test_ingest's rolls_back test
 
     retried = json.loads(_text(_call(kb_http, "ingest_text", {"name": "race.md", "content": _DOCUMENT})))
@@ -260,7 +260,7 @@ def _snapshot(conn) -> dict[str, set[tuple]]:
 
 
 #: The only rows a network tool may add; every other table must be exactly as it was.
-_INSERT_ONLY = {"chunks", "chunk_sessions", "prediction_errors", "query_log"}
+_INSERT_ONLY = {"chunks", "document_sessions", "prediction_errors", "query_log"}
 
 
 def test_no_http_tool_deletes(
@@ -320,6 +320,8 @@ def test_no_http_tool_deletes(
     for table, rows in before.items():
         if table in _INSERT_ONLY:
             assert rows <= after[table], table  # rows added, none deleted or rewritten
+        elif table == "chunk_occurrences":  # a document ingested again says where and when; none stops holding a chunk
+            assert {r[1:3] for r in rows} <= {r[1:3] for r in after[table]}
         elif table == "embed_spaces":  # only the active space's chunk_count, which may only grow
             columns = [c[1] for c in conn.execute("PRAGMA table_info(embed_spaces)")]
             k, name, status = (columns.index(c) for c in ("chunk_count", "name", "status"))

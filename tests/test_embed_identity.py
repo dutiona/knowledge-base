@@ -14,7 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from knowledge_base import migrate, server
 from knowledge_base.db import get_connection, init_schema, resolve_db_path
-from tests.conftest import add_chunk, fake_embedding_provider
+from tests.conftest import add_chunk, fake_embedding_provider, roll_back_v7
 from tests.declared_env import TEST_EMBED_DIM
 
 QWEN = "Qwen/Qwen3-Embedding-0.6B"
@@ -64,6 +64,7 @@ def _drop_v5(conn: sqlite3.Connection) -> None:
 
 
 def _drop_v6(conn: sqlite3.Connection) -> None:
+    roll_back_v7(conn)
     conn.execute("DROP TABLE IF EXISTS query_log")
 
 
@@ -118,6 +119,7 @@ def test_a_v6_store_rolled_back_to_v5_migrates_again_with_its_log(tmp_path):
     conn = get_connection(tmp_path / "v6.db")
     init_schema(conn)
     conn.execute("INSERT INTO query_log (query, top_k, mode, keyword_prefilter) VALUES ('attention', 10, 'hybrid', 0)")
+    roll_back_v7(conn)
     conn.execute("UPDATE config SET value = '5' WHERE key = 'schema_version' AND value = '6'")
     conn.commit()
     assert migrate.get_schema_version(conn) == 5

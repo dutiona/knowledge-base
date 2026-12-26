@@ -149,22 +149,10 @@ def test_co_occurrence_pairs_basic(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    # Two docs in session-A
-    cid = add_chunk(conn, "c1", source_uri="/tmp/a.md", source_type="note")
-    conn.execute(
-        "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'session-A')",
-        (cid,),
-    )
-    cid = add_chunk(conn, "c2", source_uri="/tmp/b.md", source_type="note")
-    conn.execute(
-        "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'session-A')",
-        (cid,),
-    )
-    # A third doc in a different session — no co-occurrence with a.md/b.md
-    cid = add_chunk(conn, "c3", source_uri="/tmp/c.md", source_type="note")
-    conn.execute(
-        "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'session-B')",
-        (cid,),
+    # Two docs in session-A, a third in a different session: no co-occurrence with a.md/b.md
+    conn.executemany(
+        "INSERT INTO document_sessions VALUES (?, ?)",
+        [("/tmp/a.md", "session-A"), ("/tmp/b.md", "session-A"), ("/tmp/c.md", "session-B")],
     )
     conn.commit()
 
@@ -181,21 +169,11 @@ def test_co_occurrence_pairs_min_sessions(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    # a.md and b.md share TWO sessions
-    for sess in ("s1", "s2"):
-        cid = add_chunk(conn, f"a {sess}", source_uri="/tmp/a.md", source_type="note")
-        conn.execute(
-            "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
-            (cid, sess),
-        )
-        cid = add_chunk(conn, f"b {sess}", source_uri="/tmp/b.md", source_type="note")
-        conn.execute(
-            "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
-            (cid, sess),
-        )
-    # c.md shares only ONE session with a.md
-    cid = add_chunk(conn, "cc", source_uri="/tmp/c.md", source_type="note")
-    conn.execute("INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)", (cid, "s1"))
+    # a.md and b.md share TWO sessions; c.md shares only ONE with them
+    conn.executemany(
+        "INSERT INTO document_sessions VALUES (?, ?)",
+        [("/tmp/a.md", "s1"), ("/tmp/a.md", "s2"), ("/tmp/b.md", "s1"), ("/tmp/b.md", "s2"), ("/tmp/c.md", "s1")],
+    )
     conn.commit()
 
     # min_sessions=2 should only return a.md/b.md
@@ -415,29 +393,6 @@ def test_migrate_chunk_sessions_backfill(tmp_path):
     assert len(null_rows) == 0
 
 
-def test_co_occurrence_pairs_uses_join_table(tmp_path):
-    """co_occurrence_pairs reads from chunk_sessions, not chunks.session_id."""
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    # Insert chunks WITHOUT session_id on the chunk itself
-    add_chunk(conn, "c1", source_uri="/tmp/a.md", source_type="note")
-    add_chunk(conn, "c2", source_uri="/tmp/b.md", source_type="note")
-    conn.commit()
-
-    # Manually populate chunk_sessions (simulating the new write path)
-    conn.execute("INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (1, 'sess-X')")
-    conn.execute("INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (2, 'sess-X')")
-    conn.commit()
-
-    pairs = co_occurrence_pairs(conn)
-    assert len(pairs) == 1
-    assert pairs[0]["source_uri_a"] == "/tmp/a.md"
-    assert pairs[0]["source_uri_b"] == "/tmp/b.md"
-    assert pairs[0]["co_sessions"] == 1
-
-
 def test_migrate_normalize_source_uri(tmp_path):
     """Migration normalizes backslash source_uris to forward slashes (#158)."""
     db_path = tmp_path / "test.db"
@@ -548,13 +503,8 @@ def test_char_escape_like_roundtrip_no_wildcard_injection():
 # ---------------------------------------------------------------------------
 
 
-def _char_insert_doc_session(conn, content_hash, source_uri, session_id):
-    cid = add_chunk(conn, "c", source_uri=source_uri, source_type="note", content_hash=content_hash)
-    conn.execute(
-        "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
-        (cid, session_id),
-    )
-    return cid
+def _char_insert_doc_session(conn, source_uri, session_id):
+    conn.execute("INSERT INTO document_sessions VALUES (?, ?)", (source_uri, session_id))
 
 
 def test_char_co_occurrence_min_sessions_zero_includes_single_session(tmp_path):
@@ -565,8 +515,8 @@ def test_char_co_occurrence_min_sessions_zero_includes_single_session(tmp_path):
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
-    _char_insert_doc_session(conn, "h1", "/tmp/a.md", "s1")
-    _char_insert_doc_session(conn, "h2", "/tmp/b.md", "s1")
+    _char_insert_doc_session(conn, "/tmp/a.md", "s1")
+    _char_insert_doc_session(conn, "/tmp/b.md", "s1")
     conn.commit()
 
     pairs = co_occurrence_pairs(conn, min_sessions=0)
@@ -576,7 +526,7 @@ def test_char_co_occurrence_min_sessions_zero_includes_single_session(tmp_path):
     assert pairs[0]["source_uri_b"] == "/tmp/b.md"
 
     # A doc in a disjoint session forms no pair: count stays at 1.
-    _char_insert_doc_session(conn, "h3", "/tmp/z.md", "s2")
+    _char_insert_doc_session(conn, "/tmp/z.md", "s2")
     conn.commit()
     pairs = co_occurrence_pairs(conn, min_sessions=0)
     assert len(pairs) == 1
@@ -595,8 +545,8 @@ def test_char_co_occurrence_pairs_alphabetically_ordered(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
     # Insert the alphabetically LATER uri FIRST to prove ordering != insertion order.
-    _char_insert_doc_session(conn, "hz", "/tmp/zebra.md", "s1")
-    _char_insert_doc_session(conn, "ha", "/tmp/alpha.md", "s1")
+    _char_insert_doc_session(conn, "/tmp/zebra.md", "s1")
+    _char_insert_doc_session(conn, "/tmp/alpha.md", "s1")
     conn.commit()
 
     pairs = co_occurrence_pairs(conn)
@@ -612,11 +562,11 @@ def test_char_co_occurrence_result_ordered_by_co_sessions_desc(tmp_path):
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
-    _char_insert_doc_session(conn, "a1", "/tmp/a.md", "s1")
-    _char_insert_doc_session(conn, "b1", "/tmp/b.md", "s1")
-    _char_insert_doc_session(conn, "a2", "/tmp/a.md", "s2")
-    _char_insert_doc_session(conn, "b2", "/tmp/b.md", "s2")
-    _char_insert_doc_session(conn, "c1", "/tmp/c.md", "s1")
+    _char_insert_doc_session(conn, "/tmp/a.md", "s1")
+    _char_insert_doc_session(conn, "/tmp/b.md", "s1")
+    _char_insert_doc_session(conn, "/tmp/a.md", "s2")
+    _char_insert_doc_session(conn, "/tmp/b.md", "s2")
+    _char_insert_doc_session(conn, "/tmp/c.md", "s1")
     conn.commit()
 
     pairs = co_occurrence_pairs(conn, min_sessions=1)

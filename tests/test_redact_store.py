@@ -15,7 +15,7 @@ from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.ingest import _insert_chunk
 from knowledge_base.utils import content_hash, serialize_f32
-from tests.conftest import StubEmbedder
+from tests.conftest import StubEmbedder, add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 SECRET = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay"  # an example shape, built here and nowhere committed as one
@@ -149,13 +149,11 @@ QUERY_VALUE = "Xk9Lp2Rt5Yv8Bn1Cx4Df6Qw7Zz0Aa"
 
 
 def _raw_chunk(conn, content: str, *, uri: str = "/d/doc.md", metadata: str = "{}", index: int = 0) -> int:
-    """A row as stored before #592: no redaction on the way in."""
-    cur = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'markdown', ?, ?, ?)",
-        (content_hash(content), content, uri, index, metadata),
-    )
-    return int(cur.lastrowid or 0)
+    """A chunk as stored before #592: no redaction on the way in."""
+    chunk_id = add_chunk(conn, content, source_uri=uri, chunk_index=index)
+    conn.execute("UPDATE chunks SET metadata = ? WHERE id = ?", (metadata, chunk_id))
+    conn.execute("UPDATE chunk_occurrences SET metadata = ? WHERE chunk_id = ?", (metadata, chunk_id))
+    return chunk_id
 
 
 def _run(db: Path, *argv: str) -> int:
@@ -321,8 +319,6 @@ def test_rewrite_merges_rows_identical_after_redaction(kb_conn, tmp_path, vector
     cid = kb_conn.execute(
         "INSERT INTO conclusions (claim, source_chunk_ids) VALUES ('c', ?)", (json.dumps([dup, keep, second]),)
     ).lastrowid
-    for chunk, session in ((dup, "s1"), (keep, "s1"), (keep, "s2"), (second, "s3")):
-        kb_conn.execute("INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)", (chunk, session))
     kb_conn.commit()
     kb_conn.close()
 
@@ -339,8 +335,6 @@ def test_rewrite_merges_rows_identical_after_redaction(kb_conn, tmp_path, vector
         keep,
         first,
     ]
-    sessions = {(r[0], r[1]) for r in conn.execute("SELECT chunk_id, session_id FROM chunk_sessions")}
-    assert sessions == {(keep, "s1"), (keep, "s2"), (first, "s3")}
     conn.close()
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import unicodedata
 from pathlib import Path
 
@@ -16,7 +15,7 @@ from ..auth import calling_machine
 from ..exceptions import NotFoundError, ValidationError
 from ..ingest import ingest_directory, ingest_file, ingest_text as _ingest_text, reingest_file
 from ..web import configure_browser, ingest_url as _ingest_url
-from . import RACE, embedder_failure, tool
+from . import embedder_failure, tool
 
 mcp = FastMCP("ingestion-routes")
 
@@ -134,8 +133,6 @@ def ingest_text(name: str, content: str) -> str:
     conn = _get_conn()
     try:
         stored = _ingest_text(conn, content, source_uri=source_uri, source_type="markdown")
-    except sqlite3.IntegrityError as e:
-        raise ToolError(f"{RACE}; nothing was stored, retry") from e
     except httpx.HTTPError as e:
         kind, retryable = embedder_failure(e)
         raise ToolError(f"{kind}; nothing was stored" + (", retry later" if retryable else "")) from e
@@ -158,8 +155,6 @@ def ingest_url(url: str, session_id: str | None = None) -> str:
     conn = _get_conn()
     try:
         return json.dumps(_ingest_url(conn, url, session_id=session_id))
-    except sqlite3.IntegrityError as e:
-        raise ToolError(f"{RACE}; the page's text was not stored, retry") from e
     except httpx.HTTPError as e:  # ingest_url reports every page-fetch failure as ValidationError: this is the embedder
         kind, retryable = embedder_failure(e)
         raise ToolError(f"{kind}; the page's text was not stored" + (", retry later" if retryable else "")) from e

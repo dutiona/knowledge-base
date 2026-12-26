@@ -47,6 +47,15 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def roll_back_v7(conn: sqlite3.Connection) -> None:
+    """Take a v7 store back to v6."""
+    conn.execute("DROP VIEW IF EXISTS passages")
+    conn.execute("DROP TABLE IF EXISTS chunk_occurrences")
+    conn.execute("DROP TABLE IF EXISTS document_sessions")
+    conn.execute("UPDATE config SET value = '6' WHERE key = 'schema_version' AND value = '7'")
+    conn.commit()
+
+
 def add_chunk(
     conn: sqlite3.Connection,
     content: str,

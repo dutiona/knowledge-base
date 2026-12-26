@@ -165,6 +165,14 @@ def test_chunk_metadata_keys_are_redacted(kb_conn, stub_document_embedder):
         assert not _windows(secret) & _windows(raw)
 
 
+def test_a_skipped_passages_metadata_is_redacted(kb_conn, stub_document_embedder):
+    """A passage already stored is not stored again, but the document that holds it too brings its own metadata."""
+    for uri, meta in (("content:///first", {}), ("content:///second", {GITHUB_TOKEN: f"aws {AWS_KEY}"})):
+        ingest.ingest_text(kb_conn, "ordinary prose", source_uri=uri, source_type="markdown", metadata=meta)
+    (raw,) = kb_conn.execute("SELECT metadata FROM passages WHERE source_uri = 'content:///second'").fetchone()
+    assert json.loads(raw) == {"[REDACTED:github-pat]": "aws [REDACTED:aws-access-key]"}
+
+
 def test_metadata_hex_under_a_context_key_is_redacted(kb_conn):
     """A hex secret whose only context word is its metadata key is redacted; a commit hash stays readable (#626)."""
     hex32, hex40 = "0123456789abcdef" * 2, "0123456789abcdef" * 2 + "01234567"
@@ -778,7 +786,7 @@ def test_the_command_line_logs_no_secret(monkeypatch, tmp_path, capsys):
     assert "page said" in err and not _leaks(GITHUB_TOKEN, err)
 
 
-#: Each table a module outside ``db.py`` (schema, migrations) inserts free text into, and the test of its redaction.
+#: Each table a module other than ``db.py`` and ``migrate.py`` (the schema) inserts free text into, and its leak case.
 TEXT_STORES = {
     ("conclusions", "conclusions"): "test_conclusions_are_stored_redacted",
     ("extraction", "entities"): "test_extracted_text_is_stored_redacted",
@@ -787,6 +795,7 @@ TEXT_STORES = {
     ("extraction", "{table}"): "test_recorded_entities_are_stored_redacted",  # methods, datasets
     ("folder_summaries", "folder_summaries"): "test_folder_summary_is_a_fixpoint",
     ("ingest", "chunks"): "test_every_chunk_insert_site_is_covered",
+    ("ingest", "chunk_occurrences"): "test_a_skipped_passages_metadata_is_redacted",
     ("jobs", "jobs"): "test_a_job_row_is_stored_redacted",
     ("papers", "papers"): "test_papers_are_stored_redacted_and_keep_their_links",
     ("prediction_errors", "prediction_errors"): "test_a_logged_query_is_stored_redacted",
@@ -794,8 +803,8 @@ TEXT_STORES = {
 }
 #: Tables that hold no free text: identities (paths, session and space names), ids, numbers, vectors, configuration.
 NOT_TEXT = {
-    "chunk_sessions",
     "config",
+    "document_sessions",
     "embed_refusals",
     "embed_spaces",
     "embed_truncations",
@@ -815,7 +824,7 @@ def test_every_text_store_is_covered():
     sites = {
         (source.relative_to(package).with_suffix("").as_posix(), table)
         for source in package.rglob("*.py")
-        if source.name != "db.py"
+        if source.name not in ("db.py", "migrate.py")
         for table in re.findall(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+\[?([\w{}]+)", source.read_text(encoding="utf-8"))
     }
     assert {s for s in sites if s[1] not in NOT_TEXT} == set(TEXT_STORES)

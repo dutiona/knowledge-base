@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from knowledge_base.db import (
+    delete_chunks_cascade,
     get_active_space,
     get_connection,
     get_vec_table_name,
@@ -588,12 +589,10 @@ def test_backfill_writes_nothing_for_a_chunk_changed_while_it_embeds(tmp_path):
     gone = _add_chunk(conn, "zero", 1)
     rewritten = _add_chunk(conn, "two", 2)
     create_space(conn, "s", "m", 4)
-    # Opened after create_space: the writer's first statement is a bare DELETE on chunks, which SQLite < 3.54.1 fails
-    # on a connection older than any other connection's DDL (#633).
     other = get_connection(tmp_path / "test.db")
 
     def _concurrent_writer():
-        other.execute("DELETE FROM chunks WHERE id = ?", (gone,))
+        delete_chunks_cascade(other, [gone])
         other.execute("UPDATE chunks SET content = 'two, rewritten', content_hash = 'new' WHERE id = ?", (rewritten,))
         other.commit()
 
@@ -617,7 +616,7 @@ def test_a_refusal_ends_with_its_chunk_its_content_or_its_space(tmp_path, monkey
         backfill_space(conn, "s")
     refusals = lambda: conn.execute("SELECT COUNT(*) FROM embed_refusals").fetchone()[0]  # noqa: E731
     assert refusals() == 1
-    conn.execute("DELETE FROM chunks WHERE id = ?", (deleted,))
+    delete_chunks_cascade(conn, [deleted])
     conn.commit()
     assert refusals() == 0
 

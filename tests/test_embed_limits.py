@@ -15,6 +15,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from knowledge_base.db import delete_chunks_cascade
 from tests.conftest import add_chunk
 
 LIMIT = 64
@@ -113,7 +114,7 @@ def _folder_truncations(conn: sqlite3.Connection) -> list[tuple]:
 
 def _folder_of(conn: sqlite3.Connection, n_files: int, words: int) -> None:
     """*n_files* documents in /docs/f whose first chunks hold *words* two-character words each."""
-    conn.execute(r"DELETE FROM chunks WHERE source_uri LIKE '/docs/f/%'")
+    delete_chunks_cascade(conn, [r[0] for r in conn.execute("SELECT id FROM chunks")])
     for i in range(n_files):
         add_chunk(conn, "ab " * words, source_uri=f"/docs/f/file{i}.md", content_hash=f"h{words}-{i}")
     conn.commit()
@@ -146,7 +147,7 @@ def test_a_dropped_folder_summary_takes_its_truncation_record(conn, bounded_embe
 
     _folder_of(conn, 3, 100)
     assert update_folder_summary(conn, "/docs/f") is True
-    conn.execute(r"DELETE FROM chunks WHERE source_uri LIKE '/docs/f/%'")
+    delete_chunks_cascade(conn, [r[0] for r in conn.execute("SELECT id FROM chunks")])
     conn.commit()
     assert update_folder_summary(conn, "/docs/f") is False
     assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sqlite3
+from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -34,7 +35,7 @@ from .migrate import _main_db_path
 from .redact import redact_json, scrub
 from .embed_swap import declared_provider_config, record_truncation, space_embedder
 from .embeddings import Cuts, split_inputs
-from .exceptions import NotFoundError, PdfParseError, ValidationError
+from .exceptions import KnowledgeBaseError, NotFoundError, PdfParseError, ValidationError
 from .folder_summaries import drop_summary, update_folder_summary
 from .pdf_parser import parse_pdf
 from .utils import content_hash as _content_hash
@@ -155,13 +156,38 @@ def redact_metadata(metadata: str) -> str:
     return metadata if clean == value else json.dumps(clean)
 
 
-def _flush_deferred_session_links(conn: sqlite3.Connection, chunk_ids: list[int], session_id: str | None) -> None:
-    """Batch-insert deferred chunk_sessions rows for deduped chunks."""
-    if chunk_ids and session_id is not None:
-        conn.executemany(
-            "INSERT OR IGNORE INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
-            [(cid, session_id) for cid in chunk_ids],
-        )
+def _now() -> str:
+    """The time of an ingest, as SQLite's ``datetime('now')`` writes it; one per ingest."""
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _hold(
+    conn: sqlite3.Connection,
+    chunk_id: int,
+    *,
+    source_uri: str,
+    source_type: str,
+    chunk_index: int,
+    chunk_strategy: str = "mechanical",
+    metadata: str = "{}",
+    ingested_at: str,
+) -> None:
+    """Record that a document holds a stored chunk, and where; commits nothing.
+
+    A document holds a chunk once, as its latest ingest found it, but a figure never replaces the document's own text.
+    A chunk another call deleted meanwhile raises ``IntegrityError``.
+    """
+    conn.execute(
+        "INSERT INTO chunk_occurrences"
+        " (chunk_id, source_uri, source_type, chunk_index, chunk_strategy, metadata, ingested_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(source_uri, chunk_id) DO UPDATE SET source_type = excluded.source_type,"
+        " chunk_index = excluded.chunk_index, chunk_strategy = excluded.chunk_strategy, metadata = excluded.metadata,"
+        " ingested_at = excluded.ingested_at"
+        " WHERE excluded.source_type <> 'figure' OR chunk_occurrences.source_type = 'figure'",
+        # The metadata is neither hashed nor embedded, so this is its one complete point to redact.
+        (chunk_id, source_uri, source_type, chunk_index, chunk_strategy, redact_metadata(metadata), ingested_at),
+    )
 
 
 def _insert_chunk(
@@ -173,15 +199,14 @@ def _insert_chunk(
     source_uri: str,
     chunk_index: int,
     embedding: list[float] | None = None,
-    session_id: str | None = None,
-    session_ids: set[str] | None = None,
-    chunk_strategy: str | None = None,
+    chunk_strategy: str = "mechanical",
     metadata: str = "{}",
     vec_table: str | None = None,
     bump_count: bool = True,
     cut: tuple[int, int] | None = None,
+    ingested_at: str | None = None,
 ) -> int:
-    """Insert a single chunk row, its embedding, and session links.
+    """Insert a new chunk, its embedding and its first document.
 
     Returns the new chunk id. *cut* is the (tokens counted, tokens kept) of an *embedding* the embedder cut to fit,
     recorded with the vector against the space that owns *vec_table* (#648).
@@ -191,43 +216,24 @@ def _insert_chunk(
     bump once after the loop (#392). It defaults to ``True`` so single/incidental
     callers keep the per-row bookkeeping.
     """
-    columns = [
-        "content_hash",
-        "content",
-        "source_type",
-        "source_uri",
-        "chunk_index",
-        "session_id",
-        "metadata",
-    ]
-    values: list[str | int | None] = [
-        content_hash,
-        content,
-        source_type,
-        source_uri,
-        chunk_index,
-        session_id,
-        redact_metadata(metadata),  # neither hashed nor embedded, so the insert is its one complete point
-    ]
-    if chunk_strategy is not None:
-        columns.append("chunk_strategy")
-        values.append(chunk_strategy)
-
-    placeholders = ", ".join("?" for _ in columns)
-    sql = f"INSERT INTO chunks ({', '.join(columns)}) VALUES ({placeholders})"  # noqa: S608  # columns are hardcoded literal identifiers; values bound via params
-    cursor = conn.execute(sql, values)
+    cursor = conn.execute(
+        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy, metadata)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy, redact_metadata(metadata)),
+    )
     chunk_id = cursor.lastrowid
     assert chunk_id is not None  # noqa: S101  # internal invariant: a successful INSERT into a rowid table always sets lastrowid
 
-    # Link to sessions via junction table — union session_id into session_ids
-    effective_sessions = set(session_ids) if session_ids else set()
-    if session_id is not None:
-        effective_sessions.add(session_id)
-    if effective_sessions:
-        conn.executemany(
-            "INSERT OR IGNORE INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
-            [(chunk_id, sid) for sid in effective_sessions],
-        )
+    _hold(
+        conn,
+        chunk_id,
+        source_uri=source_uri,
+        source_type=source_type,
+        chunk_index=chunk_index,
+        chunk_strategy=chunk_strategy,
+        metadata=metadata,
+        ingested_at=ingested_at or _now(),
+    )
 
     if embedding is not None:
         insert_chunk_vec(conn, chunk_id, embedding, table_name=vec_table, bump_count=bump_count)
@@ -417,18 +423,16 @@ def _insert_chunks(
     source_uri: str,
     source_type: str,
     chunk_strategy: str,
-    session_id: str | None = None,
-    session_ids: set[str] | None = None,
 ) -> tuple[int, int, list[tuple[int, int]]]:
-    """Insert the *items* no document holds yet, every one embedded before the first write; commits nothing.
+    """Make *source_uri* hold the *items*, every new one embedded before the first write; commits nothing.
 
-    A chunk repeated within the items is stored once (chunks.content_hash is UNIQUE, #553); one already stored under
-    any document is skipped and returned, so the caller can link it to its sessions.
+    A chunk repeated within the items is held once, at its first index (#553); one already stored under any document
+    is skipped, not stored again: the document only holds it too.
 
     Returns ``(chunks_added, chunks_skipped, stored)``: ``stored`` holds the ``(chunk_index, id)`` of each chunk
     already stored, in document order.
     """
-    stored: list[tuple[int, int]] = []
+    stored: list[tuple[_Item, int]] = []
     new_items: list[_Item] = []
     skipped = 0
     seen: set[str] = set()
@@ -436,19 +440,28 @@ def _insert_chunks(
         if item[2] in seen:
             skipped += 1
             continue
-        # Recorded before the probe, so later repeats of an already-stored chunk skip here: one link and one query
-        # per distinct hash.
+        # Recorded before the probe, so later repeats of an already-stored chunk skip here: one query per distinct hash.
         seen.add(item[2])
         existing = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (item[2],)).fetchone()
         if existing:
-            stored.append((item[0], existing["id"]))
+            stored.append((item, existing["id"]))
             skipped += 1
             continue
         new_items.append(item)
-    if not new_items:
-        return (0, skipped, stored)
+    embeddings, cuts = _embed_with_config(conn, [item[1] for item in new_items]) if new_items else ([], {})
 
-    embeddings, cuts = _embed_with_config(conn, [item[1] for item in new_items])
+    ingested_at = _now()
+    for (idx, _text, _hash, meta_json), chunk_id in stored:
+        _hold(
+            conn,
+            chunk_id,
+            source_uri=source_uri,
+            source_type=source_type,
+            chunk_index=idx,
+            chunk_strategy=chunk_strategy,
+            metadata=meta_json,
+            ingested_at=ingested_at,
+        )
 
     # One vec table for every insert and the single batched chunk_count bump, which counts the vectors inserted (#392).
     vec_table = get_vec_table_name(conn)
@@ -462,19 +475,30 @@ def _insert_chunks(
             source_uri=source_uri,
             chunk_index=idx,
             embedding=emb_vec,
-            session_id=session_id,
-            session_ids=session_ids,
             chunk_strategy=chunk_strategy,
             metadata=meta_json,
             vec_table=vec_table,
             bump_count=False,
             cut=cuts.get(i),
+            ingested_at=ingested_at,
         )
         if emb_vec is not None:
             n_inserted += 1
     if n_inserted:
         bump_chunk_count(conn, vec_table, n_inserted)
-    return (len(new_items), skipped, stored)
+    return (len(new_items), skipped, [(item[0], chunk_id) for item, chunk_id in stored])
+
+
+#: The error a lost race becomes: while this document embedded, another call stored one of its passages or deleted one.
+_RACE = "another call changed some of the same passages meanwhile; the document was not stored, retry"
+
+
+def _record_session(conn: sqlite3.Connection, source_uri: str, session_id: str | None) -> None:
+    """Record that a document which holds a passage was ingested in *session_id*, if one is given; commits nothing."""
+    if session_id is not None:
+        conn.execute(
+            "INSERT OR IGNORE INTO document_sessions (source_uri, session_id) VALUES (?, ?)", (source_uri, session_id)
+        )
 
 
 def _store_document(
@@ -488,20 +512,18 @@ def _store_document(
 ) -> tuple[int, int]:
     """Store a new document's *items* in one transaction: the one owner of every insert-only document (#597).
 
-    Already-stored chunks are linked to *session_id*. Commits once; any failure rolls back, so the thread's reused
-    connection never carries half a document (#554).
+    Commits once; any failure rolls back, so the thread's reused connection never carries half a document (#554).
     """
     try:
-        added, skipped, stored = _insert_chunks(
-            conn,
-            items,
-            source_uri=source_uri,
-            source_type=source_type,
-            chunk_strategy=chunk_strategy,
-            session_id=session_id,
+        added, skipped, _ = _insert_chunks(
+            conn, items, source_uri=source_uri, source_type=source_type, chunk_strategy=chunk_strategy
         )
-        _flush_deferred_session_links(conn, [cid for _, cid in stored], session_id)
+        if items:
+            _record_session(conn, source_uri, session_id)
         conn.commit()
+    except sqlite3.IntegrityError as e:
+        conn.rollback()
+        raise KnowledgeBaseError(_RACE) from e
     except BaseException:
         conn.rollback()
         raise
@@ -545,7 +567,7 @@ def ingest_file(
             if existing_paper:
                 result["duplicate_of_paper_id"] = existing_paper["paper_id"]
 
-    if added > 0 and not _skip_folder_summary:
+    if not _skip_folder_summary:
         _update_folder_summary_safe(conn, path.parent.as_posix())
 
     return result
@@ -563,7 +585,7 @@ def ingest_text(
     """Store *text* as chunks of one document: the single path for text stored by content or by URL.
 
     Insert-only: a chunk repeated within *text*, or whose hash is already stored under any source, is
-    skipped (a stored one is linked to *session_id*); nothing stored is deleted or updated. Every new
+    skipped (the document only holds the stored one too); no chunk is deleted or updated. Every new
     chunk is embedded before the first write, so an embedder failure stores nothing. Commits once; any
     failure rolls back (``_store_document``, which stores files the same way).
     """
@@ -632,26 +654,12 @@ def reingest_file(
             for table in ("methods", "datasets", "metrics")
         }
 
-        # --- Preserve historical session associations ---
-        historical_sessions = {
-            r["session_id"]
-            for r in conn.execute(
-                "SELECT DISTINCT session_id FROM chunk_sessions "
-                "WHERE chunk_id IN (SELECT id FROM chunks WHERE source_uri = ?)",
-                (source_uri,),
-            ).fetchall()
-        }
-
         # --- Delete old chunks (references, vectors in every space, rows) ---
         delete_chunks_cascade(conn, old_ids)
 
         # --- Re-ingest ---
         if source_type is None:
             source_type = _detect_source_type(path)
-
-        all_sessions = historical_sessions
-        if session_id is not None:
-            all_sessions = historical_sessions | {session_id}
 
         # Its own rows are gone, so the probe finds only chunks another document holds (#592: redaction and
         # the redact --rewrite merge make that sharing common); link them instead of inserting them again.
@@ -662,13 +670,9 @@ def reingest_file(
             source_uri=source_uri,
             source_type=source_type,
             chunk_strategy=strategy,
-            session_id=session_id,
-            session_ids=all_sessions,
         )
-        conn.executemany(
-            "INSERT OR IGNORE INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
-            [(cid, sid) for _, cid in shared for sid in all_sessions],
-        )
+        if items:
+            _record_session(conn, source_uri, session_id)
         # The document's chunks in document order: its new rows and the shared ones together.
         own = conn.execute("SELECT chunk_index, id, content FROM chunks WHERE source_uri = ?", (source_uri,)).fetchall()
         shared_content = {
@@ -715,6 +719,9 @@ def reingest_file(
             )
 
         conn.commit()
+    except sqlite3.IntegrityError as e:
+        conn.rollback()
+        raise KnowledgeBaseError(_RACE) from e
     except Exception:
         conn.rollback()
         raise

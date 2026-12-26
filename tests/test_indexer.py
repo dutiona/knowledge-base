@@ -19,7 +19,7 @@ from knowledge_base.indexer import (
     cmd_status,
     main,
 )
-from tests.conftest import add_chunk, fake_embedding_provider
+from tests.conftest import add_chunk, fake_embedding_provider, roll_back_v7
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -168,6 +168,7 @@ def test_cli_migrate_backs_up_legacy_unversioned(tmp_path):
     db = tmp_path / "k.db"
     _bootstrap(db)
     c = sqlite3.connect(db)
+    roll_back_v7(c)
     c.execute("DELETE FROM config WHERE key='schema_version'")
     c.commit()
     c.close()

@@ -3249,9 +3249,15 @@ def test_pdf_image_dir_content_hash(tmp_path):
 # --- Session ID tests ---
 
 
+def _sessions(conn, document: Path | str) -> list[str]:
+    uri = document if isinstance(document, str) else document.resolve().as_posix()
+    rows = conn.execute("SELECT session_id FROM document_sessions WHERE source_uri = ? ORDER BY session_id", (uri,))
+    return [r[0] for r in rows]
+
+
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_ingest_file_with_session_id(tmp_path):
-    """ingest_file stores session_id on all inserted chunks."""
+    """ingest_file records the session of the document."""
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -3262,13 +3268,12 @@ def test_ingest_file_with_session_id(tmp_path):
     result = ingest_file(conn, md, session_id="test-session-42")
     assert result["chunks_added"] >= 1
 
-    rows = conn.execute("SELECT session_id FROM chunks WHERE source_uri = ?", (str(md.resolve()),)).fetchall()
-    assert all(r["session_id"] == "test-session-42" for r in rows)
+    assert _sessions(conn, md) == ["test-session-42"]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_ingest_file_without_session_id(tmp_path):
-    """Omitting session_id stores NULL — backwards compatible."""
+    """Omitting session_id records none."""
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -3278,8 +3283,7 @@ def test_ingest_file_without_session_id(tmp_path):
 
     ingest_file(conn, md)
 
-    rows = conn.execute("SELECT session_id FROM chunks WHERE source_uri = ?", (str(md.resolve()),)).fetchall()
-    assert all(r["session_id"] is None for r in rows)
+    assert _sessions(conn, md) == []
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -3296,10 +3300,8 @@ def test_ingest_directory_shares_session_id(tmp_path):
 
     ingest_directory(conn, docs)
 
-    rows = conn.execute("SELECT DISTINCT session_id FROM chunks").fetchall()
-    session_ids = [r["session_id"] for r in rows]
-    assert len(session_ids) == 1
-    assert session_ids[0] is not None  # auto-generated UUID
+    (shared,) = _sessions(conn, docs / "a.md")  # auto-generated UUID
+    assert _sessions(conn, docs / "b.md") == [shared]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -3316,38 +3318,15 @@ def test_ingest_directory_explicit_session_id(tmp_path):
 
     ingest_directory(conn, docs, session_id="my-custom-session")
 
-    rows = conn.execute("SELECT DISTINCT session_id FROM chunks").fetchall()
-    session_ids = [r["session_id"] for r in rows]
-    assert session_ids == ["my-custom-session"]
+    assert _sessions(conn, docs / "a.md") == _sessions(conn, docs / "b.md") == ["my-custom-session"]
 
 
-@pytest.mark.usefixtures("stub_document_embedder")
-def test_reingest_file_with_session_id(tmp_path):
-    """reingest_file stores the new session_id on re-inserted chunks."""
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    md = tmp_path / "doc.md"
-    md.write_text("Original content for reingest")
-
-    ingest_file(conn, md, session_id="old-session")
-
-    # Modify and reingest with new session
-    md.write_text("Updated content for reingest test")
-    result = reingest_file(conn, md, session_id="new-session")
-    assert result["chunks_added"] >= 1
-
-    rows = conn.execute("SELECT session_id FROM chunks WHERE source_uri = ?", (str(md.resolve()),)).fetchall()
-    assert all(r["session_id"] == "new-session" for r in rows)
-
-
-# --- chunk_sessions join table tests (#139) ---
+# --- the sessions a document was ingested in (#139) ---
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_ingest_file_dedup_records_session(tmp_path):
-    """When chunks are deduped, the new session is still recorded in chunk_sessions."""
+    """When chunks are deduped, the new session is still recorded."""
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -3364,15 +3343,7 @@ def test_ingest_file_dedup_records_session(tmp_path):
     assert r2["chunks_added"] == 0  # All deduped
     assert r2["chunks_skipped"] > 0
 
-    # Both sessions should be recorded in chunk_sessions
-    chunk_id = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(test_file.resolve()),)).fetchone()["id"]
-    sessions = conn.execute(
-        "SELECT session_id FROM chunk_sessions WHERE chunk_id = ? ORDER BY session_id",
-        (chunk_id,),
-    ).fetchall()
-    assert len(sessions) == 2
-    assert sessions[0]["session_id"] == "session-1"
-    assert sessions[1]["session_id"] == "session-2"
+    assert _sessions(conn, test_file) == ["session-1", "session-2"]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -3391,14 +3362,7 @@ def test_ingest_url_dedup_records_session(tmp_path):
     assert r2["chunks_added"] == 0
     assert r2["chunks_skipped"] > 0
 
-    chunk_id = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (url,)).fetchone()["id"]
-    sessions = conn.execute(
-        "SELECT session_id FROM chunk_sessions WHERE chunk_id = ? ORDER BY session_id",
-        (chunk_id,),
-    ).fetchall()
-    assert len(sessions) == 2
-    assert sessions[0]["session_id"] == "ws-1"
-    assert sessions[1]["session_id"] == "ws-2"
+    assert _sessions(conn, url) == ["ws-1", "ws-2"]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -3412,29 +3376,14 @@ def test_reingest_preserves_historical_sessions(tmp_path):
     test_file.write_text("# Original\n\nOriginal content here.")
     ingest_file(conn, test_file, session_id="sess-1")
 
-    # Simulate a second session via direct chunk_sessions insert
-    chunk_id = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(test_file.resolve()),)).fetchone()["id"]
-    conn.execute(
-        "INSERT OR IGNORE INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'sess-2')",
-        (chunk_id,),
-    )
-    conn.commit()
+    ingest_file(conn, test_file, session_id="sess-2")
 
     # Reingest with modified content
     test_file.write_text("# Updated\n\nUpdated content here.")
     result = reingest_file(conn, test_file, session_id="sess-3")
     assert result["chunks_added"] > 0
 
-    # New chunks should have ALL three sessions: sess-1, sess-2, sess-3
-    new_chunk_id = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(test_file.resolve()),)).fetchone()[
-        "id"
-    ]
-    sessions = conn.execute(
-        "SELECT session_id FROM chunk_sessions WHERE chunk_id = ? ORDER BY session_id",
-        (new_chunk_id,),
-    ).fetchall()
-    session_ids = {r["session_id"] for r in sessions}
-    assert session_ids == {"sess-1", "sess-2", "sess-3"}
+    assert _sessions(conn, test_file) == ["sess-1", "sess-2", "sess-3"]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -3477,64 +3426,26 @@ def test_multi_session_dedup_co_occurrence(tmp_path):
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_embed_failure_does_not_leave_orphan_session_rows(tmp_path):
-    """If _embed_with_config raises, no chunk_sessions rows from the failed call persist.
-
-    Scenario: file has 2 chunks. First ingest succeeds (session-1). File is then
-    modified to keep one existing chunk and add a new one. Second ingest (session-2)
-    deduplicates the first chunk (writing a chunk_sessions row), then calls
-    _embed_with_config for the new chunk — which raises. The chunk_sessions row
-    from the dedup phase must not persist.  Regression test for #180.
-    """
+    """A file ingest whose embedder fails records neither its session nor its new chunks (#180)."""
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
 
     test_file = tmp_path / "doc.md"
-    # Two chunks worth of content (each chunk is ~2000 chars by default)
     chunk_a = "# Shared Section\n\n" + ("Existing content. " * 120)
-    chunk_b = "# Original Section\n\n" + ("Original content. " * 120)
-    test_file.write_text(chunk_a + "\n\n" + chunk_b)
-
-    # First ingest — succeeds
+    test_file.write_text(chunk_a + "\n\n# Original Section\n\n" + ("Original content. " * 120))
     r1 = ingest_file(conn, test_file, session_id="session-1")
     assert r1["chunks_added"] >= 2, f"Expected >=2 chunks, got {r1['chunks_added']}"
 
-    # Verify session-1 rows exist
-    s1_rows = conn.execute("SELECT COUNT(*) as cnt FROM chunk_sessions WHERE session_id = 'session-1'").fetchone()[
-        "cnt"
-    ]
-    assert s1_rows >= 2
-
-    # Modify file: keep chunk_a (will be deduped), replace chunk_b (new chunk)
-    chunk_c = "# Brand New Section\n\n" + ("Completely new content. " * 120)
-    test_file.write_text(chunk_a + "\n\n" + chunk_c)
-
-    # Patch _embed_with_config to raise after chunk_sessions writes happen
+    # Keep the first chunks (deduped), replace the rest (new chunks)
+    test_file.write_text(chunk_a + "\n\n# Brand New Section\n\n" + ("Completely new content. " * 120))
     with (
-        patch(
-            "knowledge_base.ingest._embed_with_config",
-            side_effect=RuntimeError("Ollama down"),
-        ),
-        contextlib.suppress(RuntimeError),  # Expected
+        patch("knowledge_base.ingest._embed_with_config", side_effect=RuntimeError("Ollama down")),
+        pytest.raises(RuntimeError, match="Ollama down"),
     ):
         ingest_file(conn, test_file, session_id="session-2")
 
-    # The critical assertion: no session-2 rows should exist in chunk_sessions
-    s2_rows = conn.execute("SELECT COUNT(*) as cnt FROM chunk_sessions WHERE session_id = 'session-2'").fetchone()[
-        "cnt"
-    ]
-    assert s2_rows == 0, (
-        f"Expected 0 chunk_sessions rows for failed session-2, got {s2_rows}. "
-        "Orphan session rows leaked from a failed embed call."
-    )
-
-    # Session-1 rows must be unaffected
-    s1_after = conn.execute("SELECT COUNT(*) as cnt FROM chunk_sessions WHERE session_id = 'session-1'").fetchone()[
-        "cnt"
-    ]
-    assert s1_after == s1_rows, "session-1 rows were corrupted by the failed session-2"
-
-    # No new chunks should have been inserted
+    assert _sessions(conn, test_file) == ["session-1"]
     total_chunks = conn.execute("SELECT COUNT(*) as cnt FROM chunks").fetchone()["cnt"]
     assert total_chunks == r1["chunks_added"], "Chunks leaked from failed embed call"
 
@@ -3993,14 +3904,12 @@ def test_ingest_intra_document_duplicate_chunks(tmp_path, monkeypatch):
     # consumers order by chunk_index, so gaps are coherent
     indices = [r[0] for r in conn.execute("SELECT chunk_index FROM chunks ORDER BY chunk_index")]
     assert indices == [0, 2]
-    # both retained chunks carry the session link
-    n_links = conn.execute("SELECT COUNT(*) FROM chunk_sessions WHERE session_id = 'dupsess'").fetchone()[0]
-    assert n_links == 2
+    assert _sessions(conn, f) == ["dupsess"]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_ingest_intra_batch_duplicate_of_existing_chunk(tmp_path, monkeypatch):
-    """In-batch duplicates of an already-persisted chunk: one session link, once (#553 review)."""
+    """In-batch duplicates of an already-persisted chunk: the document holds it once (#553 review)."""
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -4020,12 +3929,12 @@ def test_ingest_intra_batch_duplicate_of_existing_chunk(tmp_path, monkeypatch):
 
     assert result["chunks_added"] == 1
     assert result["chunks_skipped"] == 2
-    # exactly ONE session link for the pre-existing chunk, despite two occurrences
-    existing_id = conn.execute("SELECT id FROM chunks WHERE content = 'persisted chunk body'").fetchone()["id"]
-    n_links = conn.execute(
-        "SELECT COUNT(*) FROM chunk_sessions WHERE chunk_id = ? AND session_id = 'sess2'", (existing_id,)
-    ).fetchone()[0]
-    assert n_links == 1
+    # held once, at its first index, despite two repeats
+    rows = conn.execute(
+        "SELECT chunk_index, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
+        (second.resolve().as_posix(),),
+    )
+    assert [tuple(r) for r in rows] == [(0, "persisted chunk body"), (2, "fresh body")]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -4211,7 +4120,7 @@ def test_ingest_text_stores_nothing_when_the_embedder_fails(kb_conn, stub_docume
         ingest_text(kb_conn, "text " * 500, source_uri="content:///x", source_type="markdown", session_id="s")
 
     assert kb_conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
-    assert kb_conn.execute("SELECT COUNT(*) FROM chunk_sessions").fetchone()[0] == 0
+    assert kb_conn.execute("SELECT COUNT(*) FROM document_sessions").fetchone()[0] == 0
     assert not kb_conn.in_transaction
 
 
@@ -4274,16 +4183,14 @@ def test_reingest_links_a_chunk_another_document_holds(kb_conn, tmp_path, sessio
         "id"
     ]
     own_id = kb_conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (b.resolve().as_posix(),)).fetchone()["id"]
-    kb_conn.execute("INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 's-2')", (own_id,))
+    ingest_file(kb_conn, b, session_id="s-2")
     pid = kb_conn.execute("INSERT INTO papers (title, abstract_chunk_id) VALUES ('B', ?)", (own_id,)).lastrowid
     kb_conn.execute("INSERT INTO methods (name, paper_id, chunk_id) VALUES ('shared_attention', ?, ?)", (pid, own_id))
     kb_conn.commit()
 
     reingest_file(kb_conn, b, session_id=session)
 
-    sessions = {r[0] for r in kb_conn.execute("SELECT session_id FROM chunk_sessions WHERE chunk_id = ?", (shared_id,))}
-    assert {"s-1", "s-2"} <= sessions
-    assert (session is None) or session in sessions
+    assert set(_sessions(kb_conn, b)) == {"s-1", "s-2", session} - {None}
     assert kb_conn.execute("SELECT abstract_chunk_id FROM papers WHERE id = ?", (pid,)).fetchone()[0] == shared_id
     assert kb_conn.execute("SELECT chunk_id FROM methods WHERE paper_id = ?", (pid,)).fetchone()[0] == shared_id
 
@@ -4348,5 +4255,5 @@ def test_a_failed_file_ingest_leaves_no_rows(kb_conn, stub_document_embedder, tm
     assert not kb_conn.in_transaction
     kb_conn.commit()
     assert _rows(kb_conn, f.resolve().as_posix()) == []
-    assert kb_conn.execute("SELECT COUNT(*) FROM chunk_sessions").fetchone()[0] == 0
+    assert kb_conn.execute("SELECT COUNT(*) FROM document_sessions").fetchone()[0] == 0
     assert kb_conn.execute(f"SELECT COUNT(*) FROM [{get_vec_table_name(kb_conn)}]").fetchone()[0] == 0  # noqa: S608

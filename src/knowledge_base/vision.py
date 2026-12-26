@@ -34,7 +34,9 @@ from .utils import _sanitize_url, egress_client, error_text, loopback_opt_in, va
 from .ingest import (
     _content_hash,
     _embed_with_config,
+    _hold,
     _insert_chunk,
+    _now,
     kb_data_dir,
     pdf_image_dir,
 )
@@ -2015,6 +2017,7 @@ def _persist_figures(
     vec_table = get_vec_table_name(conn)
     chunks_created = 0
     n_inserted = 0
+    ingested_at = _now()
     try:
         # Scoped DELETE (#79): select existing figure chunk ids for source_uri,
         # restricted to the given pages when provided.
@@ -2028,10 +2031,6 @@ def _persist_figures(
             for i, (page_num, fig_idx, figure) in enumerate(all_figures):
                 content = figure.get("_assembled_content", figure["description"])
                 content_hash = _content_hash(content)
-
-                existing = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (content_hash,)).fetchone()
-                if existing:
-                    continue
 
                 if fig_idx >= _FIGS_PER_PAGE:
                     logger.warning(
@@ -2073,6 +2072,19 @@ def _persist_figures(
                     meta_dict["source_image"] = source_image_name
                 metadata = json.dumps(meta_dict)
 
+                existing = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (content_hash,)).fetchone()
+                if existing:
+                    _hold(
+                        conn,
+                        existing["id"],
+                        source_uri=source_uri,
+                        source_type="figure",
+                        chunk_index=chunk_index,
+                        metadata=metadata,
+                        ingested_at=ingested_at,
+                    )
+                    continue
+
                 _insert_chunk(
                     conn,
                     content_hash=content_hash,
@@ -2085,6 +2097,7 @@ def _persist_figures(
                     vec_table=vec_table,
                     bump_count=False,
                     cut=cuts.get(i),
+                    ingested_at=ingested_at,
                 )
                 chunks_created += 1
                 if embeddings[i] is not None:

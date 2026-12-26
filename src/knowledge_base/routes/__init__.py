@@ -21,9 +21,6 @@ logger = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., object])
 
-#: The error a lost race on ``chunks.content_hash`` becomes: the winner stored the passage, so a retry skips it.
-RACE = "another ingest stored some of the same passages meanwhile"
-
 
 def embedder_failure(exc: httpx.HTTPError | DeadlineExceeded) -> tuple[str, bool]:
     """What an embedder failure says to a caller, and whether a retry can help.

@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 
 from knowledge_base import migrate as m
-from knowledge_base.db import _migrate_normalize_source_uri, get_connection, init_schema
+from knowledge_base.db import _migrate_normalize_source_uri, get_connection, init_schema, insert_chunk_vec
 from knowledge_base.exceptions import KnowledgeBaseError
-from tests.conftest import add_chunk
+from tests.conftest import add_chunk, roll_back_v7
+from tests.declared_env import TEST_EMBED_DIM
 
 
 def _seed(conn: sqlite3.Connection) -> int:
@@ -123,7 +124,7 @@ def test_restore_backup_roundtrip_deletes_sidecars(tmp_path):  # R1
     bp = m.resolve_backup_path(conn)
     assert bp is not None
     bp = m.backup_database(conn, bp)
-    conn.execute("DELETE FROM chunks")
+    conn.execute("DELETE FROM chunk_occurrences")
     conn.commit()
     conn.close()
     Path(str(db) + "-wal").write_bytes(b"stale")  # orphan sidecar
@@ -176,7 +177,7 @@ def test_failed_migration_restores_backup(tmp_path, monkeypatch):  # AC-4 keysto
     before = _seed(conn)
 
     def boom(c: sqlite3.Connection) -> None:
-        c.execute("DELETE FROM chunks")  # destructive mutation
+        c.execute("DELETE FROM chunk_occurrences")  # destructive mutation
         raise RuntimeError("boom")
 
     current = m.CURRENT_SCHEMA_VERSION
@@ -248,3 +249,97 @@ def test_normalize_source_uri_migration_still_works(tmp_path):
     conn.commit()
     got = conn.execute("SELECT source_uri FROM chunks WHERE content_hash='h2'").fetchone()[0]
     assert got == "C:/a/b.md"
+
+
+# --- schema v7: the documents that hold a chunk (#611) --------------------------
+
+
+def _v6_store(path, *, stamped: bool = True) -> sqlite3.Connection:
+    """A v6 store: two chunks of one document in one session and one of another in two, each with its vector."""
+    conn = get_connection(path)
+    init_schema(conn)
+    roll_back_v7(conn)
+    for i, (uri, source_type) in enumerate((("/d/a.pdf", "pdf"), ("/d/a.pdf", "pdf"), ("/d/b.md", "markdown")), 1):
+        conn.execute(
+            "INSERT INTO chunks (id, content_hash, content, source_type, source_uri, chunk_index, chunk_strategy,"
+            " metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, 'semantic', ?, '2026-01-01 00:00:00')",
+            (i * 10, f"h{i}", f"passage number {i}", source_type, uri, i, f'{{"pages": [{i}]}}' if i != 3 else None),
+        )
+        insert_chunk_vec(conn, i * 10, [float(i)] * TEST_EMBED_DIM)
+    conn.executemany(
+        "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
+        [(10, "s1"), (20, "s1"), (30, "s1"), (30, "s2")],
+    )
+    if not stamped:
+        conn.execute("DELETE FROM config WHERE key = 'schema_version'")
+    conn.commit()
+    return conn
+
+
+def _shape(conn: sqlite3.Connection) -> list[tuple]:
+    """Every object of the schema with v7's own SQL, and the columns of ``chunks`` by name."""
+    v7 = ("chunk_occurrences", "document_sessions", "passages")
+    objects = conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall()
+    columns = conn.execute("SELECT 'column', name, type FROM pragma_table_info('chunks') ORDER BY name").fetchall()
+    return [(t, name, sql if name in v7 else None) for t, name, sql in objects] + [tuple(c) for c in columns]
+
+
+def test_every_origin_converges_to_one_v7_shape(tmp_path):
+    fresh = get_connection(tmp_path / "fresh.db")
+    init_schema(fresh)
+    unversioned = _v6_store(tmp_path / "unversioned.db", stamped=False)
+    init_schema(unversioned)
+    old = _v6_store(tmp_path / "v5.db")
+    old.execute("DROP TABLE query_log")
+    m.set_schema_version(old, 5)
+    old.commit()
+    assert m.migrate(old, backup_dir=tmp_path / "backups")["applied"] == [6, 7]
+
+    assert {"chunk_occurrences", "document_sessions", "passages"} <= {name for _type, name, *_ in _shape(fresh)}
+    assert _shape(fresh) == _shape(unversioned) == _shape(old)
+    assert [m.get_schema_version(conn) for conn in (fresh, unversioned, old)] == [7, 7, 7]
+
+
+def test_a_first_start_killed_inside_v7_restarts(tmp_path, monkeypatch):
+    db = tmp_path / "k.db"
+    _v6_store(db, stamped=False).close()
+
+    def _killed(*_args):
+        raise KeyboardInterrupt
+
+    conn = get_connection(db)
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        patched.setattr(m, "set_schema_version", _killed)
+        init_schema(conn)
+    conn.close()
+    conn = get_connection(db)
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'chunk_occurrences'").fetchone()[0] == 0
+    assert conn.execute("SELECT source_uri FROM chunks WHERE id = 30").fetchone()[0] == "/d/b.md"
+
+    init_schema(conn)
+    assert m.get_schema_version(conn) == 7
+    assert conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0] == 3
+
+
+def test_v7_keeps_ids_vectors_full_text_and_sessions(tmp_path):
+    conn = _v6_store(tmp_path / "k.db")
+    vectors = conn.execute("SELECT rowid, embedding, chunk_id FROM chunks_vec ORDER BY rowid").fetchall()
+
+    m.migrate(conn, backup_dir=tmp_path / "backups")
+
+    rows = conn.execute(
+        "SELECT id, content, source_uri, source_type, chunk_index, chunk_strategy, metadata, ingested_at"
+        " FROM passages ORDER BY occurrence_id"
+    )
+    then = "2026-01-01 00:00:00"
+    assert [tuple(r) for r in rows] == [
+        (10, "passage number 1", "/d/a.pdf", "pdf", 1, "semantic", '{"pages": [1]}', then),
+        (20, "passage number 2", "/d/a.pdf", "pdf", 2, "semantic", '{"pages": [2]}', then),
+        (30, "passage number 3", "/d/b.md", "markdown", 3, "semantic", "{}", then),
+    ]
+    assert conn.execute("SELECT rowid, embedding, chunk_id FROM chunks_vec ORDER BY rowid").fetchall() == vectors
+    assert len(conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'passage'").fetchall()) == 3
+    sessions = conn.execute("SELECT source_uri, session_id FROM document_sessions ORDER BY 1, 2")
+    assert [tuple(r) for r in sessions] == [("/d/a.pdf", "s1"), ("/d/b.md", "s1"), ("/d/b.md", "s2")]
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
