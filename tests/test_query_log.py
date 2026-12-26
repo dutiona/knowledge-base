@@ -104,6 +104,13 @@ def test_a_refusal_by_the_embedder_mid_search_is_a_failed_search(store, mode):
     assert [(r["failure"], r["result_chunk_ids"]) for r in _rows(store)] == [("ValidationError", None)]
 
 
+def test_a_refused_query_embedding_is_a_failed_search(store):
+    with pytest.raises(ToolError, match="differs in model"):
+        search_index("quokkas", query_embedding=[1.0], query_embedding_identity={"model": "other-model"})
+    (row,) = _rows(store)
+    assert (row["failure"], row["fts_chunk_ids"], row["vec_chunk_ids"]) == ("EmbeddingModelMismatchError", None, None)
+
+
 def test_a_broken_index_is_logged_by_its_exceptions_name(store):
     store.execute("DROP TABLE chunks_fts")
     with pytest.raises(ToolError, match="the full-text index is unusable"):
@@ -111,7 +118,16 @@ def test_a_broken_index_is_logged_by_its_exceptions_name(store):
     assert [(r["failure"], r["result_chunk_ids"]) for r in _rows(store)] == [("OperationalError", None)]
 
 
-@pytest.mark.parametrize("refused", [{"mode": "invalid"}, {"space_name": "nope"}, {"top_k": 0}])
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {"mode": "invalid"},
+        {"space_name": "nope"},
+        {"top_k": 0},
+        {"query_embedding_identity": {"model": TEST_EMBED_MODEL}},
+        {"query_embedding": [1.0], "mode": "fts"},
+    ],
+)
 def test_a_refused_call_leaves_no_row(store, refused):
     with pytest.raises(ToolError):
         search_index("quokkas", **refused)

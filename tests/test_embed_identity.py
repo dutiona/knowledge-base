@@ -14,6 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from knowledge_base import migrate, server
 from knowledge_base.db import get_connection, init_schema, resolve_db_path
+from knowledge_base.utils import serialize_f32
 from tests.conftest import add_chunk, fake_embedding_provider, roll_back_v7
 from tests.declared_env import TEST_EMBED_DIM
 
@@ -848,3 +849,206 @@ def test_a_keyword_search_needs_no_space(kb_conn, http_requests):
         ingest_text(kb_conn, "Attention is all you need.", source_uri="/docs/a.md", source_type="markdown")
     assert search(kb_conn, "attention", mode="fts", space_name="no_such_space")
     assert http_requests == []
+
+
+# --- a caller's own query embedding (#676) ----------------------------------------
+
+
+def _recorded_space(**changes: object) -> dict:
+    """A space of four dimensions that records every field, but for *changes*."""
+    return {
+        "name": "default",
+        "model": QWEN,
+        "provider": "llama.cpp",
+        "dim": 4,
+        "matryoshka_base_dim": None,
+        "element_type": "float32",
+        "artifact_sha256": "a" * 64,
+        "pooling": "last",
+        "normalization": "l2",
+        "max_input_tokens": 2048,
+        **changes,
+    }
+
+
+#: A space recorded before the served artifact existed.
+BARE = {"artifact_sha256": None, "pooling": None, "normalization": None, "max_input_tokens": None}
+
+
+def _identity_of(space: dict) -> dict:
+    return {field: value for field, value in space.items() if field != "name"}
+
+
+def test_a_supplied_vector_of_the_spaces_identity_is_taken():
+    from knowledge_base.embed_swap import supplied_query_vector
+
+    space = _recorded_space()
+    assert supplied_query_vector(space, [0.6, 0.0, 0.8, 0.0], _identity_of(space)) == pytest.approx([0.6, 0, 0.8, 0])
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("model", "bge-m3"),
+        ("provider", "ollama"),
+        ("dim", 1024),
+        ("matryoshka_base_dim", 8),
+        ("element_type", "int8"),
+        ("artifact_sha256", "b" * 64),
+        ("pooling", "mean"),
+        ("normalization", None),
+        ("max_input_tokens", 8192),
+    ],
+)
+def test_a_supplied_vector_of_another_identity_is_refused_naming_the_field(field, value):
+    from knowledge_base.embed_swap import supplied_query_vector
+    from knowledge_base.exceptions import EmbeddingModelMismatchError
+
+    space = _recorded_space()
+    with pytest.raises(EmbeddingModelMismatchError) as refusal:
+        supplied_query_vector(space, [0.5] * 4, {**_identity_of(space), field: value})
+    assert str(refusal.value) == (
+        "query_embedding_identity does not match the space 'default': "
+        f"it differs in {field} (the space records {space[field]!r})"
+    )
+
+
+def test_a_supplied_vector_may_omit_only_what_the_space_does_not_record():
+    from knowledge_base.embed_swap import supplied_query_vector
+    from knowledge_base.exceptions import EmbeddingModelMismatchError
+
+    space = _recorded_space()
+    identity = _identity_of(space)
+    del identity["matryoshka_base_dim"]
+    assert supplied_query_vector(space, [0.5] * 4, identity) == [0.5] * 4
+    del identity["pooling"]
+    with pytest.raises(EmbeddingModelMismatchError, match="differs in pooling "):
+        supplied_query_vector(space, [0.5] * 4, identity)
+    with pytest.raises(EmbeddingModelMismatchError, match="differs in model "):
+        supplied_query_vector(space, [0.5] * 4, None)
+
+
+def test_a_supplied_vector_with_a_misspelled_field_is_refused():
+    """The space records no artifact, so a misspelled one would read as an omission and pass."""
+    from knowledge_base.embed_swap import supplied_query_vector
+    from knowledge_base.exceptions import ValidationError
+
+    space = _recorded_space(**BARE)
+    with pytest.raises(ValidationError, match="takes only model, provider, dim"):
+        supplied_query_vector(space, [0.5] * 4, {**_identity_of(space), "artifact_sha": "b" * 64})
+
+
+@pytest.mark.parametrize(
+    ("vector", "reason"),
+    [
+        ([], "the 4 numbers this space's embedder returns, got 0"),
+        ([0.5] * 3, "got 3"),
+        ([0.5] * 5, "got 5"),
+        ([0.5, 0.5, 0.5, float("nan")], "finite"),
+        ([float("inf"), 0.0, 0.0, 0.0], "finite"),
+        ([1.7e308] * 4, "finite"),
+        ([0.0] * 4, "not zero"),
+    ],
+    ids=["empty", "short", "long", "nan", "infinity", "infinite norm", "zero"],
+)
+def test_a_supplied_vector_that_no_embedder_returns_is_refused(vector, reason):
+    from knowledge_base.embed_swap import supplied_query_vector
+    from knowledge_base.exceptions import ValidationError
+
+    space = _recorded_space(**BARE)
+    with pytest.raises(ValidationError, match=reason):
+        supplied_query_vector(space, vector, _identity_of(space))
+
+
+def test_a_supplied_vector_needs_a_unit_norm_only_where_the_space_records_it():
+    from knowledge_base.embed_swap import supplied_query_vector
+    from knowledge_base.exceptions import ValidationError
+
+    unit, bare = _recorded_space(), _recorded_space(**BARE)
+    with pytest.raises(ValidationError, match="has norm 2; this space's embedder returns unit vectors"):
+        supplied_query_vector(unit, [1.0] * 4, _identity_of(unit))
+    assert supplied_query_vector(unit, [0.5001] * 4, _identity_of(unit)) == pytest.approx([0.5] * 4)  # rounded in JSON
+    for size in (1.0, 1e200):
+        assert supplied_query_vector(bare, [size] * 4, _identity_of(bare)) == pytest.approx([0.5] * 4)
+
+
+def test_a_supplied_vector_is_the_whole_output_of_a_matryoshka_embedder():
+    from knowledge_base.embed_swap import supplied_query_vector
+    from knowledge_base.exceptions import ValidationError
+
+    space = _recorded_space(matryoshka_base_dim=8)
+    identity = _identity_of(space)
+    assert supplied_query_vector(space, [0.1, 0.1, 0.1, 0.1, 0.4, 0.4, 0.4, 0.6928], identity) == pytest.approx(
+        [0.5] * 4
+    )
+    with pytest.raises(ValidationError, match="the 8 numbers this space's embedder returns, got 4"):
+        supplied_query_vector(space, [0.5] * 4, identity)
+    with pytest.raises(ValidationError, match="not zero"):
+        supplied_query_vector(space, [0.0] * 4 + [0.5] * 4, identity)
+
+
+def test_a_supplied_vector_searches_a_named_space_only_with_that_spaces_identity(tmp_path, monkeypatch, http_requests):
+    """The declared endpoint cannot serve the space, and nothing is asked of it."""
+    from knowledge_base.exceptions import EmbeddingModelMismatchError
+    from knowledge_base.search import search
+
+    conn, space = _drift_store(tmp_path, monkeypatch, named=True)
+    conn.execute("UPDATE embed_spaces SET provider = 'onnx' WHERE name = ?", (space,))
+    vector = [1.0] + [0.0] * (TEST_EMBED_DIM - 1)
+    conn.execute(
+        "INSERT INTO chunks_vec_alt (rowid, embedding, chunk_id) SELECT id, ?, id FROM chunks",
+        (serialize_f32(vector),),
+    )
+    conn.commit()
+
+    def found(identity: dict[str, object]) -> list[str]:
+        hits = search(
+            conn, "words", mode="vec", space_name=space, query_embedding=vector, query_embedding_identity=identity
+        )
+        return [hit.content for hit in hits]
+
+    with pytest.raises(EmbeddingModelMismatchError, match="cannot produce this space's vectors"):
+        search(conn, "words", mode="vec", space_name=space)
+    with pytest.raises(EmbeddingModelMismatchError, match="differs in provider"):
+        found(_space_identity(conn))
+    assert found(_space_identity(conn, space)) == ["some text"]
+    assert http_requests == []
+
+
+@pytest.mark.parametrize(
+    ("change", "length", "instruction"),
+    [
+        ("query_instruction = NULL", TEST_EMBED_DIM, LITERAL),
+        ("query_instruction = ''", TEST_EMBED_DIM, ""),
+        ("matryoshka_base_dim = 2048", 2048, LITERAL),
+    ],
+    ids=["default instruction", "no instruction", "matryoshka"],
+)
+def test_an_outage_error_tells_a_program_all_it_needs(
+    change, length, instruction, tmp_path, monkeypatch, http_requests
+):
+    from knowledge_base.routes.search import search_index
+
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MODEL", QWEN)
+    if "matryoshka" in change:
+        monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MATRYOSHKA_BASE_DIM", "2048")
+    http_requests.handlers["embedder.example.test"] = lambda _request: httpx.Response(503)
+    conn, _ = _drift_store(tmp_path, monkeypatch, named=False)
+    conn.execute(f"UPDATE embed_spaces SET {change}")  # noqa: S608  # literal cases
+    conn.execute(
+        "INSERT INTO chunks_vec (rowid, embedding, chunk_id) SELECT id, ?, id FROM chunks",
+        (serialize_f32([1.0] + [0.0] * (TEST_EMBED_DIM - 1)),),
+    )
+    conn.commit()
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=conn):
+        with pytest.raises(ToolError, match="HTTP 503") as outage:
+            search_index("words")
+        text = str(outage.value)
+        needs = json.loads(text[text.index("{") :])
+        assert (needs["query_embedding_length"], needs["query_instruction"]) == (length, instruction)
+        vector = [1.0] + [0.0] * (needs["query_embedding_length"] - 1)
+        retried = search_index(
+            "words", query_embedding=vector, query_embedding_identity=needs["query_embedding_identity"]
+        )
+    assert [(hit["content"], hit["match_type"]) for hit in json.loads(retried)] == [("some text", "vec")]

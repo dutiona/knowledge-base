@@ -393,7 +393,8 @@ served artifact) is a maintenance step with the server stopped: set the new
 `KNOWLEDGE_BASE_EMBED_*` values, run `knowledge-base-ingest re-embed`, start the server. A
 **moved embedder** (same identity) is adopted with `knowledge-base-ingest rebind`. In a running
 server, `promote_embed_space_tool` accepts only the declared identity, and every space is
-embedded into or queried only when the declared endpoint can produce its vectors.
+embedded into or queried only when the declared endpoint can produce its vectors, unless the search
+[brings its own](searching.md#when-the-embedder-is-down).
 
 **SSRF safety.** Every `openai_compat` `base_url` is validated on each request (scheme,
 private/link-local/metadata/DNS-rebinding rejected; cross-host redirects refused), with one

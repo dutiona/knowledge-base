@@ -212,7 +212,8 @@ Tools for querying the index.
 ### search_index
 
 Search the research index using hybrid semantic + keyword search. Served over stdio and HTTP. Failures are tool
-errors (see Surfaces); while the embedder is down, `mode="fts"` still answers. When the call runs the FTS leg
+errors (see Surfaces). While the embedder is down, a search fails unless the call brings the query's vector; it never
+turns into a keyword search, which stays yours to ask for with `mode="fts"`. When the call runs the FTS leg
 (`fts` or `hybrid` mode, a query with terms), a missing full-text index fails it with "the full-text index is unusable",
 and a query so long that the leg passes the [search deadline](../usage/searching.md#search-deadline) with "the keyword
 search did not finish in time; use a shorter query".
@@ -225,8 +226,10 @@ search did not finish in time; use a shorter query".
 | `mode`           | `str`         | no       | `"hybrid"` | Search mode: `hybrid`, `fts` (keyword only), `vec` (semantic only)           |
 | `keyword_prefilter` | `bool`     | no       | `false`    | Match FTS on at most 5 intent keywords extracted from the query, with stopwords and filler stripped, instead of every word of the query |
 | `chunk_strategy` | `str \| None` | no       | `None`     | Filter by chunking strategy (`mechanical` or `semantic`). None returns all.  |
-| `space_name`     | `str \| None` | no       | `None`     | Search a specific embedding space instead of the active one; one the declared endpoint cannot serve is refused naming the field. |
+| `space_name`     | `str \| None` | no       | `None`     | Search a specific embedding space instead of the active one; one the declared endpoint cannot serve is refused naming the field, unless the call brings the query's vector. |
 | `rerank`         | `bool`        | no       | `false`    | Enable cross-encoder reranking. Needs the reranker installed on the server; without it, results come back in fused order (`match_type` is not `reranked`). |
+| `query_embedding` | `list[float] \| None` | no | `None`     | The query's vector, computed by a program that ran the queried space's own embedder; searched instead of asking the server's. Never made up. Refused in `fts` mode, for a length that embedder does not return, for a value that is not finite, for a zero vector and, in a space normalized to `l2`, for a norm other than 1. See [When the embedder is down](../usage/searching.md#when-the-embedder-is-down). |
+| `query_embedding_identity` | `dict \| None` | with `query_embedding` | `None` | The ADR-0015 identity of the embedder that made it: `model`, `provider`, `dim`, `matryoshka_base_dim`, `element_type`, `artifact_sha256`, `pooling`, `normalization`, `max_input_tokens`. A field that differs from the queried space's is refused by name; one left out equals only null. |
 
 **Returns:** Array of result objects:
 

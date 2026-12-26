@@ -215,7 +215,8 @@ Each result contains:
 for the embedder's other callers, the `/tokenize` count, the embedding and the failover share that one budget. When it is
 spent the call is a tool error, never a silent keyword search, and a failed search in the query log:
 
-- `the embedding service did not answer within 10 s; retry later, or search with mode='fts'`
+- `the embedding service did not answer within 10 s; retry later, or repeat the call with a query_embedding ...`, as in
+  [When the embedder is down](#when-the-embedder-is-down)
 - `the keyword search did not finish in time; use a shorter query`. Hundreds of words, a pasted page say, take the keyword
   leg many seconds on a large store, and would again.
 
@@ -227,6 +228,70 @@ The budget does not bound the system resolver's own time on a name lookup; the l
 there (the vector search, `rerank`) or an `onnx` embedder; or the wait for one of the HTTP server's 40 tool threads, before
 the call starts. Behind an environment proxy (`HTTPS_PROXY`), each wait keeps its own 120 s timeout instead. The comparison
 tools, which run many searches, have no deadline, and neither has ingestion.
+
+## When the embedder is down
+
+A search fails, loudly: KB never answers from keywords alone in its place. When the embedder cannot be reached, answers
+an error or runs out of time, the error ends with one JSON object, all that a program running the same embedder needs to
+compute the query's vector and repeat the call:
+
+```json
+{
+  "query_embedding_identity": {
+    "model": "Qwen/Qwen3-Embedding-0.6B", "provider": "llama.cpp", "dim": 1024, "matryoshka_base_dim": null,
+    "element_type": "float32", "artifact_sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+    "pooling": "last", "normalization": "l2", "max_input_tokens": 2048
+  },
+  "query_embedding_length": 1024,
+  "query_instruction": "Instruct: Given a search query, retrieve relevant document passages.\nQuery: "
+}
+```
+
+This is work for the harness or a plugin, not for the model that reads the error. For example, with a llama-server of its own:
+
+```python
+import json
+from pathlib import Path
+
+import httpx
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+
+# The nine fields of what this machine serves: the file's own SHA-256, the server's own flags. Never copy the error's.
+MINE = json.loads(Path("my-embedder.json").read_text())
+
+
+async def search(kb: Client, query: str, embedder: str = "http://127.0.0.1:8080") -> str:
+    try:
+        return (await kb.call_tool("search_index", {"query": query})).content[0].text
+    except ToolError as error:
+        text = str(error)
+        if "query_instruction" not in text:
+            raise
+        needs = json.loads(text[text.index("{") :])
+        if needs["query_embedding_identity"] != MINE:
+            raise
+    async with httpx.AsyncClient(timeout=30) as http:
+        answer = await http.post(f"{embedder}/v1/embeddings", json={"input": needs["query_instruction"] + query})
+    vector = answer.raise_for_status().json()["data"][0]["embedding"]
+    call = {"query": query, "query_embedding": vector, "query_embedding_identity": MINE}
+    return (await kb.call_tool("search_index", call)).content[0].text
+```
+
+KB compares the identity with the queried space's, field by field, and refuses a difference by name. It never asks its own
+embedder instead. The vector also works while the embedder is up, and for a `space_name` that KB's own endpoint cannot
+serve; for such a search, take the identity of that space. The query's text stays required, for the keyword leg, the
+reranker and the log.
+
+**What KB cannot check:**
+
+- **Where the vector comes from.** The identity is declared, not proven. KB sees a wrong length, a value that is not finite,
+  a zero vector and, in a space normalized to `l2`, a norm other than 1. A vector of another model that also has norm 1,
+  sent under a copied identity, is searched and finds nonsense.
+- **The instruction.** Take it from the error each time: it is KB's, recorded with the space, never the one of
+  memory-engine's own store. Leaving it out changed up to 7 of the first 10 results of a test query. An empty one means that
+  the query is embedded alone.
+- **A query cut short.** Keep the instruction and the query within `max_input_tokens`.
 
 ## Query Log and Verdicts
 
@@ -257,8 +322,8 @@ another write holds the database, the search is served all the same and the serv
 
 | The row shows | It means |
 | --- | --- |
-| `failure` is set | An outage: nobody got an answer |
-| `vec_chunk_ids` is NULL in `hybrid` or `vec` mode, without a `failure` | The query embedding was unusable: no semantic search ran |
+| `failure` is set | Nobody got an answer: an outage, or a refused `query_embedding` (`EmbeddingModelMismatchError`, `ValidationError`) |
+| `vec_chunk_ids` is NULL in `hybrid` or `vec` mode, without a `failure` | A row older than #676: the embedder returned a zero vector and no semantic search ran. Such a search now fails |
 | `fts_chunk_ids` is NULL in `hybrid` or `fts` mode, without a `failure` | The query was blank, or `keyword_prefilter` stripped every word |
 | The answering chunk is in a leg's candidates, not in `result_chunk_ids` | It was found, then ranked out (`reranked` 0: the reranker had failed) |
 | A filter is set, and the answering chunk has another value | The filter removed it |
@@ -284,9 +349,9 @@ Replacing the database file loses the log unless you carry it over: see "Replaci
 
 ## Embedding Provider
 
-Vector search uses the embedding provider declared in the environment (`KNOWLEDGE_BASE_EMBED_*`), at the declared endpoint; OpenAI-compatible servers (including `llama.cpp`), Ollama and ONNX Runtime are supported. The query is embedded with the queried space's model and shape, after a check that the declared endpoint can produce that space's vectors (ADR-0015 §3): a space it cannot serve is refused naming the differing field, and `fts` mode embeds nothing and checks nothing. See [Ingesting Documents: Embedding Providers](ingesting-documents.md#embedding-providers) for configuration details.
+Vector search uses the embedding provider declared in the environment (`KNOWLEDGE_BASE_EMBED_*`), at the declared endpoint; OpenAI-compatible servers (including `llama.cpp`), Ollama and ONNX Runtime are supported. The query is embedded with the queried space's model and shape, after a check that the declared endpoint can produce that space's vectors (ADR-0015 §3): a space it cannot serve is refused naming the differing field, unless the search [brings the query's vector](#when-the-embedder-is-down), and `fts` mode embeds nothing and checks nothing. See [Ingesting Documents: Embedding Providers](ingesting-documents.md#embedding-providers) for configuration details.
 
-**Query instruction.** Each query is sent as its space's instruction followed by the query text; documents never carry one. A space records its own instruction, none (`""`), or the default for its model: for Qwen3-Embedding models, KB's pinned ADR-0015 §6 instruction, verbatim `Instruct: Given a search query, retrieve relevant document passages.` then a line feed and `Query: `; for every other model (bge-m3 included), nothing, so the query is sent unchanged.
+**Query instruction.** Each query KB embeds is sent as its space's instruction followed by the query text (a program that sends `query_embedding` does the same itself); documents never carry one. A space records its own instruction, none (`""`), or the default for its model: for Qwen3-Embedding models, KB's pinned ADR-0015 §6 instruction, verbatim `Instruct: Given a search query, retrieve relevant document passages.` then a line feed and `Query: `; for every other model (bge-m3 included), nothing, so the query is sent unchanged.
 
 ## Status
 

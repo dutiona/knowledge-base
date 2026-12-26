@@ -1,7 +1,7 @@
 """The query log (#533): one row per ``search_index`` call, and the verdict a person gives it.
 
 It is the raw material of the retrieval golden set (#250): real questions, each with enough of what the search did to
-tell a miss from an outage, a filter or an unusable query embedding.
+tell a miss from a failed search or a filter.
 """
 
 from __future__ import annotations

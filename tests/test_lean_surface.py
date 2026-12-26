@@ -42,10 +42,58 @@ def test_search_fails_loudly_while_the_embedder_is_down(kb_http, stub_embedder):
     stub_embedder.down = 503
     result = _call(kb_http, "search_index", {"query": "attention"})
     assert result["isError"] is True
-    assert "HTTP 503" in _text(result)
+    assert "HTTP 503" in _text(result) and "retry later" in _text(result)
     assert not names_the_embedder(_text(result))
+    assert "fts" not in _text(result)  # a keyword search is the caller's own choice, never offered as a way out
 
     assert _call(kb_http, "search_index", {"query": "attention", "mode": "fts"})["isError"] is False
+
+
+# --- a caller's own query embedding (#676) ---
+
+
+@pytest.fixture
+def supplied(kb_http) -> dict:
+    """One stored document, and the two arguments a client whose embedder is the store's own would add."""
+    from knowledge_base.settings import declared_identity, load_embed_settings
+    from tests.declared_env import TEST_EMBED_DIM
+
+    stored = {"name": "quokkas.md", "content": "Quokkas live on Rottnest Island."}
+    assert _call(kb_http, "ingest_text", stored)["isError"] is False
+    return {
+        "query_embedding": [1.0] + [0.0] * (TEST_EMBED_DIM - 1),
+        "query_embedding_identity": declared_identity(load_embed_settings()),
+    }
+
+
+def test_a_supplied_embedding_is_searched_while_the_embedder_is_down(kb_http, stub_embedder, supplied):
+    stub_embedder.down = 503
+    found = _call(kb_http, "search_index", {"query": "marsupials", **supplied})
+    assert found["isError"] is False
+    assert [(hit["content"], hit["match_type"]) for hit in json.loads(_text(found))] == [
+        ("Quokkas live on Rottnest Island.", "vec")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"query_embedding_identity": {"model": "other-model"}}, "differs in model (the space records"),
+        ({"query_embedding_identity": None}, "differs in model (the space records"),
+        ({"query_embedding": None}, "query_embedding is missing"),
+        ({"query_embedding": []}, "got 0"),
+        ({"query_embedding": [None] * 1024}, "should be a valid number"),
+        ({"mode": "fts"}, "mode 'fts' searches no embedding"),
+    ],
+    ids=["another model", "no identity", "no vector", "empty vector", "nulls", "fts"],
+)
+def test_a_refused_embedding_never_falls_back(kb_http, stub_embedder, supplied, change, reason):
+    """The embedder is up and the query's word is in the store, so either fallback would answer."""
+    refused = _call(kb_http, "search_index", {"query": "quokkas", **supplied, **change})
+    assert refused["isError"] is True
+    assert reason in _text(refused)
+    assert len(_text(refused)) < 1000  # one bad number is reported, not each of them
+    assert stub_embedder == []
 
 
 def _count(table: str) -> int:

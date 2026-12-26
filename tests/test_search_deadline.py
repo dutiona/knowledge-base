@@ -406,7 +406,7 @@ def test_an_expired_search_index_is_a_retryable_error_and_a_failed_row(store):
     with _within(2), pytest.raises(ToolError) as error:
         search_index("quokkas")
     kind = "the embedding service did not answer within 1 s"
-    assert str(error.value) == f"{kind}; retry later, or search with mode='fts'"
+    assert str(error.value).startswith(f"{kind}; retry later, or repeat the call with a query_embedding ")
     assert _rows(conn) == [(kind, "[1]", None)]
     assert len(json.loads(search_index("quokkas", mode="fts"))) == 1
 

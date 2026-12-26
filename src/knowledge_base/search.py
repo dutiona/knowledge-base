@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import posixpath
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -14,9 +14,9 @@ from .db import (
     require_active_space,
     space_query_instruction,
 )
-from .embed_swap import declared_provider_config, get_space
+from .embed_swap import declared_provider_config, get_space, supplied_query_vector
 from .embeddings import embed_query, truncate_embedding
-from .exceptions import ValidationError
+from .exceptions import KnowledgeBaseError, ValidationError
 from .keywords import build_fts_query, compile_fts_query, extract_keywords
 from .utils import DeadlineExceeded, deadline_left
 from .utils import serialize_f32 as _serialize_f32
@@ -274,17 +274,18 @@ def search(
     rerank: bool = False,
     rerank_top_n: int = DEFAULT_RERANK_TOP_N,
     trace: SearchTrace | None = None,
+    query_embedding: list[float] | None = None,
+    query_embedding_identity: Mapping[str, object] | None = None,
 ) -> list[SearchResult]:
     """
     Hybrid search over indexed chunks.
 
     Stages: each leg returns at most ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
     eligible ``(chunk_id, raw score)`` pairs, best first. A chunk is eligible for a leg when it passes the filters
-    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space (when the vec leg
-    runs, i.e. the query embedding is usable). Fusion and the folder boost keep every candidate; the reranker scores
-    the first ``rerank_top_n``; ``top_k`` is cut last, from the chunks of the ranked pool that still exist. Fewer
-    than ``top_k`` hits come back only when fewer eligible chunks are retrievable, or when chunks deleted during the
-    query exhaust the pool itself.
+    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space. Fusion and the
+    folder boost keep every candidate; the reranker scores the first ``rerank_top_n``; ``top_k`` is cut last, from the
+    chunks of the ranked pool that still exist. Fewer than ``top_k`` hits come back only when fewer eligible chunks are
+    retrievable, or when chunks deleted during the query exhaust the pool itself.
 
     Args:
         conn: Open SQLite connection to the knowledge-base DB.
@@ -310,6 +311,10 @@ def search(
             whatever ``top_k`` is. Larger values improve recall at the cost of
             latency.
         trace: Filled with the queried space and each leg's candidates.
+        query_embedding: The query's vector from the caller's own run of the
+            space's embedder, searched instead of asking the server's.
+        query_embedding_identity: The ADR-0015 identity of the embedder that
+            made it, which must be the queried space's.
 
     Returns:
         Up to ``top_k`` SearchResult hits. Without reranking, ordered by
@@ -321,7 +326,12 @@ def search(
 
     Raises:
         ValidationError: If mode, source_type, or chunk_strategy are invalid,
-            or top_k or rerank_top_n is not in [1, MAX_TOP_K].
+            top_k or rerank_top_n is not in [1, MAX_TOP_K], or the query
+            embedding is not one the space's embedder returns.
+        KnowledgeBaseError: If the space's embedder returned no usable vector:
+            never the keyword leg's hits alone.
+        EmbeddingModelMismatchError: If the query embedding's identity is not
+            the space's, or the declared endpoint cannot serve the space.
         sqlite3.OperationalError: If the full-text index is unusable (for
             example ``chunks_fts`` is missing).
     """
@@ -335,6 +345,10 @@ def search(
         raise ValidationError(f"source_type must be one of {sorted(VALID_SOURCE_TYPES)}, got {source_type!r}")
     if chunk_strategy and chunk_strategy not in VALID_CHUNK_STRATEGIES:
         raise ValidationError(f"chunk_strategy must be one of {sorted(VALID_CHUNK_STRATEGIES)}, got {chunk_strategy!r}")
+    if query_embedding is None and query_embedding_identity is not None:
+        raise ValidationError("query_embedding is missing: query_embedding_identity only describes it")
+    if query_embedding is not None and mode == "fts":
+        raise ValidationError("mode 'fts' searches no embedding; drop query_embedding or use another mode")
 
     trace = trace or SearchTrace()
     depth = max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER
@@ -345,11 +359,13 @@ def search(
     if mode in ("hybrid", "vec"):
         queried = get_space(conn, space_name) if space_name else dict(require_active_space(conn))
         trace.space = queried
-        query_provider_cfg = declared_provider_config(conn, queried)
+        if query_embedding is None:
+            query_provider_cfg = declared_provider_config(conn, queried)
+        else:
+            query_embedding = supplied_query_vector(queried, query_embedding, query_embedding_identity)
 
     fts_results: list[tuple[int, float]] = []
     vec_results: list[tuple[int, float]] = []
-    query_embedding: list[float] | None = None
 
     if mode in ("hybrid", "fts"):
         if keyword_prefilter:
@@ -362,19 +378,21 @@ def search(
             trace.fts = [cid for cid, _ in fts_results]
 
     if queried is not None:
-        base_dim = queried["matryoshka_base_dim"]
-        query_embedding = embed_query(
-            query,
-            instruction=space_query_instruction(queried),
-            model=queried["model"],
-            expected_dim=base_dim or queried["dim"],
-            _provider_cfg=query_provider_cfg,
-        )
-        if query_embedding is not None and base_dim:
-            query_embedding = truncate_embedding(query_embedding, queried["dim"])
-        if query_embedding is not None:
-            vec_results = _vec_search(conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy)
-            trace.vec = [cid for cid, _ in vec_results]
+        if query_embedding is None:
+            base_dim = queried["matryoshka_base_dim"]
+            query_embedding = embed_query(
+                query,
+                instruction=space_query_instruction(queried),
+                model=queried["model"],
+                expected_dim=base_dim or queried["dim"],
+                _provider_cfg=query_provider_cfg,
+            )
+            if query_embedding is not None and base_dim:
+                query_embedding = truncate_embedding(query_embedding, queried["dim"])
+            if query_embedding is None:
+                raise KnowledgeBaseError("the embedding service returned no usable vector for this query")
+        vec_results = _vec_search(conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy)
+        trace.vec = [cid for cid, _ in vec_results]
 
     # Merge
     if mode == "hybrid" and fts_results and vec_results:
