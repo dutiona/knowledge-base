@@ -141,7 +141,7 @@ database whose store lock another process holds.
 | `KNOWLEDGE_BASE_FETCH_MAX_REDIRECTS` | optional | redirects a fetch follows (default `5`; `0` follows none) |
 | `KNOWLEDGE_BASE_FETCH_DEADLINE` | optional | seconds a whole fetch may take, every hop included (default `60`) |
 | `KNOWLEDGE_BASE_SEARCH_DEADLINE` | optional | seconds a `search_index` call may take, its wait for the embedder and the failover included, a whole number of at least 1 (default `10`; see "Search deadline" in the searching guide) |
-| `KNOWLEDGE_BASE_CORPUS_ROOT` | optional | the absolute path of the corpus folder: its files are then named `corpus:/<place in it>`, the same on every machine; needed only where files are ingested, re-ingested or removed (see [Moving the corpus](#moving-the-corpus)) |
+| `KNOWLEDGE_BASE_CORPUS_ROOT` | optional | the absolute path of the corpus folder: its files are then named `corpus:/<place in it>`, the same on every machine; needed only where the files themselves are used (see [Moving the corpus](#moving-the-corpus)) |
 
 `EMBED_PROVIDER` is no longer read and is refused when set. No embedding provider has a
 default endpoint: nothing falls back to `https://api.openai.com` or to an auto-detected
@@ -186,12 +186,13 @@ connects to the address it checked. Endpoints the operator's environment declare
 A file document is named by its absolute path, unless the corpus folder is declared:
 
 ```bash
-export KNOWLEDGE_BASE_CORPUS_ROOT=<corpus folder>   # only where files are ingested, re-ingested or removed
+export KNOWLEDGE_BASE_CORPUS_ROOT=<corpus folder>   # only where the files themselves are used
 ```
 
 A file in that folder is then named by its place in it, `corpus:/<theme>/<file>.pdf`, which is the same on every machine.
 Results cite that name, and a copy of the corpus on another machine or in another folder finds its documents again: declare
-the folder there and ingest. The machine that only serves the store needs no corpus and no variable.
+the folder there and ingest. A machine without the variable still serves, searches and cites these documents, and
+registers a paper by its cited name. It cannot ingest, re-ingest or remove a file of the corpus, nor extract its figures.
 
 A store holds one kind of file names. So these are refused before a file is read:
 
@@ -228,8 +229,8 @@ goes back to. Documents ingested under the new name meanwhile move back too. Eac
 vector, and is rebuilt once at the folder's next ingest.
 
 **A store with both kinds of names.** An older install does not know `corpus:/` names and adds absolute ones, so upgrade
-every install that ingests into the store before you rename it. If it happened, every ingest is refused until the
-absolute names are gone. For each document that has one:
+every install that ingests into the store before you rename it. If it happened, every ingest of a file is refused until
+the absolute names are gone. For each document that has one:
 
 1. Give it its place: `rebase-paths <its absolute name> corpus:/<its place>`. Nothing is lost.
 2. When that place already holds a document, the command refuses. Then run `remove <its absolute name>` on a machine

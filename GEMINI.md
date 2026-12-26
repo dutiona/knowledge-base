@@ -61,7 +61,7 @@ Source lives in `src/knowledge_base/`. Each module owns its domain:
 
 - `server.py` — FastMCP entry point, tool registration
 - `db.py` — SQLite schema, migrations, batched SQL helpers
-- `documents.py` — document names: moving a store's file names from one folder to another
+- `documents.py` — document names: a file's place in the corpus folder, or its path, and moving them
 - `ingest.py` — ingestion pipeline (PDF via pymupdf4llm, Python via AST, web via trafilatura, fixed-size chunking for the rest)
 - `redact.py` — secret redaction (memory-engine's rules); `redact_store.py` — the `redact` maintenance command
 - `search.py` — hybrid search: FTS5 BM25 + sqlite-vec cosine, merged via RRF (k=60)
