@@ -418,17 +418,17 @@ def test_search_index_does_not_explain_another_database_failure(tmp_path):
 
 
 @pytest.mark.parametrize(("status", "retry"), [(503, True), (429, True), (401, False)])
-def test_an_embedder_failure_never_names_the_embedder(tmp_path, status, retry):
+def test_an_embedder_failure_never_names_the_embedder(tmp_path, stub_document_embedder, status, retry):
 
     from fastmcp.exceptions import ToolError
 
-    from tests.conftest import embedder_error, names_the_embedder
+    from tests.conftest import names_the_embedder
 
     conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
+    stub_document_embedder.down = status
     with (
         patch("knowledge_base.routes.search._get_conn", return_value=conn),
-        patch("knowledge_base.search.embed_query", side_effect=embedder_error(status)),
         pytest.raises(ToolError) as raised,
     ):
         search_index("q")
