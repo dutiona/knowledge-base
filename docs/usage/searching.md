@@ -7,7 +7,7 @@ The default search mode combines two retrieval strategies and merges results usi
 1. **FTS5 BM25** -- keyword matching via SQLite's full-text search with Porter stemming and Unicode tokenization.
 2. **sqlite-vec cosine** -- semantic similarity using the query's embedding against stored chunk embeddings.
 
-Each leg fetches 3x the larger of `top_k` and, with `rerank`, `rerank_top_n`, keeping only chunks that pass `source_type` and `chunk_strategy`. RRF merges them into a single ranked list; fusion and the folder boost keep that whole pool, the reranker scores its first `rerank_top_n`, and `top_k` is cut last.
+Each leg fetches 3x the larger of `top_k` and, with `rerank`, `rerank_top_n`, keeping only chunks that pass `source_type` and `chunk_strategy`. RRF merges them into a single ranked list; fusion keeps that whole pool, the reranker scores its first `rerank_top_n`, and `top_k` is cut last.
 
 ```json
 {
@@ -51,6 +51,8 @@ RRF merges ranked lists without requiring score normalization. For each result a
 
 If only one leg returns results (e.g., no chunk shares a word with the query), the other leg's results are used directly with RRF-style scoring. A broken full-text index is not such a case: whenever the FTS leg runs, the search fails, in hybrid mode too, instead of leaving a vector-only answer.
 
+Where a document is stored does not change its rank.
+
 ## Keyword Pre-filter
 
 By default every word of the query reaches the FTS5 leg. When `keyword_prefilter` is set to `true`, the search engine instead extracts high-level intent keywords from the query before running that leg. This strips stopwords, context-specific filler, and query phrasing artifacts, and keeps at most 5 content terms.
@@ -78,27 +80,6 @@ The above query extracts keywords like `rust`, `error`, `async`, `practices` and
 
 - Short, precise queries ("ResNet-50 ImageNet accuracy") — these are already mostly keywords
 - FTS-only mode where every word should count — the prefilter drops stopwords and keeps at most 5 terms
-
-## Folder Context Boosting
-
-Search results from semantically relevant directories receive an automatic relevance boost. This leverages folder-level summaries to inject structural context into retrieval without requiring explicit tagging.
-
-**What:** After RRF merging but before final ranking, the query embedding is compared against folder-level summary embeddings. Chunks from top-matching folders get a 1.15x score multiplier. The boost applies to every fused candidate, so it can promote a chunk from anywhere in the pool into the final top-k.
-
-**Why:** Research knowledge bases often organize papers by topic or project. Folder structure carries implicit semantic signal — a query about "attention mechanisms" should naturally favor results from a `transformers/` or `attention/` directory. This idea is adapted from NeuroStack's vault-level folder summaries (see issue #126).
-
-**How it works:**
-
-1. During ingestion, each file's parent folder gets a summary built from the first chunk of each document in that folder.
-2. The summary is embedded and stored in `folder_summaries_vec`.
-3. A content hash (from sorted chunk hashes) detects staleness — no recomputation when folder contents haven't changed.
-4. At search time, the top 5 matching folders (by cosine distance) are identified, and chunks from those folders receive the boost.
-
-Folder summaries only include **direct children** — files in subdirectories are excluded to keep summaries focused and prevent dilution across nested hierarchies.
-
-The boost is conservative (1.15x) and only applies in `hybrid` and `vec` modes. In `fts` mode, no embedding comparison is available, so no folder boost is applied.
-
-What the boost changes on the golden set, with and without documents outside the folders, is measured on the [retrieval baseline](../reference/retrieval-baseline.md) page.
 
 ## Cross-Encoder Reranking
 
@@ -151,8 +132,7 @@ score, `match_type: "reranked"`), then any un-reranked tail (candidates beyond
 `rerank_top_n`) in RRF order. A reranked hit always outranks a tail hit — even
 when its absolute score is lower — because the tail was excluded from reranking
 precisely for ranking lower in the first stage. The reranker sees the first
-`rerank_top_n` eligible candidates (after filters and the folder boost),
-whatever `top_k` is.
+`rerank_top_n` eligible candidates (after filters), whatever `top_k` is.
 
 ### Latency Budget
 
@@ -200,16 +180,16 @@ Filters apply inside both retrieval legs, before fusion, so a filtered search re
 
 Each result contains:
 
-| Field         | Description                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------------- |
-| `chunk_id`    | Unique chunk identifier                                                                           |
-| `content`     | Full chunk text                                                                                   |
-| `source_type` | One of: pdf, markdown, code, web, note, figure                                                    |
-| `source_uri`  | The document it cites: the first one holding the chunk that passes the filters                    |
-| `chunk_index` | Position within the source (0-based for text; 1,000,000+ for figures)                             |
-| `score`       | Fused score, folder-boosted; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
-| `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`                       |
-| `also_in`     | The other documents that hold the chunk; absent when there are none                               |
+| Field         | Description                                                                       |
+| ------------- | --------------------------------------------------------------------------------- |
+| `chunk_id`    | Unique chunk identifier                                                           |
+| `content`     | Full chunk text                                                                   |
+| `source_type` | One of: pdf, markdown, code, web, note, figure                                    |
+| `source_uri`  | The document it cites: the first one holding the chunk that passes the filters    |
+| `chunk_index` | Position within the source (0-based for text; 1,000,000+ for figures)             |
+| `score`       | Fused score; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
+| `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`       |
+| `also_in`     | The other documents that hold the chunk; absent when there are none               |
 
 ## Search Deadline
 

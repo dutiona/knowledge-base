@@ -22,7 +22,7 @@ Detection is non-blocking -- it never slows down or disrupts the search response
 - A result appearing at rank 1 in **both** FTS and vec legs scores `2 / (60 + 1) = 0.0328`
 - A result appearing at rank 1 in **one** leg only scores `1 / (60 + 1) = 0.0164`
 
-The default threshold (`0.025`) catches queries where the best result appeared in only one retrieval leg -- it matched on keywords OR semantics, but not both. This is a weak retrieval signal.
+The default threshold (`0.025`) catches queries where the best result was found by one retrieval leg only -- it matched on keywords OR semantics, but not both -- or by both legs around rank 21 or deeper in each (`2 / (60 + 21) = 0.0247`). This is a weak retrieval signal.
 
 Low-confidence detection only applies to **hybrid mode** searches. FTS-only and vec-only searches inherently produce single-leg scores, so they would trigger false positives.
 

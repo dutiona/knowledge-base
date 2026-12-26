@@ -476,9 +476,10 @@ and its record.
 
 ### folder_summaries
 
-One summary per folder that holds indexed documents, for folder-scoped search boosting: the first chunk of each
-document directly in the folder, 200 characters each, joined and redacted. `update_folder_summary` rewrites it when the
-folder's content hash changes and deletes it when the folder has no chunk left.
+One summary per folder that holds indexed documents: the first chunk of each document directly in the folder, 200
+characters each, joined and redacted. `update_folder_summary` rewrites it when the folder's content hash changes and
+deletes it when the folder has no chunk left. The summaries are written and no search reads them since
+[#713](https://github.com/dutiona/knowledge-base/issues/713).
 
 | Column         | Type | Constraints | Default           | Description                                                |
 | -------------- | ---- | ----------- | ----------------- | ---------------------------------------------------------- |

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import random
 from dataclasses import dataclass
 
 from . import golden
@@ -39,27 +38,6 @@ def score(question: golden.Question, ranks: dict[str, int]) -> Score:
     ideal = sum((2**grade - 1) / math.log2(i + 2) for i, grade in enumerate(sorted(grades.values(), reverse=True)[:10]))
     first = min((ranks[h] for h in full if h in ranks), default=None)
     return Score(coverage, recall, dcg / ideal if ideal else 0.0, 1 / first if first else 0.0)
-
-
-@dataclass(frozen=True)
-class Paired:
-    lost: list[str]  # answered in the first 10 before, not after
-    gained: list[str]
-    mean: float  # of nDCG@10, after minus before
-    low: float  # its 95% bootstrap interval
-    high: float
-
-
-def paired(before: dict[str, Score], after: dict[str, Score]) -> Paired:
-    """What changed between two runs of the same questions: the answers lost and gained in the first 10, and the mean
-    nDCG@10 difference with a 95% bootstrap interval (10,000 resamples of the questions, fixed seed)."""
-    ids = sorted(before)
-    lost = [i for i in ids if before[i].coverage[10] > after[i].coverage[10]]
-    gained = [i for i in ids if before[i].coverage[10] < after[i].coverage[10]]
-    differences = [after[i].ndcg10 - before[i].ndcg10 for i in ids]
-    rng = random.Random(250)  # a reproducible resampling
-    means = sorted(sum(rng.choices(differences, k=len(ids))) / len(ids) for _ in range(10_000))
-    return Paired(lost, gained, sum(differences) / len(ids), means[249], means[9749])
 
 
 def _mean(values: list[float]) -> str:
@@ -99,18 +77,5 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
     lines += [
         "",
         f"Answers in the first 20 of the keyword or the vector leg: {in_a_leg:.0f} of {len(scored)}.",
-        "",
-        "| Folder boost, on against off | Lost with the boost | Gained with the boost | nDCG@10, on minus off |",
-        "| --- | ---: | ---: | --- |",
     ]
-    for mode in ("vec", "hybrid"):
-        for store, variant in (
-            ("the corpus as it is", "corpus"),
-            ("half of the file documents outside the folders", "half_moved"),
-        ):
-            change = paired(table[f"corpus_no_boost/{mode}"], table[f"{variant}/{mode}"])
-            lines.append(
-                f"| {mode}, {store} | {len(change.lost)} | {len(change.gained)} |"
-                f" {change.mean:+.3f} [{change.low:+.3f}, {change.high:+.3f}] |"
-            )
     return "\n".join(lines).rstrip() + "\n"

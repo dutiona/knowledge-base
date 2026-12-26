@@ -12,7 +12,7 @@ from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
-from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
+from knowledge_base.search import MAX_TOP_K, RRF_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
 from knowledge_base.utils import serialize_f32
 from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
@@ -703,8 +703,9 @@ def test_the_reranker_sees_min_rerank_top_n_eligible_candidates(graded_store, mo
     assert recorder.calls == [[content[cid] for cid in _eligible(ids, DEEP, filters)[:rerank_top_n]]]
 
 
-def test_the_folder_boost_ranks_the_whole_pool(graded_store):
-    """A boosted chunk beyond 2 * top_k still wins: 1.15 / 63 at rank 3 beats 1 / 61 at rank 1."""
+@pytest.mark.parametrize(("mode", "legs"), [("vec", 1), ("hybrid", 2)])
+def test_a_folder_summary_moves_no_result(graded_store, mode, legs):
+    """The third document's folder summary equals the query; order and scores stay those of the legs' ranks."""
     ids = _graded(graded_store, [("web", "mechanical")] * 3)
     graded_store.execute(
         "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
@@ -712,39 +713,10 @@ def test_the_folder_boost_ranks_the_whole_pool(graded_store):
     )
     graded_store.commit()
 
-    assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[2]]
+    results = search(graded_store, "attention", top_k=3, mode=mode)
 
-
-@pytest.mark.parametrize("dim", [TEST_EMBED_DIM, 8], ids=["same-dim", "other-dim"])
-def test_a_promotion_during_the_query_never_applies_the_new_spaces_folder_boost(
-    graded_store, stub_document_embedder, tmp_path, dim
-):
-    """A promotion swaps the active space and rebuilds folder_summaries_vec in one transaction while the query embeds.
-
-    The boost belongs to the space the query was embedded for: the new space's folder summaries never boost it, and
-    at another dimension never fail it.
-    """
-    ids = _graded(graded_store, [("web", "mechanical")] * 3)
-    create_space(graded_store, "second", TEST_EMBED_MODEL, TEST_EMBED_DIM)
-
-    def _promote_while_embedding(texts, model=None, expected_dim=None):
-        other = get_connection(tmp_path / "test.db")
-        other.execute("UPDATE embed_spaces SET status = 'deprecated' WHERE status = 'active'")
-        other.execute("UPDATE embed_spaces SET status = 'active' WHERE name = 'second'")
-        other.execute("DROP TABLE folder_summaries_vec")
-        other.execute(
-            f"CREATE VIRTUAL TABLE folder_summaries_vec USING vec0(embedding float[{dim}], +folder_path TEXT)"
-        )
-        other.execute(
-            "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-            (serialize_f32([1.0] + [0.0] * (dim - 1)), "/graded/2"),
-        )
-        other.commit()
-        other.close()
-        return [_QUERY_VECTOR for _ in texts]
-
-    stub_document_embedder.answer = _promote_while_embedding
-    assert [r.chunk_id for r in search(graded_store, "attention", top_k=1, mode="vec")] == [ids[0]]
+    assert [r.chunk_id for r in results] == ids
+    assert [r.score for r in results] == pytest.approx([legs / (RRF_K + rank) for rank in (1, 2, 3)])
 
 
 def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_store, tmp_path):

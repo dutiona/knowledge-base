@@ -16,7 +16,6 @@ from knowledge_base.comparison import (
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.embed_swap import backfill_space, create_space
 from knowledge_base.exceptions import KnowledgeBaseError
-from knowledge_base.search import search
 from knowledge_base.utils import serialize_f32
 from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
@@ -208,21 +207,16 @@ class Geometry:
             )
         self.conn.commit()
 
-    def activate(self, name, boosted):
-        """Make *name* the active space, with a folder summary that boosts the chunk *boosted* in every search."""
+    def activate(self, name):
+        """Make *name* the active space."""
         self.declare(name)
         self.conn.execute("UPDATE embed_spaces SET status = 'deprecated' WHERE status = 'active'")
         self.conn.execute("UPDATE embed_spaces SET status = 'active' WHERE name = ?", (name,))
-        self.conn.execute(
-            "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-            (serialize_f32(self._vector(name, QUESTION)), f"/{boosted}"),
-        )
         self.conn.commit()
-        assert self.found(search(self.conn, QUESTION, top_k=1, mode="vec", space_name=name))[0] == boosted
 
     def found(self, hits):
         texts = {chunk_id: text for text, chunk_id in self.ids.items()}
-        return [texts[h["chunk_id"] if isinstance(h, dict) else h.chunk_id] for h in hits]
+        return [texts[h["chunk_id"]] for h in hits]
 
 
 @pytest.fixture
@@ -236,7 +230,7 @@ def test_identical_rankings_agree_whichever_space_is_active(geometry, active, mo
     ranking = {"question 1": 0.1, "question 2": 0.2, "question 3": 0.3}  # the keyword leg finds them too
     geometry.space("one", ranking)
     geometry.space("two", ranking)
-    geometry.activate(active, boosted="question 2")
+    geometry.activate(active)
 
     for top_k in (1, 3):
         result = compare_spaces(geometry.conn, QUESTION, "one", "two", top_k=top_k, mode=mode)
@@ -275,10 +269,10 @@ def _rank_of_the_answer(geometry, arm):
 
 @pytest.mark.parametrize("active", ["better", "worse"])
 def test_a_better_space_wins_whichever_is_active_or_named_first(geometry, active):
-    """The better space puts the answer second and the worse one third; a boost of either would hide or flip that."""
+    """The better space puts the answer second and the worse one third."""
     geometry.space("better", {"decoy": 0.1, "the answer": 0.2, "other": 0.3, "last": 0.4})
     geometry.space("worse", {"other": 0.1, "decoy": 0.2, "the answer": 0.3, "last": 0.4})
-    geometry.activate(active, boosted="the answer")
+    geometry.activate(active)
 
     for space_a, space_b in (("better", "worse"), ("worse", "better")):
         result = compare_spaces(geometry.conn, QUESTION, space_a, space_b)

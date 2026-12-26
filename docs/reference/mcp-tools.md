@@ -955,8 +955,8 @@ Compare search results for a query across two embedding spaces. Returns side-by-
 }
 ```
 
-Both spaces rank the chunks they both hold, without the folder boost. `coverage` counts the chunks of the store, those
-compared, and those each space has no vector for; a warning says when the two spaces hold different chunks.
+Both spaces rank the chunks they both hold. `coverage` counts the chunks of the store, those compared, and those each
+space has no vector for; a warning says when the two spaces hold different chunks.
 `uninformative` is `true`, and the metrics are `null`, when the spaces have no chunk in common or `mode` is `fts`, which
 reads no embedding.
 

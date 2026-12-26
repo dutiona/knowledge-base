@@ -8,7 +8,6 @@ from knowledge_base.db import get_connection, init_schema
 from knowledge_base.folder_summaries import compute_folder_hash, update_folder_summary
 from knowledge_base.ingest import ingest_file
 from tests.conftest import add_chunk
-from tests.declared_env import TEST_EMBED_DIM
 
 
 def test_folder_summaries_table_exists(tmp_path):
@@ -163,14 +162,8 @@ def test_ingest_file_triggers_folder_summary(tmp_path):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
-@patch(
-    "knowledge_base.search.embed_query",
-    lambda text, model="bge-m3", **_kw: [0.1] * TEST_EMBED_DIM,
-)
-def test_search_folder_summaries_populated(tmp_path):
+def test_ingest_populates_folder_summaries(tmp_path):
     """Ingesting files into folders creates folder summaries and vec entries."""
-    from knowledge_base.search import search
-
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -189,102 +182,6 @@ def test_search_folder_summaries_populated(tmp_path):
 
     assert conn.execute("SELECT count(*) FROM folder_summaries").fetchone()[0] == 2
     assert conn.execute("SELECT count(*) FROM folder_summaries_vec").fetchone()[0] == 2
-
-    # Search still works with folder summaries present
-    results = search(conn, "attention", mode="hybrid")
-    assert len(results) >= 1
-
-
-def test_folder_boost_multiplies_scores(tmp_path):
-    """_folder_boost multiplies scores for chunks in matching folders."""
-    from knowledge_base.search import _folder_boost, _serialize_f32
-
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    # Manually insert two chunks in different folders
-    add_chunk(conn, "attention content", source_uri="/papers/ml/a.md")
-    add_chunk(conn, "biology content", source_uri="/papers/bio/b.md")
-    chunk_ids = [1, 2]
-    dim = TEST_EMBED_DIM
-
-    # Insert a folder summary vec for /papers/ml (but not /papers/bio)
-    conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES (?, ?, ?)",
-        ("/papers/ml", "ml summary", "hash1"),
-    )
-    conn.execute(
-        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-        (_serialize_f32([0.1] * dim), "/papers/ml"),
-    )
-    conn.commit()
-
-    scores = {1: 0.5, 2: 0.5}
-    query_embedding = [0.1] * dim
-    boosted = _folder_boost(conn, "default", query_embedding, chunk_ids, scores)
-
-    # Chunk 1 (/papers/ml) should be boosted, chunk 2 (/papers/bio) should not
-    assert boosted[1] > scores[1]
-    assert boosted[2] == scores[2]
-
-
-def test_folder_boost_zero_distance_does_not_boost_all(tmp_path):
-    """When best_distance==0, only near-exact folder matches should be boosted."""
-    from knowledge_base.search import _folder_boost, _serialize_f32
-
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    dim = TEST_EMBED_DIM
-    # Query and matching folder share the same vector → L2 distance = 0
-    exact_vec = [0.1] * dim
-    # Distant folder uses a very different vector → large L2 distance
-    distant_vec = [0.9] * dim
-
-    # Two chunks in different folders
-    add_chunk(conn, "ml content", source_uri="/papers/ml/a.md")
-    add_chunk(conn, "bio content", source_uri="/papers/bio/b.md")
-
-    # Two folder summaries: one exact match, one distant
-    conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES (?, ?, ?)",
-        ("/papers/ml", "ml summary", "hash_ml"),
-    )
-    conn.execute(
-        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-        (_serialize_f32(exact_vec), "/papers/ml"),
-    )
-    conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES (?, ?, ?)",
-        ("/papers/bio", "bio summary", "hash_bio"),
-    )
-    conn.execute(
-        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-        (_serialize_f32(distant_vec), "/papers/bio"),
-    )
-    conn.commit()
-
-    scores = {1: 0.5, 2: 0.5}
-    boosted = _folder_boost(conn, "default", exact_vec, [1, 2], scores)
-
-    # Only the exact-match folder (/papers/ml) should be boosted
-    assert boosted[1] > scores[1], "exact-match folder chunk should be boosted"
-    assert boosted[2] == scores[2], "distant folder chunk should NOT be boosted"
-
-
-def test_folder_boost_no_folders_is_noop(tmp_path):
-    """_folder_boost returns original scores when no folder summaries exist."""
-    from knowledge_base.search import _folder_boost
-
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    scores = {1: 0.5}
-    result = _folder_boost(conn, "default", [0.1] * TEST_EMBED_DIM, [1], scores)
-    assert result == scores
 
 
 @pytest.mark.usefixtures("stub_document_embedder")

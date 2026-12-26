@@ -1,7 +1,7 @@
 """A/B comparison of embedding spaces.
 
-Both spaces rank the same chunks, those both hold a vector for, and neither gets the folder boost, so that only their
-embeddings can tell them apart (#679).
+Both spaces rank the same chunks, those both hold a vector for, so that only their embeddings can tell them apart
+(#679).
 """
 
 from __future__ import annotations
@@ -68,8 +68,7 @@ def _compare(
     info_b = get_space(conn, space_b)
 
     results_a, results_b = (
-        search(conn, query, top_k=top_k, mode=mode, space_name=name, among=compared, folder_boost=False)
-        for name in (space_a, space_b)
+        search(conn, query, top_k=top_k, mode=mode, space_name=name, among=compared) for name in (space_a, space_b)
     )
 
     ids_a = [r.chunk_id for r in results_a]
