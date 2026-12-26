@@ -180,14 +180,40 @@ connects to the address it checked. Endpoints the operator's environment declare
 - "Server stopped" is enforced by the store lock below. `redact --rewrite` also refuses to start while any other
   connection holds the database.
 
+### Moving the corpus
+
+A file document is stored under the absolute path it had when it was ingested. When the corpus moves to another folder,
+or the store to another machine, `knowledge-base-ingest rebase-paths OLD NEW` (server stopped) renames, in one
+transaction, every stored file and folder name that is `OLD` or lies under it, so that it starts with `NEW` instead.
+`OLD` may also be one file's whole name. Documents keep their passages, sessions, paper paths and folder summaries. No
+file is read or moved, nothing is embedded, and it prints `{"documents": N, "papers": M, "folders": K}`. It refuses,
+before it writes anything, a relative path, two paths that are equal or one under the other, an `OLD` under which
+nothing is stored, and a `NEW` under which something already is. Neither path is looked up on disk, so give `NEW` as its
+real path: `ingest` stores a file under its resolved path, and a name that goes through a symlink would not be found.
+
+Try both directions on a copy first:
+
+```bash
+sqlite3 <knowledge.db> "VACUUM INTO 'copy.db'"
+sqlite3 copy.db .dump | sha256sum                             # A
+knowledge-base-ingest --db copy.db rebase-paths <old folder> <new folder>
+sqlite3 copy.db .dump | grep -cF -e "'<old folder>/" -e "'<old folder>'"  # 0, or read each line: only free text may remain
+knowledge-base-ingest --db copy.db rebase-paths <new folder> <old folder>
+sqlite3 copy.db .dump | sha256sum                             # equals A: every row of every table is back
+```
+
+The way back is the same command with its arguments swapped, and it works while nothing is stored under the folder it
+goes back to. Documents ingested under the new folder meanwhile move back too. Each folder summary keeps its text and
+vector, and is rebuilt once at the folder's next ingest.
+
 ### The store lock
 
 Every KB process that writes a database holds one exclusive advisory lock on `<database>.store-lock`, beside the
 database (memory-engine's ADR-0020 §8): `knowledge-base`, stdio or `--http`, for its whole life, and every writing
-`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `re-embed`, `rebind`, `migrate`,
-`redact --rewrite`) for its run. A second taker refuses before it reads the database, naming the holder (its role,
-PID and start time, which the holder writes into the lock file) and the lock file: a server exits 78, a command exits
-1 with its JSON error. A process releases the lock only after its background job worker has
+`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `rebase-paths`, `re-embed`, `rebind`,
+`migrate`, `redact --rewrite`) for its run. A second taker refuses before it reads the database, naming the holder (its
+role, PID and start time, which the holder writes into the lock file) and the lock file: a server exits 78, a command
+exits 1 with its JSON error. A process releases the lock only after its background job worker has
 stopped. The read-only commands (`status`, `schema`, `migrate --check`, `redact` without `--rewrite`) take no lock and
 run beside a server; they refuse a missing database, or one that is not at this build's schema, rather than create or
 migrate it.

@@ -88,6 +88,7 @@ def test_build_parser_subcommands():
         "migrate": ["migrate", "--check"],
         "schema": ["schema"],
         "redact": ["redact", "--rewrite"],
+        "rebase-paths": ["rebase-paths", "/corpus/a", "/corpus/b"],
     }
     for subcmd, argv in test_args.items():
         args = parser.parse_args(argv)
@@ -710,6 +711,7 @@ def test_cli_rebind_repairs_drifted_config_identity(tmp_path):
 #: Every subcommand, classified: a writing one holds the store lock, a read-only one takes none.
 _WRITING = {
     "remove": ["remove", "content:///x"],
+    "rebase-paths": ["rebase-paths", "{doc}", "/corpus/elsewhere.md"],
     "ingest": ["ingest", "{doc}"],
     "reingest": ["reingest", "{doc}"],
     "ingest-url": ["ingest-url", "https://docs.example.test/"],
@@ -1031,6 +1033,80 @@ def test_remove_help_says_what_stays(capsys):
     with pytest.raises(SystemExit):
         main(["remove", "--help"])
     assert "one that another document holds stays" in " ".join(capsys.readouterr().out.split())
+
+
+# --- #724: knowledge-base-ingest rebase-paths ---
+
+
+def test_rebase_paths_moves_the_names_and_reingest_finds_the_document(tmp_path, capsys, stub_document_embedder):
+    from knowledge_base.ingest import ingest_file
+
+    conn, db = _setup(tmp_path)
+    old, new = tmp_path.resolve() / "agent-memory", tmp_path.resolve() / "moved-memory"
+    old.mkdir()
+    (old / "notes.md").write_text("# Notes\n\nA passage that follows its corpus.\n")
+    ingest_file(conn, old / "notes.md")
+    conn.close()
+    old.rename(new)  # the old folder no longer exists
+
+    main(["--db", str(db), "rebase-paths", old.as_posix(), new.as_posix()])
+
+    assert json.loads(capsys.readouterr().out) == {"documents": 1, "papers": 0, "folders": 1}
+    main(["--db", str(db), "reingest", str(new / "notes.md")])
+    assert json.loads(capsys.readouterr().out) == {
+        "file": (new / "notes.md").as_posix(),
+        "chunks_deleted": 0,
+        "chunks_added": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        (".", "/corpus/elsewhere", "not an absolute path"),
+        ("{folder}", "{folder}", "must differ"),
+        ("/corpus/nothing", "/corpus/elsewhere", "no name is stored"),
+    ],
+    ids=["relative", "equal", "nothing-under-old"],
+)
+def test_rebase_paths_refuses_with_its_reason(tmp_path, capsys, monkeypatch, old, new, reason):
+    db, doc = _store(tmp_path)
+    monkeypatch.chdir(doc.parent)  # where "." would hold the document, were it resolved
+    before = _dump(db)
+    folder = doc.parent.resolve().as_posix()
+
+    assert _exit_of(["--db", str(db), "rebase-paths", old.format(folder=folder), new.format(folder=folder)]) == 1
+
+    assert reason in json.loads(capsys.readouterr().err)["error"]
+    assert _dump(db) == before
+
+
+@pytest.mark.parametrize("stamped", [True, False], ids=["older-schema", "unversioned"])
+def test_rebase_paths_refuses_a_store_it_would_first_migrate(tmp_path, capsys, stamped):
+    """A refusal must leave the file as it was: the command never bootstraps or migrates a store."""
+    import sqlite3
+
+    db = tmp_path / "k.db"
+    _bootstrap(db)
+    c = sqlite3.connect(db)
+    roll_back_v7(c)
+    if not stamped:
+        c.execute("DELETE FROM config WHERE key='schema_version'")
+    c.commit()
+    c.close()
+    before = db.read_bytes()
+
+    assert _exit_of(["--db", str(db), "rebase-paths", "/corpus/a", "/corpus/b"]) == 1
+
+    assert "run knowledge-base-ingest migrate" in json.loads(capsys.readouterr().err)["error"]
+    assert db.read_bytes() == before
+
+
+def test_rebase_paths_refuses_a_missing_database(tmp_path, capsys):
+    db = tmp_path / "missing.db"
+    assert _exit_of(["--db", str(db), "rebase-paths", "/corpus/a", "/corpus/b"]) == 1
+    assert "no database at" in json.loads(capsys.readouterr().err)["error"]
+    assert not db.exists()
 
 
 def test_cli_stderr_never_names_the_embedder(tmp_path, capsys, stub_document_embedder):

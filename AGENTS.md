@@ -59,6 +59,7 @@ src/knowledge_base/
   auth.py          # machine tokens: the token-hash file, the Bearer gate, the per-call log
   store_lock.py    # the store lock: one writer process per database (#596)
   db.py            # SQLite schema, migrations, connection helpers
+  documents.py     # document names: rebase-paths moves a store's file names to another folder
   ingest.py        # PDF/code/web/markdown ingestion pipeline
   pdf_parser.py    # PDF pages from bounded child processes
   redact.py        # Secret redaction (memory-engine's rules); redact_assignment.py: its password rule; redact_store.py: the redact command
