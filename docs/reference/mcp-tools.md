@@ -14,8 +14,7 @@ Complete reference for the knowledge-base MCP tools: 48 tools over stdio, 4 over
 
 Every failure of `search_index`, `judge_query`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
 wrote: a refusal gives its reason, an embedder failure gives its kind (`HTTP 503`, `ConnectError`, for a search `did not
-answer within 10 s`) and never the endpoint, with "retry later" only when a retry can help. A search's also says how a
-program can [send the query's vector itself](../usage/searching.md#when-the-embedder-is-down). A failed ingest stored no text. Over HTTP, any other
+answer within 10 s`) and never the endpoint, with "retry later" only when a retry can help. A failed ingest stored no text. Over HTTP, any other
 exception reads `Error calling tool '<name>'`; its detail goes only to the server log. Every other tool reports a
 failure the same way, as a tool error whose text says why; a successful result is never an `{"error": ...}` object
 (a benchmark's per-space `error` entry belongs to a successful result). A failed call leaves no transaction open:
@@ -229,7 +228,7 @@ search did not finish in time; use a shorter query".
 | `chunk_strategy` | `str \| None` | no       | `None`     | Filter by chunking strategy (`mechanical` or `semantic`). None returns all.  |
 | `space_name`     | `str \| None` | no       | `None`     | Search a specific embedding space instead of the active one; one the declared endpoint cannot serve is refused naming the field, unless the call brings the query's vector. |
 | `rerank`         | `bool`        | no       | `false`    | Enable cross-encoder reranking. Needs the reranker installed on the server; without it, results come back in fused order (`match_type` is not `reranked`). |
-| `query_embedding` | `list[float] \| None` | no | `None`     | The query's vector, computed by a program that ran the queried space's own embedder; searched instead of asking the server's. Never made up. Refused in `fts` mode, and unless its length, finiteness and norm are what that embedder returns. See [When the embedder is down](../usage/searching.md#when-the-embedder-is-down). |
+| `query_embedding` | `list[float] \| None` | no | `None`     | The query's vector, computed by a program that ran the queried space's own embedder; searched instead of asking the server's. Never made up. Refused in `fts` mode, for a length that embedder does not return, for a value that is not finite, for a zero vector and, in a space normalized to `l2`, for a norm other than 1. See [When the embedder is down](../usage/searching.md#when-the-embedder-is-down). |
 | `query_embedding_identity` | `dict \| None` | with `query_embedding` | `None` | The ADR-0015 identity of the embedder that made it: `model`, `provider`, `dim`, `matryoshka_base_dim`, `element_type`, `artifact_sha256`, `pooling`, `normalization`, `max_input_tokens`. A field that differs from the queried space's is refused by name; one left out equals only null. |
 
 **Returns:** Array of result objects:

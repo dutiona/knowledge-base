@@ -231,8 +231,9 @@ tools, which run many searches, have no deadline, and neither has ingestion.
 
 ## When the embedder is down
 
-A search fails, loudly: KB never answers from keywords alone in its place. The error ends with one JSON object, all that a
-program running the same embedder needs to compute the query's vector and repeat the call:
+A search fails, loudly: KB never answers from keywords alone in its place. When the embedder cannot be reached, answers
+an error or runs out of time, the error ends with one JSON object, all that a program running the same embedder needs to
+compute the query's vector and repeat the call:
 
 ```json
 {
@@ -250,17 +251,14 @@ This is work for the harness or a plugin, not for the model that reads the error
 
 ```python
 import json
+from pathlib import Path
 
 import httpx
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-# What this machine serves: the file's own SHA-256 and the server's own flags, never values copied from the error.
-MINE = {
-    "model": "Qwen/Qwen3-Embedding-0.6B", "provider": "llama.cpp", "dim": 1024, "matryoshka_base_dim": None,
-    "element_type": "float32", "artifact_sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
-    "pooling": "last", "normalization": "l2", "max_input_tokens": 2048,
-}
+# The nine fields of what this machine serves: the file's own SHA-256, the server's own flags. Never copy the error's.
+MINE = json.loads(Path("my-embedder.json").read_text())
 
 
 async def search(kb: Client, query: str, embedder: str = "http://127.0.0.1:8080") -> str:
@@ -273,7 +271,8 @@ async def search(kb: Client, query: str, embedder: str = "http://127.0.0.1:8080"
         needs = json.loads(text[text.index("{") :])
         if needs["query_embedding_identity"] != MINE:
             raise
-    answer = httpx.post(f"{embedder}/v1/embeddings", json={"input": needs["query_instruction"] + query}, timeout=30)
+    async with httpx.AsyncClient(timeout=30) as http:
+        answer = await http.post(f"{embedder}/v1/embeddings", json={"input": needs["query_instruction"] + query})
     vector = answer.raise_for_status().json()["data"][0]["embedding"]
     call = {"query": query, "query_embedding": vector, "query_embedding_identity": MINE}
     return (await kb.call_tool("search_index", call)).content[0].text
