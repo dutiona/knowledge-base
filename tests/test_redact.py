@@ -27,10 +27,13 @@ import pytest
 from knowledge_base.redact import TOKEN_SHAPE, redact, redact_json, scrub
 
 FIXTURE = Path(__file__).parent / "fixtures" / "redaction-cases.jsonl"
-FIXTURE_SHA256 = "759798de321854e5f1a99ba45056b7a843a6b5a2afe58a0b20bbb719b8337619"
+FIXTURE_SHA256 = "6deffd4aa5dd497ae4c6eb12f805227930cd1e6fd5904617bcab146d7b7a5d51"
 _LINES = FIXTURE.read_text(encoding="utf-8").split("\n")
 HEADER = json.loads(_LINES[0])
-CASES = [json.loads(line) for line in _LINES[1:] if line]
+STORED = [json.loads(line) for line in _LINES[1:] if line]
+#: A line that a secret scanner reads a token in holds its strings in pieces: the cases are the joined ones.
+CASES = [{**c, "input": "".join(c["input"]), "output": "".join(c["output"])} for c in STORED]
+_PIECE = 8
 # Example shapes built at run time, so no token literal is committed.
 AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 GITHUB_TOKEN = "ghp_" + "0123456789abcdefghij" * 2
@@ -53,14 +56,22 @@ def _string(value: str, *, hide: bool) -> str:
     return '"' + "".join(out) + '"'
 
 
+def _text(value: str | list[str]) -> str:
+    """A case's string, whole or in pieces, as it is stored."""
+    if isinstance(value, str):
+        return _string(value, hide=True)
+    whole = "".join(value)
+    return "[" + ",".join(_string(whole[i : i + _PIECE], hide=True) for i in range(0, len(whole), _PIECE)) + "]"
+
+
 def encode_line(case: dict) -> str:
-    """One fixture line in its canonical form (the header when ``case`` has only ``about``)."""
+    """One stored line in its canonical form (the header when ``case`` has only ``about``)."""
     if set(case) == {"about"}:
         return '{"about":' + _string(case["about"], hide=False) + "}"
     rules = ",".join(_string(r, hide=False) for r in case["rules"])
     return (
-        f'{{"name":{_string(case["name"], hide=False)},"input":{_string(case["input"], hide=True)},'
-        f'"output":{_string(case["output"], hide=True)},"rules":[{rules}]}}'
+        f'{{"name":{_string(case["name"], hide=False)},"input":{_text(case["input"])},'
+        f'"output":{_text(case["output"])},"rules":[{rules}]}}'
     )
 
 
@@ -80,7 +91,7 @@ def test_fixture_is_canonical():
     names = [c["name"] for c in CASES]
     assert len(names) == len(set(names))
     assert all(re.fullmatch(r"[a-z0-9]+(?:[-.][a-z0-9]+)*", n) for n in names)
-    expected = "\n".join([encode_line(HEADER), *(encode_line(c) for c in CASES)]) + "\n"
+    expected = "\n".join([encode_line(HEADER), *(encode_line(c) for c in STORED)]) + "\n"
     assert FIXTURE.read_text(encoding="utf-8") == expected
 
 
@@ -146,8 +157,23 @@ def test_the_key_rule_reads_no_array_element_and_only_its_own_member():
 
 
 def test_the_key_rule_needs_a_whole_hex_value():
-    assert redact_json({"api_key": HEX[:31]}) == {"api_key": HEX[:31]}
-    assert redact_json({"api_key": HEX + " rotated"}) == {"api_key": HEX + " rotated"}
+    # `auth` is a context word of the hex rule alone; `api_key` would name a token (#720).
+    assert redact_json({"auth": HEX[:31]}) == {"auth": HEX[:31]}
+    assert redact_json({"auth": HEX + " rotated"}) == {"auth": HEX + " rotated"}
+
+
+@pytest.mark.parametrize("key", ["dbPassword", "X-Api-Key", "mot de passe", "PGPASSWORD", "password_2", "mdp"])
+def test_a_metadata_key_names_its_password(key):
+    """#720: a member's key is the name, its string a quoted value; no other shape under it is read."""
+    assert redact_json({key: "Zx9kkLm2"}) == {key: "[REDACTED:password-assignment]"}
+    assert redact_json({key: ["Zx9kkLm2"], "note": "Zx9kkLm2"}) == {key: ["Zx9kkLm2"], "note": "Zx9kkLm2"}
+    assert redact_json({key: 86400000}) == {key: 86400000}
+
+
+def test_a_password_name_reads_what_the_leaf_left():
+    assert redact_json({"password": "kept-1"}, lambda _: "[REDACTED:denylist]-1") == {
+        "password": "[REDACTED:denylist]-1"
+    }
 
 
 def test_the_key_rule_runs_before_a_custom_leaf():
@@ -227,7 +253,7 @@ _SMALL = 2**19
 #: run at this N from the pre-fix module, 3.52; a pure quadratic double 3.85+.
 _MAX_GROWTH = 2.8
 
-_HOSTILE = {  # the seven hostile shapes, each a builder of n bytes; the ids are the contract
+_HOSTILE = {  # the hostile shapes, each a builder of n bytes; the ids are the contract
     "jwt-prefix": lambda n: "=eyJ" * (n // 4),
     "url-authority": lambda n: "://u:p@" * (n // 7),
     "hex-context": lambda n: "token=a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6 " * (n // 39),
@@ -236,6 +262,11 @@ _HOSTILE = {  # the seven hostile shapes, each a builder of n bytes; the ids are
     # One word, one underscore: a copied context-word tail made this quadratic (15 s at 8 MiB, now 0.6 s).
     "one-long-word": lambda n: "_" + ("g" + "0" * 32) * (n // 33),
     "interleaved": lambda n: ("me_" + "0" * 32 + " Ab3dE5fG7hI9jK1lM2nO ") * (n // 57),
+    "assignment-run": lambda n: "password=" * (n // 9),
+    "open-quotes": lambda n: 'password="' * (n // 10),
+    # The opening escapes set how far the closing quote is looked for, over a run that never closes (#720).
+    "escape-run": lambda n: "password=" + "\\" * (n // 2) + '"' + "\\" * (n // 2) + "x",
+    "one-long-name": lambda n: "a-" * (n // 2) + "password: hunter2",
 }
 
 
@@ -290,6 +321,10 @@ def test_a_text_is_read_between_its_neighbours():
     )
     hexed = "0123456789abcdef" * 2
     assert redact_in_context(hexed + " ok", [("the api_key=", "")]) == ("[REDACTED:hex-secret] ok", ["hex-secret"])
+    assert redact_in_context("hunter2 ok", [("the password: ", "")]) == (
+        "[REDACTED:password-assignment] ok",
+        ["password-assignment"],
+    )
     assert redact_in_context("plain words", [("before ", " after")]) == ("plain words", [])
     # A row two revisions share: each context finds its own continuation's secret.
     assert (

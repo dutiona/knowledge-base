@@ -54,7 +54,7 @@ src/knowledge_base/
   db.py            # SQLite schema, migrations, connection helpers
   ingest.py        # PDF/code/web/markdown ingestion pipeline
   pdf_parser.py    # PDF pages from bounded child processes
-  redact.py        # Secret redaction (memory-engine's rules); redact_store.py: the redact command
+  redact.py        # Secret redaction (memory-engine's rules); redact_assignment.py: its password rule; redact_store.py: the redact command
   search.py        # Hybrid search (FTS5 + sqlite-vec + RRF)
   query_log.py     # Every search_index call, and the user's verdict on it
   extraction.py    # LLM-powered structured extraction (map-reduce)
