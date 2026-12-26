@@ -152,7 +152,7 @@ def cmd_reingest(args: argparse.Namespace) -> None:
 
     # Post-reingest: invalidate stale "similar" relationships and submit
     # auto_relate jobs for affected papers (as the reingest tool does).
-    source_uri = p.as_posix()
+    source_uri = result["file"]  # the document's name, which the paper has too
     affected = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchall()
     submitted_job_ids: list[int] = []
     failures: list[dict] = []
@@ -399,7 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
         "source_uri",
         help=(
             "the document's source_uri as search results show it: an http(s) URL (matched without its userinfo), "
-            "content://<machine>/<name>, or the absolute path of a file that no longer exists"
+            "content://<machine>/<name>, or the name of a file that no longer exists"
         ),
     )
 
@@ -410,12 +410,14 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Rename every stored file and folder name that is OLD, or lies under it, to NEW, in one transaction: the "
             "documents keep their passages, sessions, papers and folder summaries. No file is read or moved, and "
-            "nothing is embedded. It refuses when something is already stored at or under NEW. Swap the arguments to "
-            "go back."
+            "nothing is embedded. It refuses when something is already stored at or under NEW, or when some files "
+            "would keep absolute names and others corpus:/ names. Swap the arguments to go back."
         ),
     )
-    p_rebase.add_argument("old", metavar="OLD", help="the absolute path of a folder, or of one file, as stored")
-    p_rebase.add_argument("new", metavar="NEW", help="the absolute path that replaces it")
+    p_rebase.add_argument("old", metavar="OLD", help="a folder, or one file, as stored: an absolute path or corpus:/…")
+    p_rebase.add_argument(
+        "new", metavar="NEW", help="what replaces it: an absolute path, or corpus:/ for portable names"
+    )
 
     # -- re-embed -------------------------------------------------------------
     p_embed = sub.add_parser(

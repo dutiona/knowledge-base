@@ -9,9 +9,11 @@ diff names the questions that moved. Without the snapshot these tests skip; the 
 from __future__ import annotations
 
 import json
+import posixpath
 
 import pytest
 
+from knowledge_base.documents import IS_FILE, rebase_paths
 from tests.memarchbench import golden, replay
 
 pytestmark = pytest.mark.slow
@@ -45,6 +47,15 @@ def _ranks(runs: dict) -> dict[tuple[str, str, str], int]:
     return {(name, i, h): rank for name, per in runs.items() for i, ranks in per.items() for h, rank in ranks.items()}
 
 
+def _moved(now: dict[tuple[str, str, str], int], then: dict[tuple[str, str, str], int]) -> list[str]:
+    """One line for each judged passage whose rank differs, or that only one of the two runs has."""
+    return [
+        f"{' '.join(key)} {then.get(key)} -> {now.get(key)}"
+        for key in sorted(now.keys() | then)
+        if now.get(key) != then.get(key)
+    ]
+
+
 def test_the_ranking_is_the_recorded_one(corpus, recorded, http_requests, monkeypatch):
     def no_embedder(*args, **kwargs):
         raise AssertionError("the replay must reach no embedder")
@@ -54,14 +65,29 @@ def test_the_ranking_is_the_recorded_one(corpus, recorded, http_requests, monkey
     now, then = _ranks(replay.run(corpus, golden.load_questions(), golden.load_vectors())), _ranks(recorded["runs"])
 
     assert http_requests == [], "the replay must reach no network"
-    moved = [
-        f"{' '.join(key)} {then.get(key)} -> {now.get(key)}"
-        for key in sorted(now.keys() | then)
-        if now.get(key) != then.get(key)
-    ]
+    moved = _moved(now, then)
     here = replay.recorded_on(corpus)
     where = "" if here == recorded["recorded_on"] else f"recorded on {recorded['recorded_on']}, this host is {here}\n"
     assert not moved, (
         f"{where}{len(moved)} judged passages are not where the recorded run has them. If the ranking was meant to"
         " change, run `python -m tests.memarchbench record` and commit the diff:\n" + "\n".join(moved)
     )
+
+
+def test_portable_names_rank_as_recorded(corpus, recorded):
+    """The migration to ``corpus:/`` names, on the real store: every name moves and no rank does (#724)."""
+    every_file = f"SELECT DISTINCT source_uri FROM passages WHERE {IS_FILE}"  # noqa: S608  # literal condition
+    files = [name for (name,) in corpus.execute(every_file)]
+    folder = posixpath.commonpath([posixpath.dirname(name) for name in files])  # a private path: never printed
+
+    counts = rebase_paths(corpus, folder, "corpus:/")
+
+    assert counts["documents"] == len(files)
+    assert counts["papers"] > 0
+    assert counts["folders"] > 0
+    assert (counts["papers_left"], counts["folders_left"]) == (0, 0)
+    names = corpus.execute(every_file).fetchall()
+    assert sum(name.startswith("corpus:/") for (name,) in names) == len(files) == len(names)
+    ranks = _ranks(replay.run(corpus, golden.load_questions(), golden.load_vectors()))
+    moved = _moved(ranks, _ranks(recorded["runs"]))
+    assert not moved, "\n".join(moved)

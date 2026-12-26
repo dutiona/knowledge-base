@@ -26,6 +26,7 @@ __all__ = [
     "API_KEY_FILE_VAR",
     "API_KEY_VAR",
     "BROWSER_VAR",
+    "CORPUS_ROOT_VAR",
     "EMBED_PROVIDERS",
     "FETCH_DEADLINE_VAR",
     "FETCH_MAX_BYTES_VAR",
@@ -41,6 +42,7 @@ __all__ = [
     "EmbedSettings",
     "FetchLimits",
     "check_environment",
+    "corpus_root",
     "declared_embed_hosts",
     "declared_identity",
     "embed_key_from_file",
@@ -97,6 +99,7 @@ FETCH_MAX_BYTES_VAR = "KNOWLEDGE_BASE_FETCH_MAX_BYTES"
 FETCH_MAX_REDIRECTS_VAR = "KNOWLEDGE_BASE_FETCH_MAX_REDIRECTS"
 FETCH_DEADLINE_VAR = "KNOWLEDGE_BASE_FETCH_DEADLINE"
 SEARCH_DEADLINE_VAR = "KNOWLEDGE_BASE_SEARCH_DEADLINE"
+CORPUS_ROOT_VAR = "KNOWLEDGE_BASE_CORPUS_ROOT"
 _ONNX_MODEL_VAR = "ONNX_EMBED_MODEL_PATH"
 _DEPRECATED_VAR = "EMBED_PROVIDER"
 
@@ -471,8 +474,20 @@ def search_deadline() -> int:
     return _count(SEARCH_DEADLINE_VAR, 10, minimum=1)
 
 
+def corpus_root() -> Path | None:
+    """The folder whose files are named by their place in it (#724), or None; whether it exists is not looked up."""
+    value = os.environ.get(CORPUS_ROOT_VAR, "").strip()
+    if not value:
+        return None
+    root = Path(value).expanduser()
+    if not root.is_absolute():
+        raise ValidationError(f"{CORPUS_ROOT_VAR} must be the absolute path of a folder, got {value!r}")
+    return root
+
+
 def check_environment() -> EmbedSettings:
-    """The whole startup check: the declaration, the switches, the host addresses, the fetch limits and the deadline.
+    """The whole startup check: the declaration, the switches, the host addresses, the fetch limits, the deadline and
+    the corpus folder.
 
     Touches nothing on disk.
     """
@@ -482,4 +497,5 @@ def check_environment() -> EmbedSettings:
     host_networks()
     fetch_limits()
     search_deadline()
+    corpus_root()
     return settings

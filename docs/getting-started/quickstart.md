@@ -27,6 +27,10 @@ Expected response:
 The file is split into ~1000-character chunks with 200-character overlap. Each chunk
 gets a content hash (for deduplication), an embedding vector, and FTS5 indexing.
 
+To name files by their place in a corpus folder instead of their full path, declare
+`KNOWLEDGE_BASE_CORPUS_ROOT` before the first ingest (see
+[Names of Files](../usage/ingesting-documents.md#names-of-files)).
+
 For directories, the tool recursively ingests all supported files and returns per-file
 results:
 
@@ -81,7 +85,7 @@ Result fields:
 | `chunk_id`    | Unique chunk identifier                              |
 | `content`     | The chunk text                                       |
 | `source_type` | Origin type (pdf, markdown, code, web, note, figure) |
-| `source_uri`  | File path or URL                                     |
+| `source_uri`  | The document's name: a file path, `corpus:/…` or URL |
 | `chunk_index` | Position within the source document                  |
 | `score`       | Relevance score (higher is better)                   |
 | `match_type`  | How the result was found: `hybrid`, `fts`, or `vec`  |

@@ -1154,6 +1154,28 @@ def test_ingest_of_a_missing_path_creates_no_database(tmp_path, capsys):
     assert not db.exists()
 
 
+def test_rebase_paths_to_portable_names_lets_a_moved_corpus_be_reingested(
+    tmp_path, capsys, monkeypatch, stub_document_embedder
+):
+    db, doc = _store(tmp_path)
+    folder = doc.parent.resolve()
+
+    main(["--db", str(db), "rebase-paths", folder.as_posix(), "corpus:/"])
+
+    moved = json.loads(capsys.readouterr().out)
+    assert (moved["documents"], moved["papers_left"], moved["folders_left"]) == (1, 0, 0)
+    assert _exit_of(["--db", str(db), "reingest", str(doc)]) == 1
+    assert "KNOWLEDGE_BASE_CORPUS_ROOT" in json.loads(capsys.readouterr().err)["error"]
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    doc.rename(elsewhere / doc.name)
+    monkeypatch.setenv("KNOWLEDGE_BASE_CORPUS_ROOT", str(elsewhere))
+    main(["--db", str(db), "reingest", str(elsewhere / doc.name)])
+    result = json.loads(capsys.readouterr().out)
+    assert result == {"file": f"corpus:/{doc.name}", "chunks_deleted": 0, "chunks_added": 0}
+
+
 def test_cli_stderr_never_names_the_embedder(tmp_path, capsys, stub_document_embedder):
     """A failed ingest prints the failure class and status, never httpx's text with the endpoint (#662)."""
     from tests.conftest import names_the_embedder

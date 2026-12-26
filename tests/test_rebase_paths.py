@@ -106,7 +106,6 @@ def test_one_files_whole_name_moves_into_a_folder_that_holds_documents(store):
     ("old", "new", "reason"),
     [
         ("corpus/agent-memory", NEW, "absolute path"),
-        (OLD, "corpus:/", "absolute path"),
         (OLD, "", "absolute path"),
         (OLD, OLD, "neither"),
         (OLD, f"{OLD}/", "neither"),
@@ -166,3 +165,117 @@ def test_a_failure_part_way_changes_nothing(store):
 
     assert _dump(store) == before
     assert not store.in_transaction
+
+
+# --- to portable names and back ---
+
+CORPUS = "corpus:/"
+
+
+@pytest.fixture
+def corpus_store(store) -> sqlite3.Connection:
+    """The store without the documents that lie beside the corpus folder; a paper's path there stays."""
+    store.execute("DELETE FROM chunk_occurrences WHERE source_uri IN (?, ?)", BESIDE)
+    store.execute("DELETE FROM document_sessions WHERE source_uri IN (?, ?)", BESIDE)
+    store.commit()
+    return store
+
+
+def test_a_corpus_moves_to_portable_names_and_comes_back(corpus_store):
+    before = _dump(corpus_store)
+
+    moved = rebase_paths(corpus_store, OLD, CORPUS)
+
+    # beside the corpus folder: one paper's path, and two folders' summaries
+    assert moved == {"documents": 4, "papers": 1, "folders": 3, "papers_left": 1, "folders_left": 2}
+    assert _documents(corpus_store) == {f"{CORPUS}{name}" for name in INSIDE}
+    assert _names_under(corpus_store, OLD) == []
+    folders = {name for (name,) in corpus_store.execute("SELECT folder_path FROM folder_summaries")}
+    assert {"corpus:", "corpus:/retrieval", "corpus:/consolidation"} < folders
+
+    back = rebase_paths(corpus_store, CORPUS, OLD)
+    assert (back["documents"], back["papers"], back["folders"]) == (4, 1, 3)
+    assert _dump(corpus_store) == before
+
+
+def test_a_paper_whose_path_is_a_url_stays_and_is_counted(corpus_store):
+    corpus_store.execute("INSERT INTO papers (id, title) VALUES (77, 'A page')")
+    corpus_store.execute("INSERT INTO paper_paths (paper_id, path) VALUES (77, 'https://example.org/p')")
+    corpus_store.commit()
+    assert rebase_paths(corpus_store, OLD, CORPUS)["papers_left"] == 2
+    kept = corpus_store.execute("SELECT path FROM paper_paths WHERE paper_id = 77").fetchone()[0]
+    assert kept == "https://example.org/p"
+
+
+def test_a_move_that_would_mix_the_corpus_with_absolute_names_is_refused(store):
+    before = _dump(store)
+    with pytest.raises(ValidationError, match="2 file documents lie outside"):
+        rebase_paths(store, OLD, CORPUS)
+    assert _dump(store) == before
+
+
+def test_part_of_a_corpus_does_not_go_back_to_absolute_names(corpus_store):
+    rebase_paths(corpus_store, OLD, CORPUS)
+    before = _dump(corpus_store)
+    with pytest.raises(ValidationError, match="2 file documents lie outside"):  # overview.md and consolidation/
+        rebase_paths(corpus_store, "corpus:/retrieval", f"{OLD}/retrieval")
+    assert _dump(corpus_store) == before
+
+
+def test_a_mixed_store_is_brought_together_one_file_at_a_time(corpus_store):
+    rebase_paths(corpus_store, OLD, CORPUS)
+    strays = [f"{OLD}/retrieval/late.md", "/elsewhere/other.md"]
+    for number, name in enumerate(strays):
+        ingest_text(corpus_store, f"Added too late, {number}.", source_uri=name, source_type="markdown")
+
+    assert rebase_paths(corpus_store, strays[0], "corpus:/retrieval/late.md")["documents"] == 1
+    assert rebase_paths(corpus_store, strays[1], "corpus:/late/other.md")["documents"] == 1
+
+    assert _documents(corpus_store) == {f"{CORPUS}{n}" for n in (*INSIDE, "retrieval/late.md", "late/other.md")}
+
+
+def test_a_folder_moves_inside_the_corpus(corpus_store):
+    rebase_paths(corpus_store, OLD, CORPUS)
+    assert rebase_paths(corpus_store, "corpus:/retrieval", "corpus:/search")["documents"] == 2
+    assert "corpus:/search/paper.md" in _documents(corpus_store)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        (OLD, "corpus:/a/../b", "plain"),
+        (OLD, "corpus:/a//b", "plain"),
+        (OLD, "corpus://", "plain"),
+        (OLD, "corpus:", "absolute path or a corpus:/ name"),
+        (OLD, "https://example.org/", "absolute path or a corpus:/ name"),
+        ("content://laptop", CORPUS, "absolute path or a corpus:/ name"),
+        ("corpus:/retrieval", CORPUS, "neither"),
+        (CORPUS, NEW, "no name is stored"),
+    ],
+)
+def test_a_corpus_prefix_that_cannot_be_moved_is_refused(corpus_store, old, new, reason):
+    before = _dump(corpus_store)
+    with pytest.raises(ValidationError, match=reason):
+        rebase_paths(corpus_store, old, new)
+    assert _dump(corpus_store) == before
+
+
+def test_one_file_does_not_take_the_name_of_the_corpus_folder(corpus_store):
+    """A folder's name is no name for a file: no ingest would find it, and swapping the arguments could not undo it."""
+    corpus_store.execute("DELETE FROM chunk_occurrences WHERE source_uri != ?", (f"{OLD}/overview.md",))
+    corpus_store.commit()
+    before = _dump(corpus_store)
+    with pytest.raises(ValidationError, match="is one file"):
+        rebase_paths(corpus_store, f"{OLD}/overview.md", CORPUS)
+    assert _dump(corpus_store) == before
+
+    rebase_paths(corpus_store, f"{OLD}/overview.md", "corpus:/overview.md")
+    with pytest.raises(ValidationError, match="is one file"):
+        rebase_paths(corpus_store, "corpus:/overview.md", "/")
+
+
+def test_a_place_of_the_corpus_already_taken_refuses_the_move(corpus_store):
+    rebase_paths(corpus_store, OLD, CORPUS)
+    ingest_text(corpus_store, "Again.", source_uri=f"{OLD}/overview.md", source_type="markdown")
+    with pytest.raises(ValidationError, match="already stored"):
+        rebase_paths(corpus_store, f"{OLD}/overview.md", "corpus:/overview.md")

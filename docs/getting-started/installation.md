@@ -168,6 +168,9 @@ served artifact too (`KNOWLEDGE_BASE_EMBED_ARTIFACT_SHA256`, `_POOLING`, `_NORMA
 four), so the store records the exact ADR-0015 identity. A database from before schema v7 needs
 `knowledge-base-ingest migrate` with the unit stopped before the new image starts.
 
+The server needs no corpus. To ingest files through the image, mount the corpus folder and declare it with
+`KNOWLEDGE_BASE_CORPUS_ROOT` for that run: its files are then named by their place in it, wherever it is mounted.
+
 Maintenance commands run through the same image as the unit, with the same user namespace, both volumes (the named
 `db` volume, never the database file alone) and, for a command that embeds, the same declaration, with the unit
 stopped. The [store lock](https://github.com/dutiona/knowledge-base/blob/master/README.md#the-store-lock) enforces the stop: a writing command run while the unit

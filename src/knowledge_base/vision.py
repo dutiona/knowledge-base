@@ -26,6 +26,7 @@ import fitz
 import httpx
 from PIL import Image
 
+from .documents import document_path
 from .embeddings import Cuts, _get_ollama_url
 from .exceptions import ExtractionError, NotFoundError, ValidationError
 from .redact import scrub
@@ -1494,7 +1495,7 @@ def _resolve_paper_context(conn: sqlite3.Connection, paper_id: int) -> PaperCont
     if source_uri is None:
         raise NotFoundError(f"No source URI found for paper {paper_id}")
 
-    pdf_path = Path(source_uri)
+    pdf_path = document_path(source_uri)
     if pdf_path.suffix.lower() != ".pdf" or not pdf_path.exists():
         raise ValidationError(f"Source is not an existing PDF: {source_uri}")
 

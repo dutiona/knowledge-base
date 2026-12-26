@@ -14,6 +14,7 @@ __all__ = [
     "KnowledgeBaseError",
     "NotFoundError",
     "NotTextError",
+    "OutsideCorpusError",
     "PdfParseError",
     "RequestFloorError",
     "ValidationError",
@@ -30,6 +31,10 @@ class NotFoundError(KnowledgeBaseError):
 
 class ValidationError(KnowledgeBaseError):
     """Input parameter fails validation."""
+
+
+class OutsideCorpusError(ValidationError):
+    """A file outside the declared corpus folder (#724): nothing names it on another machine."""
 
 
 class RequestFloorError(ValidationError):
