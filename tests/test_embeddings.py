@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from knowledge_base.embeddings import (
@@ -19,6 +21,20 @@ from knowledge_base.embeddings import (
 )
 
 _OLLAMA = "http://ollama.example.test:11434"
+
+
+@pytest.fixture
+def ollama(http_requests):
+    """Answer every Ollama request with one vector per input, all ``vectors[0]`` unless a test lists more."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        vectors = http_requests.vectors
+        return httpx.Response(200, json={"embeddings": vectors if len(vectors) > 1 else vectors * len(inputs)})
+
+    http_requests.vectors = [[1.0, 0.0, 0.0]]
+    http_requests.handlers["ollama.example.test"] = answer
+    return http_requests
 
 
 @pytest.fixture(autouse=True)
@@ -38,61 +54,35 @@ class TestOllamaProvider:
         provider = OllamaProvider(_OLLAMA)
         assert isinstance(provider, EmbeddingProvider)
 
-    @patch("knowledge_base.embeddings.httpx.post")
-    def test_embed_batch(self, mock_post):
-        raw = [1.0, 0.0, 0.0]
-        mock_post.return_value = MagicMock(
-            json=lambda: {"embeddings": [raw]},
-            raise_for_status=lambda: None,
-        )
+    def test_embed_batch(self, ollama):
         provider = OllamaProvider(_OLLAMA)
         result = provider.embed(["hello"], model="bge-m3", expected_dim=3)
         assert len(result) == 1
         assert result[0] is not None
         assert len(result[0]) == 3
 
-    @patch("knowledge_base.embeddings.httpx.post")
-    def test_embed_normalizes_vectors(self, mock_post):
+    def test_embed_normalizes_vectors(self, ollama):
         # Non-unit vector — provider should L2-normalize
-        raw = [3.0, 4.0, 0.0]  # norm = 5.0
-        mock_post.return_value = MagicMock(
-            json=lambda: {"embeddings": [raw]},
-            raise_for_status=lambda: None,
-        )
+        ollama.vectors = [[3.0, 4.0, 0.0]]  # norm = 5.0
         provider = OllamaProvider(_OLLAMA)
         result = provider.embed(["hello"], model="bge-m3", expected_dim=3)
         assert result[0] is not None
         norm = math.sqrt(sum(x * x for x in result[0]))
         assert abs(norm - 1.0) < 1e-6
 
-    @patch("knowledge_base.embeddings.httpx.post")
-    def test_embed_rejects_wrong_dim(self, mock_post):
-        mock_post.return_value = MagicMock(
-            json=lambda: {"embeddings": [[0.1, 0.2]]},
-            raise_for_status=lambda: None,
-        )
+    def test_embed_rejects_wrong_dim(self, ollama):
+        ollama.vectors = [[0.1, 0.2]]
         provider = OllamaProvider(_OLLAMA)
         with pytest.raises(ValueError, match="Expected 3 dims"):
             provider.embed(["hello"], model="bge-m3", expected_dim=3)
 
-    @patch("knowledge_base.embeddings.httpx.post")
-    def test_embed_batches_large_inputs(self, mock_post):
+    def test_embed_batches_large_inputs(self, ollama):
         """Inputs > 32 texts should be batched."""
-
-        def _mock_response(*args, **kwargs):
-            n = len(kwargs.get("json", {}).get("input", []))
-            return MagicMock(
-                json=lambda: {"embeddings": [[0.1] * 3] * n},
-                raise_for_status=lambda: None,
-            )
-
-        mock_post.side_effect = _mock_response
         provider = OllamaProvider(_OLLAMA)
         texts = [f"text {i}" for i in range(50)]
         result = provider.embed(texts, model="bge-m3", expected_dim=3)
         assert len(result) == 50
-        # Should have made 2 HTTP calls (32 + 18)
-        assert mock_post.call_count == 2
+        assert [len(json.loads(request.content)["input"]) for request in ollama] == [32, 18]
 
 
 class TestGetProvider:
@@ -391,13 +381,9 @@ class TestL2Normalize:
 class TestProviderZeroNormHandling:
     """Providers must return None for embeddings that produce zero-norm vectors."""
 
-    @patch("knowledge_base.embeddings.httpx.post")
-    def test_ollama_zero_norm_returns_none(self, mock_post):
+    def test_ollama_zero_norm_returns_none(self, ollama):
         """OllamaProvider returns None for zero-norm embeddings in a batch."""
-        mock_post.return_value = MagicMock(
-            json=lambda: {"embeddings": [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]},
-            raise_for_status=lambda: None,
-        )
+        ollama.vectors = [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
         provider = OllamaProvider(_OLLAMA)
         result = provider.embed(["good", "bad", "good2"], model="bge-m3", expected_dim=3)
         assert len(result) == 3
@@ -405,13 +391,9 @@ class TestProviderZeroNormHandling:
         assert result[1] is None
         assert result[2] is not None
 
-    @patch("knowledge_base.embeddings.httpx.post")
-    def test_ollama_zero_norm_logs_warning(self, mock_post, caplog):
+    def test_ollama_zero_norm_logs_warning(self, ollama, caplog):
         """Zero-norm embeddings should log a warning with context."""
-        mock_post.return_value = MagicMock(
-            json=lambda: {"embeddings": [[0.0, 0.0, 0.0]]},
-            raise_for_status=lambda: None,
-        )
+        ollama.vectors = [[0.0, 0.0, 0.0]]
         provider = OllamaProvider(_OLLAMA)
         with caplog.at_level(logging.WARNING):
             result = provider.embed(["empty"], model="bge-m3", expected_dim=3)
@@ -423,27 +405,9 @@ class TestProviderZeroNormHandling:
 
 
 class TestOllamaBaseUrl:
-    def test_honors_configured_base_url(self):
-        from knowledge_base.embeddings import OllamaProvider
-
-        captured = {}
-
-        def _mock_post(url, **kwargs):
-            captured["url"] = url
-
-            class FakeResp:
-                def raise_for_status(self):
-                    pass
-
-                def json(self):
-                    return {"embeddings": [[1.0, 0.0, 0.0]]}
-
-            return FakeResp()
-
-        provider = OllamaProvider(base_url="http://remote-ollama:11434")
-        with patch("knowledge_base.embeddings.httpx.post", _mock_post):
-            provider.embed(["x"], model="bge-m3", expected_dim=3)
-        assert captured["url"] == "http://remote-ollama:11434/api/embed"
+    def test_honors_configured_base_url(self, ollama):
+        OllamaProvider(_OLLAMA).embed(["x"], model="bge-m3", expected_dim=3)
+        assert ollama.urls() == [f"{_OLLAMA}/api/embed"]
 
 
 class TestNoImplicitEndpoint:
