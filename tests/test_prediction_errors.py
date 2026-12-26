@@ -102,6 +102,19 @@ def test_single_mode_not_logged(tmp_path):
     assert count == 0
 
 
+def test_a_reranked_result_is_not_judged_by_the_rrf_threshold(tmp_path):
+    """Its score is the cross-encoder's, on another scale; finding nothing is still logged (#547)."""
+    from knowledge_base.prediction_errors import detect_and_log
+
+    conn = _setup_db(tmp_path)
+    cid = _insert_chunk(conn)
+    detect_and_log(conn, "reranked query", [_make_result(chunk_id=cid, score=0.01, match_type="reranked")])
+    assert conn.execute("SELECT COUNT(*) FROM prediction_errors").fetchone()[0] == 0
+
+    detect_and_log(conn, "reranked query", [])
+    assert conn.execute("SELECT error_type FROM prediction_errors").fetchone()[0] == "no_results"
+
+
 def test_no_results_logged(tmp_path):
     """Empty results are logged as no_results."""
     from knowledge_base.prediction_errors import detect_and_log
