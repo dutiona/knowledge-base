@@ -215,10 +215,10 @@ def main(argv: list[str] | None = None) -> None:
 
     server = HTTPServer((args.host, args.port), OmniParserHandler)
 
-    # Graceful shutdown on SIGTERM/SIGINT
+    # The handler interrupts serve_forever on its own thread, where server.shutdown() would wait for itself.
     def _shutdown(signum: int, _frame: object) -> None:
         logger.info("Received signal %d, shutting down", signum)
-        server.shutdown()
+        raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
@@ -235,7 +235,6 @@ def main(argv: list[str] | None = None) -> None:
 
     logger.info("Serving on %s:%d", args.host, args.port)
     server.serve_forever()
-    logger.info("Server stopped")
 
 
 if __name__ == "__main__":
