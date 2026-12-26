@@ -212,8 +212,8 @@ Each result contains:
 ## Search Deadline
 
 `search_index` answers or fails within `KNOWLEDGE_BASE_SEARCH_DEADLINE` seconds (default `10`). The keyword leg, the wait
-for the embedder's other callers, the `/tokenize` count, the embedding and the failover share that one budget. When it is
-spent the call is a tool error, never a silent keyword search, and a failed search in the query log:
+for the embedder's other callers, a long query's `/tokenize` count, the embedding and the failover share that one budget.
+When it is spent the call is a tool error, never a silent keyword search, and a failed search in the query log:
 
 - `the embedding service did not answer within 10 s; retry later, or repeat the call with a query_embedding ...`, as in
   [When the embedder is down](#when-the-embedder-is-down)

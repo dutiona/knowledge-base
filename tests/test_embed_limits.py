@@ -409,7 +409,8 @@ def test_a_backfill_reports_each_stored_chunk_it_truncates(conn, bounded_embedde
     from knowledge_base.embed_swap import backfill_space, create_space
     from knowledge_base.routes import embeddings as routes
 
-    old, _, older = _store(conn, ("/docs/old.md", LONG), ("/docs/new.md", SHORT), ("/docs/older.md", LONGER))
+    fits = f"{SHORT} " * 4  # too many bytes to go uncounted (#707)
+    old, _, older = _store(conn, ("/docs/old.md", LONG), ("/docs/new.md", fits), ("/docs/older.md", LONGER))
     create_space(conn, "alt", "Qwen/Qwen3-Embedding-0.6B", DIM)
 
     result = backfill_space(conn, "alt")
@@ -432,7 +433,7 @@ def test_a_backfill_reports_each_stored_chunk_it_truncates(conn, bounded_embedde
     assert "zqxsentinel" not in json.dumps(result)
     assert "zqxsentinel" not in tool
     counted = [json.loads(r.content)["content"] for r in http_requests if r.url.path == "/tokenize"]
-    assert counted.count(SHORT) == 1
+    assert counted.count(fits) == 1
 
 
 def test_a_resumed_backfill_still_reports_the_truncations_of_its_interrupted_run(conn, bounded_embedder, http_requests):
