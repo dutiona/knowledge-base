@@ -31,7 +31,7 @@ MEMORY_LIMIT_MB = 3072
 TIME_LIMIT_S = 600  # a slice of OCR pages can take minutes
 
 _POLL_S = 0.05
-_EXIT_GRACE_S = 5  # for a child whose memory is unreadable because it is exiting
+_EXIT_GRACE_S = 5
 _RUSAGE_INFO_V0 = 0
 _PHYS_FOOTPRINT = 9  # index in rusage_info_v0 read as uint64: a 16-byte uuid, then ri_phys_footprint is the 8th field
 
