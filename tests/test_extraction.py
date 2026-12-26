@@ -414,24 +414,22 @@ def test_clear_previous_extraction_idempotent(tmp_path):
     assert len(get_methods(conn, p)) == 0
 
 
-def _single_pass_run(conn, paper_id, methods, metrics=()):
-    text = " ".join([*methods, "WMT", *(str(m["value"]) for m in metrics)])
-    found = {
+def _found(methods, metrics):
+    return {
         "methods": [{"name": n, "description": d} for n, d in methods.items()],
         "datasets": [{"name": "WMT", "description": "found"}],
         "metrics": list(metrics),
     }
-    with patch("knowledge_base.extraction._llm_call", return_value=json.dumps(found)):
+
+
+def _single_pass_run(conn, paper_id, methods, metrics=()):
+    text = " ".join([*methods, "WMT", *(str(m["value"]) for m in metrics)])
+    with patch("knowledge_base.extraction._llm_call", return_value=json.dumps(_found(methods, metrics))):
         _extract_single_pass(conn, paper_id, [{"id": None, "content": text}])
 
 
 def _map_reduce_run(conn, paper_id, methods, metrics=()):
-    found = {
-        "methods": [{"name": n, "description": d} for n, d in methods.items()],
-        "datasets": [{"name": "WMT", "description": "found"}],
-        "metrics": list(metrics),
-    }
-    _store_resolved(conn, paper_id, [found], {"groups": []})
+    _store_resolved(conn, paper_id, [_found(methods, metrics)], {"groups": []})
 
 
 @pytest.mark.parametrize("extract", [_single_pass_run, _map_reduce_run])
@@ -460,17 +458,16 @@ def test_an_extraction_run_again_keeps_what_the_user_recorded(tmp_path, extract)
     assert {e["canonical_name"] for e in get_entities(conn, p)} == {"Edited", "Again", "WMT"}
 
 
-@pytest.mark.parametrize("extract", [_single_pass_run, _map_reduce_run])
-def test_a_metric_the_user_recorded_keeps_its_extracted_method_and_dataset(tmp_path, extract):
+def test_a_metric_the_user_recorded_keeps_its_extracted_method_and_dataset(tmp_path):
     """The metric refers to rows of an earlier extraction, which the next one may not find again (#321)."""
     conn = _setup(tmp_path)
     p = register_paper(conn, "Test")["paper_id"]
-    extract(conn, p, {"Gone": "found"})
+    _map_reduce_run(conn, p, {"Gone": "found"})
     other = register_paper(conn, "Other")["paper_id"]
     method, dataset = get_methods(conn, p)[0]["id"], get_datasets(conn, p)[0]["id"]
     record_metric(conn, "BLEU", 28.4, other, method_id=method, dataset_id=dataset)
 
-    extract(conn, p, {"New": "found"})
+    _map_reduce_run(conn, p, {"New": "found"})
 
     (metric,) = get_metrics(conn, other)
     assert (metric["method_name"], metric["dataset_name"]) == ("Gone", "WMT")

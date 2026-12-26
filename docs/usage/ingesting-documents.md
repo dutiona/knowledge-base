@@ -143,8 +143,8 @@ Element capture requires both browser rendering and a vision model to be configu
 Ingesting a page again replaces its figures by those it shows now. An image that is still there but could not be
 downloaded, captured or described keeps the figure stored for it, and `figures_failed` in the result counts these
 images: ingest the page again to replace their figures. A canvas or SVG element is recognized by its place on the page.
-The figures of a screenshot and of elements also stay when the run does not render the page, those of images absent
-from the static HTML when the rendering fails, and all of them when the run has no vision model.
+The figures only a rendering shows (a screenshot, an element, an image absent from the static HTML) also stay when the
+run does not render the page, and all of them when it has no vision model.
 
 ## Directory Ingestion
 

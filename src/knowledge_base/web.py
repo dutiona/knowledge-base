@@ -304,7 +304,6 @@ def _extract_html_images(
     base_url: str | None = None,
     *,
     extra_html_sources: list[tuple[str, str]] | None = None,
-    partial: bool = False,
     failed: list[str] | None = None,
 ) -> int:
     """Extract inline ``<img>`` tags from HTML, describe via vision, store as figure chunks.
@@ -322,11 +321,9 @@ def _extract_html_images(
     merged with the primary HTML candidates and URL-deduplicated — images
     already found in the primary HTML are not re-downloaded.
 
-    *partial* says that the page has a source this run could not read (its
-    rendering failed): an image not seen here keeps its figure.
-
     An image whose download, decoding or description fails keeps the figure stored
-    for it, and its URL is added to *failed*; the others are replaced (#702).
+    for it, and its URL is added to *failed*; the others are replaced (#702).  So
+    does an image only a rendering showed, when this run did not render the page.
 
     Returns the number of figure chunks added.  Returns 0 if vision is not
     configured or no qualifying images are found.
@@ -355,6 +352,7 @@ def _extract_html_images(
         return 0
 
     # Phase 2 (#131): merge candidates from rendered DOM (or other extra sources)
+    static_urls = {url for url, _alt in candidates}
     any_parse_failed = False
     if extra_html_sources:
         seen_urls: set[str] = {url for url, _alt in candidates}
@@ -370,11 +368,6 @@ def _extract_html_images(
     if any_parse_failed:
         # Abort: proceeding with partial candidates would delete-then-reinsert,
         # losing figures previously extracted from the failed source.
-        return 0
-
-    if not candidates:
-        if not partial:
-            _cleanup_stale_inline_images(conn, source_url)
         return 0
 
     # Cap
@@ -439,6 +432,7 @@ def _extract_html_images(
                     "source_url": source_url,
                     "vision_model": vis_model,
                     "title": fig.get("title", ""),
+                    "rendered_only": image_url not in static_urls,
                 }
                 collected.append((desc, meta))
 
@@ -450,8 +444,9 @@ def _extract_html_images(
     embeddings, cuts = _embed_with_config(conn, texts)
 
     def keep(row: sqlite3.Row) -> bool:
-        url = json.loads(row["metadata"]).get("image_url")
-        return url in failed_urls or (partial and url not in seen)
+        meta = json.loads(row["metadata"])
+        url = meta.get("image_url")
+        return url in failed_urls or (not extra_html_sources and meta.get("rendered_only", False) and url not in seen)
 
     # --- Replace the page's inline image figures (only after embeddings succeed) ---
     added, _ = _replace_figures(
@@ -940,29 +935,6 @@ def _replace_figures(
 
 
 # ---------------------------------------------------------------------------
-# Stale inline image cleanup
-# ---------------------------------------------------------------------------
-
-
-def _cleanup_stale_inline_images(conn: sqlite3.Connection, source_uri: str) -> int:
-    """Remove the orphaned inline images of *source_uri*.
-
-    Called when ``_extract_html_images`` returns 0 for a page that may have had
-    images during a previous ingestion.  Without this, stale figure chunks with
-    ``chunk_index >= _WEB_IMAGE_CHUNK_INDEX_START`` would persist indefinitely.
-
-    Returns the number of figures removed.
-    """
-    # Scoped to the inline image range, so element captures from Phase 3 stay.
-    _, removed = _replace_figures(
-        conn, source_uri, (_WEB_IMAGE_CHUNK_INDEX_START, _WEB_ELEMENT_CAPTURE_CHUNK_INDEX_START), []
-    )
-    if removed:
-        logger.info("Cleaned %d stale inline image chunks for %s", removed, source_uri)
-    return removed
-
-
-# ---------------------------------------------------------------------------
 # Fetching a tool-supplied URL under the fetch limits (#588)
 # ---------------------------------------------------------------------------
 
@@ -1073,7 +1045,7 @@ def ingest_url(
     if metadata and metadata.title:
         extracted_title = metadata.title
 
-    browser_rendered = render_failed = False
+    browser_rendered = False
     figures_extracted = 0
     failed: list[str] = []  # the images without a new description
     rendered_html_for_phase2: str | None = None
@@ -1084,7 +1056,6 @@ def ingest_url(
         browser_config = _get_browser_config(conn)
         if browser_config:
             render_result = _render_with_browser(url, browser_config)
-            render_failed = render_result is None
             if render_result:
                 try:
                     rendered_text = (
@@ -1159,7 +1130,6 @@ def ingest_url(
             source_url=source_uri,
             base_url=str(fetched.url),
             extra_html_sources=extra_sources,
-            partial=render_failed,
             failed=failed,
         )
         figures_extracted += inline_figures

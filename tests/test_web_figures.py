@@ -30,6 +30,7 @@ class _Page:
     def __init__(self, conn, http, tmp_path) -> None:
         self.conn, self.tmp_path = conn, tmp_path
         self.images: dict[str, httpx.Response | bytes] = {}
+        self.static: list[str] | None = None  # the images the HTML names, when not all
         self.text = ARTICLE
         self.answers: dict[int, str | None] = {}  # None: the call fails; "": it finds no figure
         self.rendered: dict | None = None
@@ -37,7 +38,7 @@ class _Page:
         http.handlers["img.example.test"] = self.image
 
     def html(self) -> str:
-        images = "".join(f'<img src="https://img.example.test/{name}">' for name in self.images)
+        images = "".join(f'<img src="https://img.example.test/{name}">' for name in self.static or self.images)
         return f"<html><body><article>{self.text}{images}</article></body></html>"
 
     def image(self, request: httpx.Request) -> httpx.Response:
@@ -185,18 +186,23 @@ def test_an_element_whose_screenshot_fails_keeps_its_place(tmp_path):
     assert [(c["tag"], (tmp_path / c["file"]).exists()) for c in captures] == [("canvas", False), ("svg", True)]
 
 
-def test_images_only_the_rendering_shows_stay_when_it_fails(page):
-    """The static HTML does not name them, which says nothing of the page."""
-    page.answers = {300: "static", 400: "injected by a script"}
-    page.images = {"a.png": _png(300), "b.png": _png(400)}
+@pytest.mark.parametrize("why", ["it fails", "it is not needed"])
+def test_images_only_the_rendering_shows_stay_without_it(page, why):
+    """The static HTML does not name them, which says nothing of the page; it does of its own images."""
+    page.answers = {300: "static", 350: "static, since removed", 400: "injected by a script"}
+    page.images = {"a.png": _png(300), "gone.png": _png(350)}
     page.render()
-    page.rendered["html"] = page.html()
+    page.rendered["html"] = page.html().replace("</article>", '<img src="https://img.example.test/b.png"></article>')
+    page.images["b.png"] = _png(400)
+    page.static = ["a.png", "gone.png"]
     page.ingest()
-    assert page.figures() == ["injected by a script", "static"]
+    assert page.figures() == ["injected by a script", "static", "static, since removed"]
 
-    del page.images["b.png"]
+    page.static = ["a.png"]
     page.answers[300] = "static, again"
     page.rendered = None
+    if why == "it is not needed":
+        page.text = ARTICLE
     page.ingest()
 
     assert page.figures() == ["injected by a script", "static, again"]
