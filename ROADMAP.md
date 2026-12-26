@@ -5,11 +5,9 @@
 249 issues total (104 open, 145 closed) across 8 workstreams. This document
 establishes priority, ordering, dependency chains, and parallelism opportunities.
 
-> **Live tracker:** day-to-day status lives in the GitHub Projects (KB — Main,
-> Critical Path to Phase 4, Bug & Security Triage, Research & Eval), not here.
-> This file is the dependency-graph narrative; the Projects are the live board.
-> The roadmap **Phase** column maps 1:1 to the Project **Phase** field
-> (2.5c, 3A–3I, 4, 4+, Deferred). Label taxonomy & workflow:
+> **Live tracker:** day-to-day status lives in the open issues, not here. This file
+> is the dependency-graph narrative. The four GitHub project boards are not used at
+> present (2026-12-26). Label taxonomy & workflow:
 > `docs/design/project-management.md`.
 
 > **Gap Analysis Integration (2026-03-31):** Seven new Phase 3 issues and five

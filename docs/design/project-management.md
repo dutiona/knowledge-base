@@ -1,5 +1,7 @@
 # Knowledge-Base Project Management Design
 
+> **2026-12-26:** the four project boards described here are not used at present. The labels are; live status is in the open issues.
+
 > **Status: PROPOSAL — awaiting final validation.** Adapted from `dutiona/reify`
 > and `Corely-Cycle/coraly-cycle`, tailored to knowledge-base's ROADMAP and
 > module structure. Once validated, a `/super-plan` turns this into actionable
@@ -182,7 +184,7 @@ board sort/group. Keep them in sync (a triage discipline, enforced in
 
 ### 3.1 `KB — Main` (every open issue)
 
-The daily driver. Auto-populated. Custom fields:
+The daily driver. Custom fields:
 
 | Field        | Type          | Options                                                                                             |
 | ------------ | ------------- | --------------------------------------------------------------------------------------------------- |
@@ -214,7 +216,7 @@ priority (107 + 80 + 262)**. Members:
 
 Manually curated (matches reify). Same Status/Priority/Phase fields as Main.
 
-### 3.3 `KB — Bug & Security Triage` (auto-populated by label)
+### 3.3 `KB — Bug & Security Triage` (by label)
 
 `type:bug` + `type:security` + super-qa findings. Severity-ordered. Immediately
 useful — KB has a large super-qa backlog (#181, #199–#233, #297, #298, #309,
@@ -228,7 +230,7 @@ useful — KB has a large super-qa backlog (#181, #199–#233, #297, #298, #309,
 > these mirror — they do not share — Main's; the **labels stay the source of
 > truth**.
 
-### 3.4 `KB — Research & Eval` (auto-populated by label) — **accepted**
+### 3.4 `KB — Research & Eval` (by label) — **accepted**
 
 `type:research` + `type:eval`. KB carries an unusually large research/eval
 workload that deserves its own surface (the coraly analog of its V1/Ederra
@@ -247,7 +249,7 @@ sortable-fields note there).
 > **Why a board, not just a filter:** these items have a different cadence
 > (deliverable = numbers or an ADR, not a merged feature) and often run in
 > parallel with feature work. A dedicated board keeps them from cluttering the
-> Main kanban while staying visible. Auto-populated, so zero upkeep.
+> Main kanban while staying visible.
 
 ---
 
@@ -292,66 +294,13 @@ deliberately split:
 
 ## 5. Automation (`.github/workflows/`)
 
-### 5.1 `add-to-project.yml` (replicate reify, adapted — now 3 jobs)
+### 5.1 `add-to-project.yml` — removed
 
-```yaml
-name: Auto-add to project
-on:
-  issues:
-    types: [opened, reopened, labeled]
-  pull_request:
-    types: [opened, labeled]
-jobs:
-  add-to-main:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/add-to-project@v1
-        with:
-          project-url: https://github.com/users/dutiona/projects/<MAIN_N>
-          github-token: ${{ secrets.KB_PROJECT_TOKEN }}
-  add-to-triage:
-    runs-on: ubuntu-latest
-    if: >-
-      (github.event_name == 'issues' &&
-        (contains(github.event.issue.labels.*.name, 'type:bug') ||
-         contains(github.event.issue.labels.*.name, 'type:security'))) ||
-      (github.event_name == 'pull_request' &&
-        (contains(github.event.pull_request.labels.*.name, 'type:bug') ||
-         contains(github.event.pull_request.labels.*.name, 'type:security')))
-    steps:
-      - uses: actions/add-to-project@v1
-        with:
-          project-url: https://github.com/users/dutiona/projects/<TRIAGE_N>
-          github-token: ${{ secrets.KB_PROJECT_TOKEN }}
-  add-to-research-eval:
-    runs-on: ubuntu-latest
-    if: >-
-      (github.event_name == 'issues' &&
-        (contains(github.event.issue.labels.*.name, 'type:research') ||
-         contains(github.event.issue.labels.*.name, 'type:eval'))) ||
-      (github.event_name == 'pull_request' &&
-        (contains(github.event.pull_request.labels.*.name, 'type:research') ||
-         contains(github.event.pull_request.labels.*.name, 'type:eval')))
-    steps:
-      - uses: actions/add-to-project@v1
-        with:
-          project-url: https://github.com/users/dutiona/projects/<RESEARCH_N>
-          github-token: ${{ secrets.KB_PROJECT_TOKEN }}
-```
-
-> **Event-aware conditions (per PR #365 review):** `github.event.issue` is null
-> on `pull_request` events, so the triage/research jobs branch on
-> `github.event_name` and read `github.event.pull_request.labels` for PRs. The
-> `labeled` trigger ensures items route when a `type:` label is applied _after_
-> creation (the common triage flow), not only at open. `add-to-project` is
-> idempotent, so the extra `labeled`/`reopened` runs are safe no-ops.
-
-> **Out-of-band setup (manual, like coraly's `deploy:prod`):** the Action needs
-> a **classic PAT** with **`repo` + `project`** scope, stored as repo secret
-> **`KB_PROJECT_TOKEN`**. The default `GITHUB_TOKEN` _cannot_ write to
-> user-level Projects v2 — without this secret the workflow 403s on the first
-> issue. (Your interactive `gh` token already has `project` scope, which is why
-> `gh project list` worked — but Actions uses a different token.)
+A workflow with three jobs was to add new issues and PRs to the Main, Triage and
+Research & Eval boards. It needed a classic PAT with `repo` + `project` scope as
+the repository secret `KB_PROJECT_TOKEN`; the repository has none, and every run
+failed. It was removed on 2026-12-26 (#519): new issues and PRs are not added to a
+board automatically.
 
 Critical Path board is **manual** (no auto-job), matching reify.
 

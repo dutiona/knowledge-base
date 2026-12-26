@@ -6,12 +6,14 @@ system. Design: [../../docs/design/project-management.md](../../docs/design/proj
 Every mutating script supports **`--dry-run`** (print intended `gh` calls,
 change nothing) and is safe to re-run.
 
+**2026-12-26:** the project boards are not used at present; the label scripts are.
+
 ## Order
 
 ```bash
 utils/scripts/sync-labels.sh    --dry-run   # then without --dry-run to apply
 utils/scripts/setup-projects.sh --dry-run   # then apply → writes utils/scripts/.pm-ids.env
-# (USER: build views, add "In Review" to Status, set KB_PROJECT_TOKEN — see below)
+# (USER: build views, add "In Review" to Status — see below)
 utils/scripts/gen-mapping.sh                 # read-only → utils/scripts/mapping.tsv
 #   ⛔ review/approve mapping.tsv (resolve every ⚠ row) before the next step
 utils/scripts/migrate-issues.sh --dry-run    # then apply
@@ -40,8 +42,3 @@ not human-readable names.
    (between _In Progress_ and _Done_). `gh` has no `field-edit`.
 2. **Views/boards** — build per the saved-views spec in `../../docs/design/project-management.md`. `gh` has no
    `view-create`.
-3. **PAT** — classic token, scopes `repo` + `project`:
-   `gh secret set KB_PROJECT_TOKEN -R dutiona/knowledge-base`. The workflow
-   `add-to-project.yml` is inert until this exists.
-4. **Fill workflow project numbers** — replace `MAIN_NUMBER` / `TRIAGE_NUMBER` /
-   `RESEARCH_NUMBER` in `.github/workflows/add-to-project.yml` from `.pm-ids.env`.

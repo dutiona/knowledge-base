@@ -87,8 +87,8 @@ Title format `type(area): description`. Every issue carries **exactly one
 research · eval · security · epic · plan) and **one `area:`** (ingest · search ·
 embeddings · extraction · vision · papers · db · mcp · infra · integration ·
 docs). Additive: `priority:{critical,high,medium,low}`, `severity:*` (super-qa
-only), `status:{blocked,needs-design}`, `super-qa`. Deferral = Project **Phase**
-field value `Deferred`, not a label. New issues/PRs auto-add to GitHub Projects.
+only), `status:{blocked,needs-design}`, `super-qa`. Deferral has no label:
+say it in a comment on the issue. The GitHub project boards are not used at present.
 Full scheme: `docs/design/project-management.md`; scripts in `utils/scripts/`.
 
 ## Deep-Dive Docs
