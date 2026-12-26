@@ -1025,7 +1025,9 @@ _FIGURE_VISION_PROMPT = _build_figure_vision_prompt()
 def _vision_call(
     image_b64: str, prompt: str, *, base_url: str, model: str, floor: bool, allow_loopback: bool
 ) -> list[dict]:
-    """Send an image to a vision model and return validated figure dicts.
+    """Send an image to a vision model and return validated figure dicts: none when it sees none.
+
+    An answer that names figures without one valid one is a failed call, so it cannot remove stored figures.
 
     Takes the ``_get_vision_config`` values as plain arguments (not conn) for thread safety
     with ThreadPoolExecutor. A stored URL (``floor``) is floored and pinned on the request (#572).
@@ -1082,7 +1084,10 @@ def _vision_call(
     if not isinstance(parsed, list):
         raise ValueError(f"Vision model returned {type(parsed).__name__}, expected list")
 
-    return [v for obj in parsed if isinstance(obj, dict) and (v := _validate_figure(obj)) is not None]
+    figures = [v for obj in parsed if isinstance(obj, dict) and (v := _validate_figure(obj)) is not None]
+    if parsed and not figures:
+        raise ValueError(f"Vision model returned no valid figure among {len(parsed)}")
+    return figures
 
 
 # ---------------------------------------------------------------------------
