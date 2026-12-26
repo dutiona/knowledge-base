@@ -288,15 +288,23 @@ class _DeadlineBackend(httpcore.NetworkBackend):
         self._backend.sleep(seconds)
 
 
+def _install_deadline(transport: httpx.BaseTransport) -> None:
+    """Put the deadline-aware backend in *transport*'s connection pool: httpx takes no network backend.
+
+    A release that stops building on these attributes must fail here, not leave the deadline silently unenforced.
+    """
+    pool = getattr(transport, "_pool", None)
+    if not isinstance(pool, httpcore.ConnectionPool) or not hasattr(pool, "_network_backend"):
+        raise RuntimeError("httpx's transport no longer has a _pool with a _network_backend: no deadline to install")
+    pool._network_backend = _DeadlineBackend()
+
+
 def bound_by_deadline(client: httpx.Client) -> httpx.Client:
     """*client*, its direct connections bounded by the enclosing :func:`egress_deadline`; unchanged outside one (#675).
 
-    Only the pool's backend is replaced: a client built on another transport would drop the environment's proxies.
+    Built on a transport of ours instead, the client would drop the environment's proxies.
     """
-    pool = getattr(client._transport, "_pool", None)
-    if not isinstance(pool, httpcore.ConnectionPool) or not hasattr(pool, "_network_backend"):
-        raise RuntimeError("httpx.Client no longer has a _pool with a _network_backend: no deadline can be installed")
-    pool._network_backend = _DeadlineBackend()
+    _install_deadline(client._transport)
     return client
 
 
@@ -313,20 +321,8 @@ class _PinnedTransport(httpx.BaseTransport):
         self._allow_loopback = allow_loopback
         # The inner pool is keyed by address: a kept-alive connection could carry one name's request over a
         # TLS session verified for another name on the same address, so no connection is ever reused.
-        ssl_context = httpx.create_ssl_context()
-        self._inner = httpx.HTTPTransport(verify=ssl_context)
-        # httpx takes no network backend, so its pool is rebuilt on the deadline-aware one, with the values
-        # httpx.Limits(max_keepalive_connections=0) gave. A release that stops building on _pool must fail here,
-        # not leave the deadline silently unenforced.
-        if not isinstance(getattr(self._inner, "_pool", None), httpcore.ConnectionPool):
-            raise RuntimeError("httpx.HTTPTransport no longer has a _pool: the fetch deadline cannot be installed")
-        self._inner._pool = httpcore.ConnectionPool(
-            ssl_context=ssl_context,
-            max_connections=None,
-            max_keepalive_connections=0,
-            keepalive_expiry=5.0,
-            network_backend=_DeadlineBackend(),
-        )
+        self._inner = httpx.HTTPTransport(limits=httpx.Limits(max_keepalive_connections=0))
+        _install_deadline(self._inner)
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.scheme not in ("http", "https"):
