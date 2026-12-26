@@ -121,9 +121,8 @@ Read these when the task touches the corresponding area:
 
 ## Roadmap
 
-`ROADMAP.md` is the dependency-graph narrative (phases, ordering, parallelism).
-**The open issues are the live tracker** — see Project Management below. Currently
-in Phase 3 (intelligence, integration & search refinement).
+`ROADMAP.md` gives the order of the work, a mirror of the master epic #471.
+**The open issues are the live tracker** — see Project Management below.
 
 ## Project Management
 
@@ -155,8 +154,8 @@ e.g. `feat(search): query-type classifier`.
 > Deferral is **not** a priority and has no label: say it in a comment on the issue.
 
 **Epics:** reserve `type:epic` + native sub-issues for large decomposable
-features (e.g. #107 code indexing, #124 build/serve). Roadmap _phase_ grouping
-is in `ROADMAP.md`, not epics. Link a child to its epic via GraphQL:
+features (e.g. #107 code indexing, #124 build/serve). The order
+of the work is in `ROADMAP.md`, not in epics. Link a child to its epic via GraphQL:
 
 ```bash
 PARENT=$(gh api graphql -f query='{ repository(owner:"dutiona",name:"knowledge-base"){ issue(number:EPIC){ id }}}' --jq '.data.repository.issue.id')

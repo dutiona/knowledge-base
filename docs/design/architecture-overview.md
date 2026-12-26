@@ -113,15 +113,14 @@ flowchart TD
 flowchart TD
     Query["Query string"] --> Mode{"Mode?"}
 
-    Mode -->|hybrid / fts| FTS["FTS5 BM25<br/>chunks_fts MATCH"]
-    Mode -->|hybrid / vec| Vec["Embed query<br/>→ chunks_vec MATCH"]
+    Mode -->|hybrid / fts| FTS["FTS5 BM25<br/>chunks_fts MATCH<br/>source_type, chunk_strategy"]
+    Mode -->|hybrid / vec| Vec["Embed query<br/>→ chunks_vec MATCH<br/>source_type, chunk_strategy"]
 
     FTS --> RRF["RRF merge<br/>k=60"]
     Vec --> RRF
 
     RRF --> TopK["Take top-k"]
-    TopK --> Filter{"source_type<br/>filter?"}
-    Filter --> Fetch["Fetch chunk details<br/>from chunks table"]
+    TopK --> Fetch["Fetch chunk details<br/>from chunks table"]
     Fetch --> Results["SearchResult list<br/>(chunk_id, content, score,<br/>source_type, source_uri,<br/>chunk_index, match_type, also_in)"]
 ```
 
