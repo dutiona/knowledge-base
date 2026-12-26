@@ -333,7 +333,7 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 { "paper_id": 1 }
 ```
 
-When `source_uri` is provided and `skip_auto_relate` is false (default), an `auto_relate` background job is automatically scheduled.
+When `source_uri` is provided and `skip_auto_relate` is false (default), an `auto_relate` background job is automatically scheduled. It creates nothing while the scan is off, the default.
 
 ### get_paper_tool
 
@@ -429,7 +429,8 @@ Suggest citation relationships by matching DOIs, title words, and author+year in
 
 ### scan_relationships
 
-Scan for embedding-similarity relationships between papers. Submits `auto_relate` background jobs.
+Scan for embedding-similarity relationships between papers. Submits `auto_relate` background jobs. Off by default: see
+[Auto-Relationship Discovery](../usage/auto-relationships.md).
 
 | Parameter  | Type          | Required | Default | Description                                             |
 | ---------- | ------------- | -------- | ------- | ------------------------------------------------------- |
@@ -442,6 +443,8 @@ Scan for embedding-similarity relationships between papers. Submits `auto_relate
 { "job_id": 42 }
 // Full scan
 { "jobs_submitted": 15 }
+// Off, the default: nothing is submitted
+{ "status": "disabled", "reason": "..." }
 ```
 
 See [Auto-Relationship Discovery](../usage/auto-relationships.md) for algorithm details.

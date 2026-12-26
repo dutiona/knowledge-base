@@ -35,6 +35,8 @@ def conn(tmp_path):
     c.execute("INSERT INTO config (key, value) VALUES ('embed_dim', ?)", (str(_DIM),))
     c.commit()
     init_schema(c)
+    c.execute("INSERT INTO config (key, value) VALUES ('auto_relate_enabled', 'true')")
+    c.commit()
     return c
 
 
@@ -658,3 +660,25 @@ def test_identical_embeddings_relate_with_confidence_one(conn):
 
     assert auto_relate(conn, first)["relationships_created"] == 1
     assert conn.execute("SELECT confidence FROM relationships").fetchone()[0] == 1.0
+
+
+@pytest.mark.parametrize("value", [None, "false", "1"], ids=["no row", "false", "not true"])
+def test_the_scan_is_off_unless_the_config_says_true(conn, value):
+    """Its cutoff is on a biased cosine (#181): no link is made, by a queued job or by the tool."""
+    from unittest.mock import patch
+
+    from knowledge_base.auto_relate import auto_relate
+    from knowledge_base.routes.papers import scan_relationships
+
+    conn.execute("DELETE FROM config WHERE key = 'auto_relate_enabled'")
+    if value is not None:
+        conn.execute("INSERT INTO config (key, value) VALUES ('auto_relate_enabled', ?)", (value,))
+    first, _ = _paper_with_chunks(conn, "A", "/a.pdf", [_VEC_A])
+    _paper_with_chunks(conn, "B", "/b.pdf", [_VEC_A])
+
+    assert auto_relate(conn, first) == {"status": "disabled", "relationships_created": 0}
+    with patch("knowledge_base.routes.papers._get_conn", return_value=conn):
+        for answer in (scan_relationships(), scan_relationships(paper_id=first)):
+            assert json.loads(answer)["status"] == "disabled"
+    assert conn.execute("SELECT COUNT(*) FROM relationships").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0

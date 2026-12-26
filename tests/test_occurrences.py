@@ -522,6 +522,7 @@ def test_papers_sharing_one_footer_are_still_compared(store):
         for text in ("the publisher's footer", *([own] if own else [])):
             ingest_text(store, text, source_uri=uri, source_type="pdf")
         papers.append(register_paper(store, uri, source_uri=uri)["paper_id"])
+    store.execute("INSERT INTO config (key, value) VALUES ('auto_relate_enabled', 'true')")
 
     assert auto_relate(store, papers[0]) == {"relationships_created": 1, "papers_compared": 1, "papers_skipped": 1}
     evidence = store.execute("SELECT evidence_chunk_id FROM relationships").fetchone()[0]

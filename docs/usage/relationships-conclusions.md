@@ -15,7 +15,7 @@ Eight typed edges connect papers:
 | `implements`  | Provides an implementation of the target paper      |
 | `similar`     | Content similarity via embeddings (auto-discovered) |
 
-The first seven types are manually assigned. `similar` is auto-discovered via chunk embedding cosine similarity -- see [Auto-Relationship Discovery](auto-relationships.md) for details.
+The first seven types are manually assigned. `similar` is auto-discovered via chunk embedding cosine similarity, off by default -- see [Auto-Relationship Discovery](auto-relationships.md) for details.
 
 ## Adding Relationships
 
