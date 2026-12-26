@@ -228,8 +228,11 @@ The way back is the same command with its arguments swapped, and it works while 
 goes back to. Documents ingested under the new name meanwhile move back too. Each folder summary keeps its text and
 vector, and is rebuilt once at the folder's next ingest.
 
-**A store with both kinds of names.** An older install does not know `corpus:/` names and adds absolute ones, so upgrade
-every install that ingests into the store before you rename it. If it happened, every ingest of a file is refused until
+**Upgrade every install first.** An install older than v0.2.0-rc.7 does not know `corpus:/` names. It can serve and search a
+renamed store, but run no command of it that works on files there: `ingest` adds absolute names, and `remove` deletes a
+document whose file is still in place.
+
+**A store with both kinds of names.** If an older install added absolute names all the same, every ingest of a file is refused until
 the absolute names are gone. For each document that has one:
 
 1. Give it its place: `rebase-paths <its absolute name> corpus:/<its place>`. Nothing is lost.
