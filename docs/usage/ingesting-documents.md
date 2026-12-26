@@ -220,9 +220,7 @@ it. It embeds nothing, so it needs no embedding declaration, and prints
 
 A file document is removed only once its file is gone, deleted or moved; while the file exists, `remove` refuses and
 `reingest` replaces it. A binary file stored before `ingest` refused such files is refused by `reingest` too: move the
-file away, then remove its document. Removing a file document also drops its folder's summary, so the folder's other documents lose
-their folder boost in ranking until the folder's next ingest or reingest, or `redact --rewrite`, rebuilds it; `remove`
-still embeds nothing. For a moved file, ingest the new path and remove the old one, in either order. A registered paper's file that moved is moved with
+file away, then remove its document. For a moved file, ingest the new path and remove the old one, in either order. A registered paper's file that moved is moved with
 `relocate_paper_tool` instead, which keeps its chunks, also when the new path was already ingested; after a `remove`, a relocation moves only the paper's record.
 
 What stays: papers keep their metadata and their recorded path (an abstract link to a removed chunk becomes empty),

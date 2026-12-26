@@ -145,7 +145,7 @@ establishes priority, ordering, dependency chains, and parallelism opportunities
 | 228 | routes/ 46 tool functions untested                       | Foundation  | 2.5c  |                                                   |
 | 229 | \_validate_bib_path -- zero tests (security)             | Papers      | 2.5c  |                                                   |
 | 230 | \_cluster_bboxes -- zero tests                           | Vision      | 2.5c  |                                                   |
-| 231 | \_folder_boost -- zero tests                             | Search      | 2.5c  |                                                   |
+| 231 | \_folder_boost -- zero tests                             | Search      | 2.5c  | no subject left: #713 removes the boost           |
 | 232 | low findings (55)                                        | Mixed       | 2.5c  |                                                   |
 | 233 | info findings (30)                                       | Mixed       | 2.5c  |                                                   |
 | 297 | perf: pre-extract paper ID markers in sync_bibtex        | Papers      | 2.5c  |                                                   |

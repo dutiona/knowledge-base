@@ -1,8 +1,6 @@
-"""The golden set's harness (#250): open the pinned snapshot, replay the questions, in the store's variants.
+"""The golden set's harness (#250): open the pinned snapshot and replay the questions.
 
-It returns ranks and computes no metric (``scores.py`` does). An ablation is never a second ranking path: "boost off"
-is ``search(folder_boost=False)``, "outside the folders" the same call once documents are renamed, inside a transaction
-that is rolled back.
+It returns ranks and computes no metric (``scores.py`` does).
 
 Every output names a passage by its hash, and a document only when it is in ``golden.PUBLIC_FOLDERS``.
 """
@@ -19,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from knowledge_base.db import get_connection, rename_document, require_active_space, space_query_instruction
+from knowledge_base.db import get_connection, require_active_space, space_query_instruction
 from knowledge_base.search import search
-from knowledge_base.utils import compute_file_hash, content_hash
+from knowledge_base.utils import compute_file_hash
 
 from . import golden
 
@@ -29,14 +27,7 @@ BASELINE = golden.FIXTURES / "golden_baseline.json"
 TOP_K = 20
 _README = "tests/memarchbench/fixtures/README.md"
 NO_SNAPSHOT = f"the corpus snapshot is not on this machine: {_README} says where it is placed"
-#: variant -> (file documents moved outside the folders, the folder boost applied). Without the boost a search does
-#: not read where a document is, so one run without it serves both arrangements.
-VARIANTS = {
-    "corpus": (False, True),
-    "corpus_no_boost": (False, False),
-    "half_moved": (True, True),
-}
-RUNS = [f"{variant}/{mode}" for variant in VARIANTS for mode in ("vec", "hybrid")] + ["corpus/fts"]
+RUNS = ["corpus/vec", "corpus/hybrid", "corpus/fts"]
 _WORD = re.compile(r"[^\W_]+")
 
 Vectors = tuple[dict, dict[str, list[float]]]
@@ -73,24 +64,6 @@ def open_snapshot(path: Path, sha256: str) -> sqlite3.Connection:
     return copy
 
 
-def moves(key: str) -> bool:
-    """Whether ``half_moved`` moves the file document *key* out of its folder: a fixed half, blind to the questions."""
-    return int(content_hash(key), 16) % 2 == 0
-
-
-def _move_half(conn: sqlite3.Connection) -> None:
-    """Move the file documents that ``moves`` names outside the folders; the caller rolls back.
-
-    Each keeps its whole path in its new name, so two files of one name under two roots stay two documents.
-    """
-    uris = [
-        uri for (uri,) in conn.execute("SELECT DISTINCT source_uri FROM chunk_occurrences WHERE source_uri LIKE '/%'")
-    ]
-    for uri in uris:
-        if moves(golden.doc_key(uri)):
-            rename_document(conn, uri, f"content://moved{uri}")
-
-
 def _vector(question: golden.Question, instruction: str, vectors: Vectors) -> list[float]:
     try:
         return vectors[1][golden.vector_key(instruction, question.query)]
@@ -106,25 +79,12 @@ def _hits(
     """For each run and question: the run's name, the question's id and its ``TOP_K`` hits, best first."""
     instruction = space_query_instruction(require_active_space(conn))
     wanted = {question.id: _vector(question, instruction, vectors) for question in questions}
-    conn.rollback()
-    for name, (moved, boost) in VARIANTS.items():
-        if moved:
-            _move_half(conn)
-        try:
-            for mode in ("vec", "hybrid", "fts"):
-                if f"{name}/{mode}" not in RUNS:
-                    continue  # fts sees no folder: it is the same in every variant
-                for question in questions:
-                    given = {}  # fts searches no vector, and refuses one
-                    if mode != "fts":
-                        given = {"query_embedding": wanted[question.id], "query_embedding_identity": vectors[0]}
-                    yield (
-                        f"{name}/{mode}",
-                        question.id,
-                        search(conn, question.query, mode=mode, top_k=TOP_K, folder_boost=boost, **given),
-                    )
-        finally:
-            conn.rollback()
+    for mode in ("vec", "hybrid", "fts"):
+        for question in questions:
+            given = {}  # fts searches no vector, and refuses one
+            if mode != "fts":
+                given = {"query_embedding": wanted[question.id], "query_embedding_identity": vectors[0]}
+            yield f"corpus/{mode}", question.id, search(conn, question.query, mode=mode, top_k=TOP_K, **given)
 
 
 def _judged(conn: sqlite3.Connection, questions: list[golden.Question]) -> dict[int, str]:

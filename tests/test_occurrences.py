@@ -437,21 +437,6 @@ def test_a_hit_names_every_document_that_holds_it(store):
     assert "also_in" not in own
 
 
-@pytest.mark.usefixtures("query_vector")
-def test_a_passage_in_two_boosted_folders_is_boosted_once(store, tmp_path):
-    from knowledge_base.search import FOLDER_BOOST_FACTOR, RRF_K
-
-    for folder in ("one", "two"):
-        path = tmp_path / folder / "a.md"
-        path.parent.mkdir()
-        path.write_text(SHARED)
-        ingest_file(store, path)
-    assert store.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 2
-
-    (hit,) = search(store, "opening", mode="hybrid")
-    assert hit.score == pytest.approx(2 / (RRF_K + 1) * FOLDER_BOOST_FACTOR)
-
-
 # --- every other reader, and moves ------------------------------------------------
 
 
