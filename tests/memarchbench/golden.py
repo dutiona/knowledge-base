@@ -6,11 +6,21 @@ how the vectors are made are described in ``fixtures/README.md``.
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 import re
+import sqlite3
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from knowledge_base import settings
+from knowledge_base.db import require_active_space, space_query_instruction
+from knowledge_base.embed_swap import declared_provider_config, space_embedder
+from knowledge_base.embeddings import embed_query
+from knowledge_base.search import search
+from knowledge_base.utils import content_hash, serialize_f32
 
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN_SET = FIXTURES / "golden_queries.jsonl"
@@ -156,3 +166,106 @@ def load_questions(path: Path = GOLDEN_SET) -> list[Question]:
     if faults:
         raise ValueError("\n".join(faults))
     return questions
+
+
+# --- Query vectors ---------------------------------------------------------------------------------------------------
+
+
+def vector_key(instruction: str, query: str) -> str:
+    """The key of a query's vector: the hash of the embedder's exact input, so an edited question or a changed
+    instruction finds no vector."""
+    return content_hash(instruction + query)
+
+
+def load_vectors(path: Path = VECTORS) -> tuple[dict, dict[str, list[float]]]:
+    """The identity the vectors were made under, and each vector by its key."""
+    header, *lines = path.read_text().splitlines()
+    vectors = {}
+    for line in lines:
+        row = json.loads(line)
+        raw = base64.b64decode(row["f32"])
+        vectors[row["key"]] = list(struct.unpack(f"{len(raw) // 4}f", raw))
+    return json.loads(header)["identity"], vectors
+
+
+def _round_trip(vector: list[float]) -> list[float]:
+    raw = serialize_f32(vector)
+    return list(struct.unpack(f"{len(raw) // 4}f", raw))
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b, strict=True)) / (math.hypot(*a) * math.hypot(*b))
+
+
+def _prove_the_embedder(conn: sqlite3.Connection, space) -> None:
+    """Refuse an embedder that does not reproduce what the store holds: a declared identity is only a claim.
+
+    Three passages of public documents are embedded again and compared with their stored vectors.
+    """
+    held = (
+        "SELECT c.id, c.content, o.source_uri FROM chunks c JOIN chunk_occurrences o ON o.chunk_id = c.id ORDER BY c.id"
+    )
+    stored_vector = f"SELECT embedding FROM [{space['table_name']}] WHERE rowid = ?"  # noqa: S608  # the store's own table
+    passages: list[tuple[sqlite3.Row, list[float]]] = []
+    for row in conn.execute(held):
+        if not _is_public(doc_key(row["source_uri"])) or row["id"] in [passage["id"] for passage, _ in passages]:
+            continue
+        if blob := conn.execute(stored_vector, (row["id"],)).fetchone():
+            passages.append((row, list(struct.unpack(f"{len(blob[0]) // 4}f", blob[0]))))
+        if len(passages) == 3:
+            break
+    vectors, _cuts = space_embedder(conn, space)([row["content"] for row, _ in passages])
+    for (row, stored), vector in zip(passages, vectors, strict=True):
+        if vector is None or _cosine(vector, stored) < _SAME_EMBEDDER:
+            raise ValueError(
+                f"the embedder does not reproduce the store's vector of passage {content_hash(row['content'])}:"
+                " it is not the one the snapshot was built with"
+            )
+
+
+def embed_missing(conn: sqlite3.Connection, questions: list[Question], path: Path = VECTORS) -> int:
+    """Embed the questions of *questions* that have no vector in *path*, and drop the vectors no question has.
+
+    The one function that needs the embedder. The identity it records is the run's own declaration, never the store's
+    row. Before it writes, the embedder must reproduce three stored passages, and each new vector must search as the
+    live query does in ``vec`` and ``hybrid``: a wrong query input would otherwise be recorded as the baseline.
+    Returns how many questions it embedded.
+    """
+    space = require_active_space(conn)
+    instruction = space_query_instruction(space)
+    identity = settings.declared_identity(settings.load_embed_settings())
+    kept: dict[str, list[float]] = {}
+    if path.exists():
+        recorded, stored = load_vectors(path)
+        if recorded == identity:
+            kept = stored
+    keys = {question.id: vector_key(instruction, question.query) for question in questions}
+    missing = [question for question in questions if keys[question.id] not in kept]
+    if missing:
+        _prove_the_embedder(conn, space)
+        config = declared_provider_config(conn, space)
+        for question in missing:
+            vector = embed_query(
+                question.query,
+                instruction=instruction,
+                model=space["model"],
+                expected_dim=space["matryoshka_base_dim"] or space["dim"],
+                _provider_cfg=config,
+            )
+            if vector is None:
+                raise ValueError(f"{question.id}: the embedder returned no usable vector")
+            vector = _round_trip(vector)
+            for mode in ("vec", "hybrid"):
+                live = [hit.chunk_id for hit in search(conn, question.query, mode=mode, top_k=20)]
+                replayed = search(
+                    conn, question.query, mode=mode, top_k=20, query_embedding=vector, query_embedding_identity=identity
+                )
+                if [hit.chunk_id for hit in replayed] != live:
+                    raise ValueError(f"{question.id}: its vector does not search as the live query does in {mode}")
+            kept[keys[question.id]] = vector
+    if missing or set(kept) != set(keys.values()):
+        lines = [json.dumps({"identity": identity}, sort_keys=True)]
+        for key in dict.fromkeys(keys.values()):
+            lines.append(json.dumps({"key": key, "f32": base64.b64encode(serialize_f32(kept[key])).decode()}))
+        path.write_text("\n".join(lines) + "\n")
+    return len(missing)
