@@ -15,7 +15,7 @@ Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, rec
 
 **0 of 24 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
-24 scored questions; 5 of them have no passage that states the answer, and score 0.
+24 scored questions; for 5 of them no passage states the whole answer, so their Coverage is 0.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -46,7 +46,9 @@ in part (grade 1). Every search asks for 20 results.
 - **The legs**: `fts` is the keyword search alone, `vec` the vector search alone, `hybrid` their fusion, which
   `search_index` runs by default.
 - **The folder boost table** compares each search with and without [the folder boost](../usage/searching.md), on the
-  corpus as it is and on a copy where a fixed half of the file documents has been moved outside the folders. A
+  corpus as it is and on a copy where a fixed half of the file documents has been moved outside the folders. Without
+  the boost a search does not read where a document is, so one run without it serves both: the rows of the moved half
+  compare the moved copy with the boost against that run, and a test pins that moving alone changes no rank. A
   question is *lost with the boost* when its answer is in the first 10 without the boost and not with it, *gained* in
   the reverse case; the last column is the mean change of nDCG@10 with its 95% bootstrap interval.
 

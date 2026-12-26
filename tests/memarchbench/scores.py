@@ -19,6 +19,12 @@ class Score:
     mrr: float  # the first grade-2 passage, 0 beyond the ranks recorded
 
 
+def missed(question: golden.Question) -> bool:
+    """Whether a part of *question* has no passage that answers it fully: such a question is never covered."""
+    parts = {judgment.part for judgment in question.judgments}
+    return not parts or parts != {judgment.part for judgment in question.judgments if judgment.relevance == 2}
+
+
 def score(question: golden.Question, ranks: dict[str, int]) -> Score:
     """*question*'s scores for the *ranks* of its judged passages (a passage not found has no rank)."""
     parts = sorted({judgment.part for judgment in question.judgments})
@@ -67,7 +73,6 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
     table = {
         name: {question.id: score(question, ranks[question.id]) for question in scored} for name, ranks in runs.items()
     }
-    missed = sum(not any(judgment.relevance == 2 for judgment in question.judgments) for question in scored)
     owner = sum(question.judged_by == "owner" for question in questions)
     lines = [
         f"Snapshot `{baseline['snapshot_sha256']}`, recorded on {where['machine']} with SQLite {where['sqlite']}"
@@ -76,7 +81,8 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
         f"**{owner} of {len(questions)} questions were judged by the owner: provisional. Use these numbers to compare"
         " two versions of search, not as its quality.**",
         "",
-        f"{len(scored)} scored questions; {missed} of them have no passage that states the answer, and score 0.",
+        f"{len(scored)} scored questions; for {sum(map(missed, scored))} of them no passage states the whole answer,"
+        " so their Coverage is 0.",
         "",
         "| Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

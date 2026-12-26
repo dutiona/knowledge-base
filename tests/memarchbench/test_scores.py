@@ -18,8 +18,10 @@ def _question(*judgments: tuple[str, int, int], category: str = "paraphrase") ->
 
 def test_a_two_part_question_by_hand():
     """Part 1 fully at rank 1 and partly at rank 3, part 2 fully at rank 7."""
-    score = scores.score(_question((A, 2, 1), (B, 1, 1), (C, 2, 2)), {A: 1, B: 3, C: 7})
+    question = _question((A, 2, 1), (B, 1, 1), (C, 2, 2))
+    score = scores.score(question, {A: 1, B: 3, C: 7})
 
+    assert not scores.missed(question)
     assert score.coverage == {5: 0.0, 10: 1.0, 20: 1.0}
     assert score.recall == {5: 0.5, 10: 1.0, 20: 1.0}
     assert score.mrr == 1.0
@@ -34,7 +36,9 @@ def test_a_question_with_no_judgment_scores_nothing():
 
 def test_a_question_judged_for_one_part_only_is_never_covered_and_recalls_that_part():
     """Part 2 has only a partial passage: the question is missed, whatever is found."""
-    score = scores.score(_question((A, 2, 1), (B, 1, 2)), {A: 2, B: 1})
+    question = _question((A, 2, 1), (B, 1, 2))
+    score = scores.score(question, {A: 2, B: 1})
+    assert scores.missed(question)
     assert score.coverage == {5: 0.0, 10: 0.0, 20: 0.0}
     assert score.recall == {5: 0.5, 10: 0.5, 20: 0.5}
     assert score.mrr == 0.5
@@ -94,7 +98,7 @@ def test_the_page_block_shows_what_the_recorded_run_holds():
     block = scores.render([first, second, absent], baseline)
 
     assert "**1 of 3 questions were judged by the owner: provisional." in block
-    assert "2 scored questions; 0 of them have no passage that states the answer" in block
+    assert "2 scored questions; for 0 of them no passage states the whole answer" in block
     assert "| hybrid | 0.500 | 0.500 | 1.000 |" in block and "| vec | 1.000 | 1.000 | 1.000 |" in block
     assert "| hybrid, the corpus as it is | 1 | 0 |" in block and "| vec, the corpus as it is | 0 | 0 | +0.000" in block
     assert "Answers in the first 20 of the keyword or the vector leg: 2 of 2." in block

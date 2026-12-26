@@ -14,6 +14,7 @@ from _pytest.outcomes import Failed, Skipped
 
 from knowledge_base.db import get_connection, init_schema, insert_chunk_vec, require_active_space
 from knowledge_base.exceptions import EmbeddingModelMismatchError
+from knowledge_base.search import search
 from knowledge_base.settings import IDENTITY_FIELDS
 from knowledge_base.utils import serialize_f32
 from tests.conftest import add_chunk
@@ -143,6 +144,28 @@ def test_an_answer_that_moves_while_its_rivals_stay_falls_only_with_the_boost(tm
     # Every variant was rolled back: no moved document, and the folder summary is there.
     assert conn.execute("SELECT COUNT(*) FROM chunk_occurrences WHERE source_uri LIKE 'content://%'").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 1
+
+
+def test_without_the_boost_a_moved_document_ranks_where_it_did(tmp_path):
+    """What lets the one run without the boost serve both arrangements."""
+    path = tmp_path / "store.db"
+    _store(path, [f"{SUMMARISED}/{_named(moving=n % 2 == 0, taken=n // 2)}" for n in range(12)])
+    conn = _open(path)
+    identity, _vectors_by_key = _vectors(conn, QUERY)
+
+    def order() -> dict[str, list[int]]:
+        given = {"query_embedding": QUERY_VECTOR, "query_embedding_identity": identity, "folder_boost": False}
+        return {
+            mode: [hit.chunk_id for hit in search(conn, QUERY, mode=mode, top_k=replay.TOP_K, **given)]
+            for mode in ("vec", "hybrid")
+        }
+
+    before = order()
+    replay._move_half(conn)
+
+    moved = "SELECT COUNT(*) FROM chunk_occurrences WHERE source_uri LIKE 'content://moved/%'"
+    assert conn.execute(moved).fetchone()[0] == 6
+    assert order() == before and len(before["vec"]) == 12
 
 
 def test_a_judgment_its_document_does_not_hold_stops_the_run(tmp_path):
