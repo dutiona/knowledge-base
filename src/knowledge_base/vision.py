@@ -144,7 +144,9 @@ def configure_vision(
     model: str | None = None,
     base_url: str | None = None,
 ) -> dict:
-    """Configure vision model settings. Refuses while vision is off.
+    """Configure vision model settings and return them; without an argument, only return them.
+
+    Refuses while vision is off.
 
     A ``base_url`` keeps the SSRF floor (loopback only with ``allow_loopback_base_url``) and is
     checked before anything is written; ``""`` clears it, back to the auto-detected Ollama.
@@ -422,6 +424,7 @@ def _stop_omniparser_server(proc: subprocess.Popen) -> None:
     except subprocess.TimeoutExpired:
         logger.warning("OmniParser server did not exit, sending SIGKILL")
         proc.kill()
+        proc.wait()
 
 
 def _ensure_omniparser_server(omniparser_path: str, port: int) -> str | None:
@@ -490,12 +493,12 @@ def _ensure_omniparser_server(omniparser_path: str, port: int) -> str | None:
         assert proc.stdout is not None  # noqa: S101  # internal invariant: Popen(stdout=PIPE) guarantees non-None
         said = b""
         while not re.search(_READY_SENTINEL.encode() + rb".*\n", said):
-            left = max(0.0, deadline - time.monotonic())
+            left = deadline - time.monotonic()
             # Waits for output first, since a read alone would outlast the deadline while the server says nothing.
-            waited = select.select([proc.stdout], [], [], left)[0]
-            chunk = os.read(proc.stdout.fileno(), 4096) if waited else b""
+            readable = left > 0 and select.select([proc.stdout], [], [], left)[0]
+            chunk = os.read(proc.stdout.fileno(), 4096) if readable else b""
             if not chunk:
-                why = "exited early" if waited else f"did not become ready within {_OMNIPARSER_STARTUP_DEADLINE}s"
+                why = "exited early" if readable else f"did not become ready within {_OMNIPARSER_STARTUP_DEADLINE}s"
                 _stop_omniparser_server(proc)
                 logger.warning("OmniParser server %s (exit code %s)", why, proc.returncode)
                 return None
@@ -2138,6 +2141,8 @@ def extract_figures(
 
     Thread-safe architecture: all SQLite access happens on the main thread.
     Vision API calls are dispatched to a thread pool.
+
+    *pages* are 0-based, where the tool takes them from 1.
 
     Raises ``ExtractionError`` when every vision call failed (#699); ``_pages_to_keep`` says which figures stay.
     """

@@ -5,8 +5,7 @@ These exercise the *server-only* logic of each tool wrapper in
 rich branching in ``extract_structure_tool`` — NOT the LLM/extraction
 internals (those live in ``tests/test_extraction.py``).
 
-``extract_figures_tool`` already has wrapper tests in ``tests/test_vision.py``
-and is deliberately not retested here.
+Most wrapper tests of ``extract_figures_tool`` are in ``tests/test_vision.py``.
 
 Patching strategy:
 * ``_get_conn`` is patched at the route module so wrappers use the test DB.

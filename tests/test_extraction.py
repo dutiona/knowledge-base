@@ -18,7 +18,9 @@ from knowledge_base.extraction import (
     _extract_single_pass,
     _get_paper_chunks,
     _map_extract,
+    _record_entity,
     _resolve_entities,
+    _sanitize_str,
     _store_resolved,
     get_entities,
     record_method,
@@ -578,7 +580,16 @@ def test_get_entities(tmp_path):
     assert len(entities) == 1
     assert entities[0]["canonical_name"] == "CNN-LSTM"
     assert len(entities[0]["mentions"]) == 1
-    assert entities[0]["mentions"][0]["surface_form"] == "our method"
+    assert entities[0]["mentions"] == [{"surface_form": "our method", "chunk_id": chunk_id, "confidence": 0.9}]
+
+
+def test_an_unknown_entity_table_never_reaches_the_sql(kb_conn):
+    with pytest.raises(ValueError, match="Invalid entity table"):
+        _record_entity(kb_conn, "papers", "BERT", 1)
+
+
+def test_a_stored_text_keeps_its_line_breaks_and_loses_its_control_characters():
+    assert _sanitize_str("one\ttwo\r\nthree\x07\x00", 100) == "one\ttwo\r\nthree"
 
 
 # --- map-reduce error visibility ---

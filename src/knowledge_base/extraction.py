@@ -1175,7 +1175,9 @@ def extract_structure(
     For long documents, uses map-reduce with entity resolution.
     The caller (tool layer) is responsible for ETA confirmation flow.
 
-    ``max_workers`` controls concurrent LLM calls in the map phase (default 1).
+    ``max_workers`` controls concurrent LLM calls in the map phase (default 1), and ``on_progress`` receives a line of
+    text at each of its steps. Returns the counts of what was stored; a long document's hold those of its chunks, the
+    errors and the time taken too.
     """
     paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
     if not paper:

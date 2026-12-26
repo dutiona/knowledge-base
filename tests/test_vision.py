@@ -4005,8 +4005,9 @@ class TestOmniParserAutoStart:
     def test_a_server_that_exits_first_is_not_used(self, tmp_path, monkeypatch):
         assert self._start(tmp_path, monkeypatch, "echo loading; exit 1") is None
 
-    def test_a_silent_server_is_stopped_at_the_deadline(self, tmp_path, monkeypatch):
-        """Waiting for its first line must not outlast the deadline: every other figure job waits for the lock."""
+    @pytest.mark.parametrize("script", ["exec sleep 30", "exec yes loading"], ids=["silent", "never ready"])
+    def test_a_server_is_stopped_at_the_deadline(self, tmp_path, monkeypatch, script):
+        """Waiting for its line must not outlast the deadline: every other figure job waits for the lock."""
         monkeypatch.setattr("knowledge_base.vision._OMNIPARSER_STARTUP_DEADLINE", 0.5)
         started = []
 
@@ -4018,7 +4019,7 @@ class TestOmniParserAutoStart:
         monkeypatch.setattr("knowledge_base.vision.subprocess.Popen", popen)
         start = time.monotonic()
 
-        assert self._start(tmp_path, monkeypatch, "exec sleep 30") is None
+        assert self._start(tmp_path, monkeypatch, script) is None
 
         assert time.monotonic() - start < 10
         assert started[0].returncode == -signal.SIGTERM
