@@ -196,7 +196,7 @@ def _plan(conn: sqlite3.Connection) -> tuple[list[dict], list[tuple[int, int]]]:
     owner = dict(conn.execute("SELECT content_hash, id FROM chunks").fetchall())
     changes: list[dict] = []
     merges: list[tuple[int, int]] = []
-    for chunk_id, old_hash in [(i, h) for h, i in sorted(owner.items(), key=lambda held: held[1])]:
+    for chunk_id, old_hash in conn.execute("SELECT id, content_hash FROM chunks ORDER BY id"):
         if chunk_id not in contents:
             continue
         content = contents[chunk_id][0]

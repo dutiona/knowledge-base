@@ -477,8 +477,11 @@ def _insert_chunks(
     source_uri: str,
     source_type: str,
     chunk_strategy: str,
+    session_id: str | None = None,
 ) -> tuple[int, int, dict[int, str]]:
     """Make *source_uri* hold the *items*, every new one embedded before the first write; commits nothing.
+
+    A document that holds a passage was ingested in *session_id*, when one is given.
 
     A chunk repeated within the items is held once, at its first index (#553); one already stored under any document
     is skipped, not stored again: the document only holds it too.
@@ -520,9 +523,9 @@ def _insert_chunks(
     # One vec table for every insert and the single batched chunk_count bump, which counts the vectors inserted (#392).
     vec_table = get_vec_table_name(conn)
     n_inserted = 0
-    placed = [(item[0], chunk_id, item[1]) for item, chunk_id in stored]
+    ids = {item[2]: chunk_id for item, chunk_id in stored}
     for i, ((idx, chunk_text, chunk_hash, meta_json), emb_vec) in enumerate(zip(new_items, embeddings, strict=True)):
-        chunk_id = _insert_chunk(
+        ids[chunk_hash] = _insert_chunk(
             conn,
             content_hash=chunk_hash,
             content=chunk_text,
@@ -537,24 +540,19 @@ def _insert_chunks(
             cut=cuts.get(i),
             ingested_at=ingested_at,
         )
-        placed.append((idx, chunk_id, chunk_text))
         if emb_vec is not None:
             n_inserted += 1
     if n_inserted:
         bump_chunk_count(conn, vec_table, n_inserted)
-    return (len(new_items), skipped, {chunk_id: text for _index, chunk_id, text in sorted(placed)})
+    if items and session_id is not None:
+        conn.execute(
+            "INSERT OR IGNORE INTO document_sessions (source_uri, session_id) VALUES (?, ?)", (source_uri, session_id)
+        )
+    return (len(new_items), skipped, {ids[text_hash]: text for _index, text, text_hash, _metadata in items})
 
 
 #: The error a lost race becomes: while this document embedded, another call stored one of its passages or deleted one.
 _RACE = "another call changed some of the same passages meanwhile; the document was not stored, retry"
-
-
-def _record_session(conn: sqlite3.Connection, source_uri: str, session_id: str | None) -> None:
-    """Record that a document which holds a passage was ingested in *session_id*, if one is given; commits nothing."""
-    if session_id is not None:
-        conn.execute(
-            "INSERT OR IGNORE INTO document_sessions (source_uri, session_id) VALUES (?, ?)", (source_uri, session_id)
-        )
 
 
 #: The rows a re-ingest links again: their table, their name and the column naming their chunk.
@@ -581,10 +579,13 @@ def _store_document(
     """
     try:
         added, skipped, _ = _insert_chunks(
-            conn, items, source_uri=source_uri, source_type=source_type, chunk_strategy=chunk_strategy
+            conn,
+            items,
+            source_uri=source_uri,
+            source_type=source_type,
+            chunk_strategy=chunk_strategy,
+            session_id=session_id,
         )
-        if items:
-            _record_session(conn, source_uri, session_id)
         conn.commit()
     except sqlite3.IntegrityError as e:
         conn.rollback()
@@ -710,10 +711,13 @@ def reingest_file(
     try:
         items, strategy = _file_chunks(conn, path, source_type, resplit=True)
         added, _, document = _insert_chunks(
-            conn, items, source_uri=source_uri, source_type=source_type, chunk_strategy=strategy
+            conn,
+            items,
+            source_uri=source_uri,
+            source_type=source_type,
+            chunk_strategy=strategy,
+            session_id=session_id,
         )
-        if items:
-            _record_session(conn, source_uri, session_id)
         gone = [
             r["chunk_id"]
             for r in conn.execute(held_sql, (source_uri,)).fetchall()

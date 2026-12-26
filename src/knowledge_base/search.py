@@ -433,6 +433,8 @@ def search(
     # No filter here: the legs returned only eligible chunks, and a leg that lost its predicate shows up as a
     # wrong-type hit, cited by its first document, instead of a silent under-fill (how #423 hid). A chunk a concurrent
     # re-ingest deleted since the legs ran is gone from this fetch; the next ranked candidate takes its place.
+    condition, params = _eligibility(source_type, chunk_strategy)
+    passing_first = f"({condition}) DESC, " if condition else ""
     results: list[SearchResult] = []
     taken = 0
     while len(results) < top_k and taken < len(ranked):
@@ -440,9 +442,10 @@ def search(
         taken += len(batch)
         rows = _batched_select(
             conn,
-            "SELECT id, content, source_type, source_uri, chunk_index, chunk_strategy FROM passages"
-            " WHERE id IN ({ph}) ORDER BY occurrence_id",
+            "SELECT id, content, source_type, source_uri, chunk_index FROM passages"  # noqa: S608  # fixed column names
+            f" WHERE id IN ({{ph}}) ORDER BY {passing_first}occurrence_id",
             [cid for cid, _ in batch],
+            params,
         )
         holders: dict[int, list[sqlite3.Row]] = {}
         for row in rows:
@@ -450,12 +453,7 @@ def search(
         for cid, score in batch:
             if cid not in holders:
                 continue
-            passing = (
-                row
-                for row in holders[cid]
-                if source_type in (None, "", row["source_type"]) and chunk_strategy in (None, "", row["chunk_strategy"])
-            )
-            cited = next(passing, holders[cid][0])
+            cited, *others = holders[cid]
             results.append(
                 SearchResult(
                     chunk_id=cid,
@@ -465,7 +463,7 @@ def search(
                     chunk_index=cited["chunk_index"],
                     score=score,
                     match_type="reranked" if cid in reranked_ids else match_type,
-                    also_in=[row["source_uri"] for row in holders[cid] if row is not cited],
+                    also_in=[row["source_uri"] for row in others],
                 )
             )
 
