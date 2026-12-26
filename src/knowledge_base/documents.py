@@ -1,13 +1,25 @@
-"""What a document is called: moving every file name of a store from one folder to another (#724)."""
+"""What a file document is called, and moving every file name of a store from one folder to another (#724).
+
+With a corpus folder declared (``KNOWLEDGE_BASE_CORPUS_ROOT``), a file is ``corpus:/`` and its place in that folder, the
+same on every machine; without one it is its absolute path. A store holds one kind of file names.
+"""
 
 from __future__ import annotations
 
 import posixpath
 import sqlite3
+from pathlib import Path
 
-from .exceptions import ValidationError
+from .exceptions import OutsideCorpusError, ValidationError
+from .settings import CORPUS_ROOT_VAR, corpus_root
 
-__all__ = ["NAME_COLUMNS", "rebase_paths"]
+__all__ = ["IS_FILE", "NAME_COLUMNS", "document_name", "document_path", "rebase_paths"]
+
+_CORPUS = "corpus:/"
+_IS_CORPUS_FILE = f"source_uri GLOB '{_CORPUS}*'"
+_IS_ABSOLUTE_FILE = "source_uri GLOB '/*'"  # GLOB, not LIKE: it reads the index on source_uri
+#: The SQL condition for a ``source_uri`` that names a file.
+IS_FILE = f"({_IS_ABSOLUTE_FILE} OR {_IS_CORPUS_FILE})"
 
 #: Every (table, column) that holds the name of a file or of a folder.
 NAME_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -22,6 +34,90 @@ NAME_COLUMNS: tuple[tuple[str, str], ...] = (
 # A name that is a folder's own or lies under it; :folder ends with "/". substr, not LIKE, which ignores case and
 # reads "_" as a wildcard.
 _AT_OR_UNDER = "substr({column} || '/', 1, length(:folder)) = :folder"
+
+
+def _declared_folder() -> Path | None:
+    """The declared corpus folder, resolved as a file's path is; raises when it is not a folder of this machine."""
+    root = corpus_root()
+    if root is None:
+        return None
+    if not root.is_dir():
+        raise ValidationError(f"the corpus folder {root} ({CORPUS_ROOT_VAR}) does not exist on this machine")
+    return root.resolve()
+
+
+def naming_folder(conn: sqlite3.Connection) -> Path | None:
+    """The folder that names *conn*'s file documents, or None when they are named by their absolute paths.
+
+    Raises ``ValidationError`` when the store's names and the declaration disagree: a file ingested then would be stored
+    a second time, under another name.
+    """
+    portable, absolute = conn.execute(
+        f"SELECT EXISTS (SELECT 1 FROM chunk_occurrences WHERE {_IS_CORPUS_FILE}),"  # noqa: S608  # literal conditions
+        f" EXISTS (SELECT 1 FROM chunk_occurrences WHERE {_IS_ABSOLUTE_FILE})"
+    ).fetchone()
+    if portable and absolute:
+        raise ValidationError(
+            f"this store names some files by {_CORPUS} and others by an absolute path, so a file could be stored "
+            "twice: the README's 'Moving the corpus' says how to bring them together"
+        )
+    root = _declared_folder()
+    if root is None and portable:
+        raise ValidationError(
+            f"this store names its files by {_CORPUS}: declare the corpus folder of this machine in {CORPUS_ROOT_VAR}"
+        )
+    if root is not None and absolute:
+        raise ValidationError(
+            f"{CORPUS_ROOT_VAR} is declared, but this store names its files by absolute paths: with the server "
+            f"stopped, run knowledge-base-ingest rebase-paths <the folder they were ingested from> {_CORPUS}"
+        )
+    return root
+
+
+def document_name(conn: sqlite3.Connection, path: Path | str) -> str:
+    """The name under which *conn*'s store holds the file at *path*, which need not exist.
+
+    A name that is no path (``corpus:/``, a URL, ``content://``) is returned as given. Raises ``OutsideCorpusError`` for
+    a file outside the declared corpus folder, and what :func:`naming_folder` raises.
+    """
+    name = str(path)
+    if name.startswith(_CORPUS):
+        return _plain(name)
+    if name.lower().startswith(("http://", "https://", "content://")):
+        return name
+    file, root = Path(path).resolve(), naming_folder(conn)
+    if root is None:
+        return file.as_posix()
+    if not file.is_relative_to(root) or file == root:
+        raise OutsideCorpusError(
+            f"{file} is outside the corpus folder {root}: move it there, or pass its text to ingest_text"
+        )
+    return _CORPUS + file.relative_to(root).as_posix()
+
+
+def document_path(name: str) -> Path:
+    """The file that the document *name* is ingested from, on this machine; it may not exist.
+
+    Raises ``ValidationError`` for a ``corpus:/`` name when no corpus folder is declared here, or when the name leaves
+    that folder.
+    """
+    if not name.startswith(_CORPUS):
+        return Path(name)
+    place = _plain(name).removeprefix(_CORPUS)
+    root = _declared_folder()
+    if root is None:
+        raise ValidationError(f"{name} is a file of the corpus folder, which {CORPUS_ROOT_VAR} does not declare here")
+    file = (root / place).resolve()
+    if not file.is_relative_to(root):
+        raise OutsideCorpusError(f"{name} is a link to {file}, outside the corpus folder {root}")
+    return file
+
+
+def _plain(name: str) -> str:
+    place = name.removeprefix(_CORPUS)
+    if place in ("", ".", "..") or posixpath.normpath(place) != place or place.startswith(("/", "../")):
+        raise ValidationError(f"{name!r} is not a plain name: write it without '//', '.' or '..'")
+    return name
 
 
 def _first_name_under(conn: sqlite3.Connection, folder: str) -> str | None:
