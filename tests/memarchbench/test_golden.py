@@ -226,3 +226,19 @@ def test_a_vector_that_does_not_search_as_the_live_query_is_refused(tmp_path, st
         golden.embed_missing(store, _questions(tmp_path, "what is attention"), path)
 
     assert not path.exists()
+
+
+# --- The committed files ---------------------------------------------------------------------------------------------
+
+
+def test_the_committed_set_loads():
+    questions = golden.load_questions()
+    assert len({question.id for question in questions}) == len(questions) >= 24
+
+
+def test_every_question_has_its_vector_and_no_vector_is_orphan():
+    from knowledge_base.db import default_query_instruction
+
+    identity, vectors = golden.load_vectors()
+    instruction = default_query_instruction(identity["model"])  # the snapshot's space records none of its own
+    assert set(vectors) == {golden.vector_key(instruction, question.query) for question in golden.load_questions()}
