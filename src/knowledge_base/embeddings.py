@@ -487,15 +487,20 @@ def _rank(exc: Exception) -> int | None:
 
     3: a rejected key (needs an operator). 2: an answer with no usable vector. 1: no answer (the input may have
     arrived), a spent share of a search's deadline included. 0: no connection. A KB-local error (the floor, a missing
-    key source, an input nothing fits) is the same at every URL: it never fails over. ``_TokenizeMissing`` is a
-    ``ValidationError`` that does fail over, so it is tested first; ``ConnectError`` is tested before the wider
-    ``TransportError``.
+    key source, an input nothing fits or UTF-8 cannot encode) is the same at every URL: it never fails over.
+    ``_TokenizeMissing`` is a ``ValidationError`` that does fail over, so it is tested first; ``ConnectError`` is
+    tested before the wider ``TransportError``.
     """
     if isinstance(exc, _TokenizeMissing):
         return 2
     if isinstance(
         exc,
-        ValidationError | httpx.LocalProtocolError | httpx.UnsupportedProtocol | httpx.ProxyError | httpx.InvalidURL,
+        ValidationError
+        | UnicodeEncodeError
+        | httpx.LocalProtocolError
+        | httpx.UnsupportedProtocol
+        | httpx.ProxyError
+        | httpx.InvalidURL,
     ):
         return None
     if isinstance(exc, httpx.HTTPStatusError):

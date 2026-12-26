@@ -444,6 +444,13 @@ def test_kb_local_errors_never_fail_over(pair, caplog):
     assert not [r for r in caplog.records if "embedder URL" in r.getMessage()]
 
 
+def test_a_text_that_cannot_be_encoded_puts_no_url_down(pair):
+    provider = _provider()
+    with pytest.raises(UnicodeEncodeError):
+        _embed(provider, "a lone surrogate \ud800")
+    assert provider._health.retry_at(0) is None  # type: ignore[attr-defined]
+
+
 def test_a_kb_local_error_on_a_due_trial_leaves_the_url_due(pair):
     from knowledge_base.exceptions import ValidationError
 
