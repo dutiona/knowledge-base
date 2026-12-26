@@ -1315,7 +1315,7 @@ def _collect_extracted_images(
         List of (image_path, page_num) sorted by page number then filename.
     """
     rows = conn.execute(
-        "SELECT metadata FROM chunks WHERE source_uri = ? AND source_type = 'pdf'",
+        "SELECT metadata FROM passages WHERE source_uri = ? AND source_type = 'pdf'",
         (source_uri,),
     ).fetchall()
 
@@ -1393,7 +1393,7 @@ def _extract_captions(
         CaptionMap with both image-keyed and page-keyed lookups.
     """
     rows = conn.execute(
-        "SELECT content, metadata FROM chunks WHERE source_uri = ? AND source_type = 'pdf'",
+        "SELECT content, metadata FROM passages WHERE source_uri = ? AND source_type = 'pdf'",
         (source_uri,),
     ).fetchall()
 

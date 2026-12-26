@@ -1468,19 +1468,16 @@ def test_get_index_stats_counts_and_structure(tmp_path):
     init_schema(conn)
 
     # Three chunks across two source_types and two documents, with explicit
-    # created_at so recent_ingestions ordering (DESC) is deterministic.
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, created_at) "
-        "VALUES ('h1', 'c1', 'pdf', '/tmp/a.pdf', 0, '2026-01-01 00:00:00')"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, created_at) "
-        "VALUES ('h2', 'c2', 'pdf', '/tmp/a.pdf', 1, '2026-01-01 00:00:00')"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, created_at) "
-        "VALUES ('h3', 'c3', 'note', '/tmp/b.md', 0, '2026-01-02 00:00:00')"
-    )
+    # ingested_at so recent_ingestions ordering (DESC) is deterministic.
+    for content, uri, source_type, index, day in (
+        ("c1", "/tmp/a.pdf", "pdf", 0, 1),
+        ("c2", "/tmp/a.pdf", "pdf", 1, 1),
+        ("c3", "/tmp/b.md", "note", 0, 2),
+    ):
+        add_chunk(conn, content, source_uri=uri, source_type=source_type, chunk_index=index)
+        conn.execute(
+            "UPDATE chunk_occurrences SET ingested_at = ? WHERE source_uri = ?", (f"2026-01-0{day} 00:00:00", uri)
+        )
     # A paper and a pending job exercise the cross-table count/group branches.
     conn.execute("INSERT INTO papers (title) VALUES ('Some Paper')")
     paper_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]

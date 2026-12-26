@@ -15,34 +15,23 @@ from .papers import add_relationship
 def _get_paper_embeddings(conn: sqlite3.Connection, paper_id: int) -> list[sqlite3.Row]:
     """Return [(chunk_id, embedding_blob), ...] for a paper's non-figure chunks.
 
-    Primary path: join through paper_paths to find chunks by source_uri.
-    Fallback: if no paper_paths row exists (e.g. duplicate source_uri conflict),
-    resolve source_uri via papers.abstract_chunk_id → chunks.source_uri.
+    Its documents are its paper_paths; without one that holds a chunk (e.g. duplicate source_uri conflict),
+    the first document holding its abstract chunk.
     """
     vec_table = get_vec_table_name(conn)
-    rows = conn.execute(
-        f"SELECT cv.chunk_id, cv.embedding FROM [{vec_table}] cv"  # noqa: S608  # trusted internal identifier, not user input
-        " JOIN chunks c ON c.id = cv.chunk_id"
-        " JOIN paper_paths pp ON pp.path = c.source_uri"
-        " WHERE pp.paper_id = ? AND c.source_type != 'figure'",
-        (paper_id,),
-    ).fetchall()
-    if rows:
-        return rows
-
-    # Fallback: resolve source_uri via abstract_chunk_id
-    uri_row = conn.execute(
-        "SELECT source_uri FROM chunks WHERE id = (SELECT abstract_chunk_id FROM papers WHERE id = ?)",
-        (paper_id,),
-    ).fetchone()
-    if not uri_row:
-        return []
-    return conn.execute(
-        f"SELECT cv.chunk_id, cv.embedding FROM [{vec_table}] cv"  # noqa: S608  # trusted internal identifier, not user input
-        " JOIN chunks c ON c.id = cv.chunk_id"
-        " WHERE c.source_uri = ? AND c.source_type != 'figure'",
-        (uri_row["source_uri"],),
-    ).fetchall()
+    for document in (
+        "IN (SELECT path FROM paper_paths WHERE paper_id = ?)",
+        "= (SELECT source_uri FROM chunk_occurrences"
+        " WHERE chunk_id = (SELECT abstract_chunk_id FROM papers WHERE id = ?) ORDER BY id LIMIT 1)",
+    ):
+        rows = conn.execute(
+            f"SELECT chunk_id, embedding FROM [{vec_table}] WHERE rowid IN (SELECT chunk_id FROM chunk_occurrences"  # noqa: S608  # trusted internal identifier and constant SQL
+            f" WHERE source_type != 'figure' AND source_uri {document})",
+            (paper_id,),
+        ).fetchall()
+        if rows:
+            return rows
+    return []
 
 
 def auto_relate(
@@ -100,20 +89,21 @@ def auto_relate(
             skipped += 1
             continue
 
-        # Skip papers that share chunks (e.g. duplicate source_uri registrations)
-        other_chunk_ids = {row["chunk_id"] for row in other_rows}
-        if source_chunk_ids & other_chunk_ids:
-            skipped += 1
-            continue
+        # Compare the passages the two do not share: a common footer says nothing, and a duplicate registration of
+        # one document has nothing else.
+        shared = source_chunk_ids & {row["chunk_id"] for row in other_rows}
+        own_vecs = [(cid, vec) for cid, vec in source_normed if cid not in shared]
 
         other_vecs = []
         for row in other_rows:
+            if row["chunk_id"] in shared:
+                continue
             vec = np.frombuffer(bytes(row["embedding"]), dtype=np.float32)
             norm = np.linalg.norm(vec)
             if norm > 0:
                 other_vecs.append((row["chunk_id"], vec / norm))
 
-        if not other_vecs:
+        if not own_vecs or not other_vecs:
             skipped += 1
             continue
 
@@ -121,7 +111,7 @@ def auto_relate(
 
         # Stream top-k via bounded heap — O(_TOP_K) memory, not O(n×m)
         top_k: list[tuple[float, int, int]] = []
-        for s_cid, s_vec in source_normed:
+        for s_cid, s_vec in own_vecs:
             for o_cid, o_vec in other_vecs:
                 sim = float(np.dot(s_vec, o_vec))
                 if len(top_k) < _TOP_K:

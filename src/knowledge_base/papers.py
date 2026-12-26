@@ -8,7 +8,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from .db import RELATIONSHIP_TYPES, escape_like
+from .db import RELATIONSHIP_TYPES, escape_like, rename_document
 from .exceptions import NotFoundError, ValidationError
 from .redact import redact_json
 from .utils import TITLE_STOPWORDS as _STOPWORDS, compute_file_hash  # re-export
@@ -42,7 +42,7 @@ def get_paper_paths(conn: sqlite3.Connection, paper_id: int) -> list[dict]:
 def get_paper_source_uri(conn: sqlite3.Connection, paper_id: int) -> str | None:
     """Get primary source path for a paper via paper_paths.
 
-    Falls back to legacy abstract_chunk_id -> chunks.source_uri
+    Falls back to the first document holding the abstract chunk
     if no paper_paths entry exists.
     """
     row = conn.execute(
@@ -54,7 +54,8 @@ def get_paper_source_uri(conn: sqlite3.Connection, paper_id: int) -> str | None:
 
     # Legacy fallback
     row = conn.execute(
-        "SELECT source_uri FROM chunks WHERE id = (SELECT abstract_chunk_id FROM papers WHERE id = ?)",
+        "SELECT source_uri FROM chunk_occurrences"
+        " WHERE chunk_id = (SELECT abstract_chunk_id FROM papers WHERE id = ?) ORDER BY id LIMIT 1",
         (paper_id,),
     ).fetchone()
     return row["source_uri"] if row else None
@@ -75,7 +76,7 @@ def get_paper_chunks(
     source_uri = get_paper_source_uri(conn, paper_id)
     if not source_uri:
         return []
-    query = "SELECT id, content, chunk_index FROM chunks WHERE source_uri = ?"
+    query = "SELECT id, content, chunk_index FROM passages WHERE source_uri = ?"
     if not include_figures:
         query += " AND source_type != 'figure'"
     query += " ORDER BY chunk_index"
@@ -91,7 +92,8 @@ def relocate_paper(
 ) -> dict:
     """Update a paper's filesystem path after a move/rename.
 
-    Updates both paper_paths and chunks.source_uri atomically.
+    Updates paper_paths and the document's passages atomically: a file ingested
+    at its new path before this call becomes one document with the old one.
     Validates: new_path must exist, must not be owned by another paper,
     and content hash must match if previous hash is known.
     """
@@ -138,6 +140,7 @@ def relocate_paper(
             "UPDATE chunks SET source_uri = ? WHERE source_uri = ?",
             (new_path, old_path),
         )
+        rename_document(conn, old_path, new_path)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -170,7 +173,7 @@ def register_paper(
     abstract_chunk_id = None
     if source_uri:
         row = conn.execute(
-            "SELECT id FROM chunks WHERE source_uri = ? ORDER BY chunk_index LIMIT 1",
+            "SELECT id FROM passages WHERE source_uri = ? ORDER BY chunk_index LIMIT 1",
             (source_uri,),
         ).fetchone()
         if row:
@@ -423,7 +426,7 @@ def suggest_relationships(
     chunks = []
     if source_uri:
         chunks = conn.execute(
-            "SELECT content FROM chunks WHERE source_uri = ?",
+            "SELECT content FROM passages WHERE source_uri = ?",
             (source_uri,),
         ).fetchall()
 

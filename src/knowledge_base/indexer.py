@@ -218,7 +218,7 @@ def cmd_status(args: argparse.Namespace) -> None:
     init_schema(conn)
 
     chunks = conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
-    sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM chunks").fetchone()["n"]
+    sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM chunk_occurrences").fetchone()["n"]
     papers = conn.execute("SELECT COUNT(*) AS n FROM papers").fetchone()["n"]
 
     job_rows = conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status").fetchall()

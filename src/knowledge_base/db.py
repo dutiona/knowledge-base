@@ -60,6 +60,7 @@ __all__ = [
     "insert_chunk_vec",
     "open_declared_db",
     "release_chunks",
+    "rename_document",
     "require_active_space",
     "resolve_db_path",
     "space_query_instruction",
@@ -309,7 +310,10 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
     location of the SQL changed. Cross-module figures (prediction errors,
     embedding config) are intentionally left to the caller.
     """
-    type_counts = conn.execute("SELECT source_type, COUNT(*) as count FROM chunks GROUP BY source_type").fetchall()
+    # A passage counts once under each type it is held as, so the types can add up to more than the total.
+    type_counts = conn.execute(
+        "SELECT source_type, COUNT(DISTINCT chunk_id) as count FROM chunk_occurrences GROUP BY source_type"
+    ).fetchall()
 
     total: int = conn.execute("SELECT COUNT(*) as count FROM chunks").fetchone()["count"]
 
@@ -322,8 +326,8 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
     metric_count: int = conn.execute("SELECT COUNT(*) as count FROM metrics").fetchone()["count"]
 
     recent = conn.execute(
-        "SELECT source_uri, source_type, COUNT(*) as chunks, created_at"
-        " FROM chunks GROUP BY source_uri ORDER BY created_at DESC LIMIT 5"
+        "SELECT source_uri, source_type, COUNT(*) as chunks, MAX(ingested_at) as created_at"
+        " FROM chunk_occurrences GROUP BY source_uri ORDER BY created_at DESC LIMIT 5"
     ).fetchall()
 
     # Report the DB the connection actually opened (env/CLI-resolved, #449), not
@@ -865,6 +869,18 @@ def release_chunks(conn: sqlite3.Connection, source_uri: str, chunk_ids: list[in
         (source_uri,),
     )
     return deleted
+
+
+def rename_document(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """Move what the document *old* holds, and its sessions, to *new*; commits nothing.
+
+    A chunk both hold stays as *new* holds it.
+    """
+    if old == new:
+        return
+    for table in ("chunk_occurrences", "document_sessions"):
+        conn.execute(f"UPDATE OR IGNORE {table} SET source_uri = ? WHERE source_uri = ?", (new, old))  # noqa: S608  # literal names
+        conn.execute(f"DELETE FROM {table} WHERE source_uri = ?", (old,))  # noqa: S608  # literal names
 
 
 def _rebuild_vec_table(conn: sqlite3.Connection, name: str) -> None:

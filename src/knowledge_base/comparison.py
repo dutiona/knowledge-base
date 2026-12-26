@@ -21,7 +21,7 @@ def _spearman_rho(ranks_a: list[int], ranks_b: list[int]) -> float:
 def _strategies_held(conn: sqlite3.Connection, table: str) -> str:
     """The strategies of the chunks *table* holds; a space's recorded one does not say it (#674)."""
     rows = conn.execute(
-        f"SELECT DISTINCT chunk_strategy FROM chunks WHERE id IN (SELECT chunk_id FROM [{table}])"  # noqa: S608  # trusted internal identifier
+        f"SELECT DISTINCT chunk_strategy FROM chunk_occurrences WHERE chunk_id IN (SELECT chunk_id FROM [{table}])"  # noqa: S608  # trusted internal identifier
     )
     return "+".join(sorted(r[0] for r in rows)) or "no chunk"
 
