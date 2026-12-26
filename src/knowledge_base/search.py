@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import posixpath
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -83,15 +84,21 @@ VALID_SOURCE_TYPES = frozenset({"pdf", "markdown", "code", "web", "note", "figur
 VALID_CHUNK_STRATEGIES = frozenset({"mechanical", "semantic"})
 
 
-def _eligibility(source_type: str | None, chunk_strategy: str | None) -> tuple[str, list[str]]:
+def _eligibility(
+    source_type: str | None, chunk_strategy: str | None, among: Collection[int] | None = None
+) -> tuple[str, list[str]]:
     """The SQL condition on ``chunk_occurrences`` one document holding a candidate must pass, with its parameters.
 
-    One document must pass every filter; ``("", [])`` without a filter.
+    One document must pass every filter, and hold a chunk of *among* when it is given; ``("", [])`` without a filter.
     """
     given = [
-        (column, value) for column, value in (("source_type", source_type), ("chunk_strategy", chunk_strategy)) if value
+        (f"{column} = ?", value)
+        for column, value in (("source_type", source_type), ("chunk_strategy", chunk_strategy))
+        if value
     ]
-    return " AND ".join(f"{column} = ?" for column, _ in given), [value for _, value in given]
+    if among is not None:
+        given.append(("chunk_id IN (SELECT value FROM json_each(?))", json.dumps(list(among))))
+    return " AND ".join(condition for condition, _ in given), [value for _, value in given]
 
 
 class KeywordSearchExpired(DeadlineExceeded):
@@ -136,13 +143,14 @@ def _fts_search(
     limit: int,
     source_type: str | None = None,
     chunk_strategy: str | None = None,
+    among: Collection[int] | None = None,
 ) -> list[tuple[int, float]]:
     """BM25 full-text search. Returns (chunk_id, bm25_score) pairs.
 
-    Only chunks passing *source_type* and *chunk_strategy* are returned. Raises ``KeywordSearchExpired`` at the
+    Only chunks passing *source_type*, *chunk_strategy* and *among* are returned. Raises ``KeywordSearchExpired`` at the
     enclosing deadline.
     """
-    condition, params = _eligibility(source_type, chunk_strategy)
+    condition, params = _eligibility(source_type, chunk_strategy, among)
     # EXISTS, not rowid IN (SELECT ...): 8 ms against 5.9 s on a corpus of 35,066 chunks.
     eligible = (
         f" AND EXISTS (SELECT 1 FROM chunk_occurrences WHERE chunk_id = chunks_fts.rowid AND {condition})"  # noqa: S608  # fixed column names
@@ -165,12 +173,13 @@ def _vec_search(
     table_name: str,
     source_type: str | None = None,
     chunk_strategy: str | None = None,
+    among: Collection[int] | None = None,
 ) -> list[tuple[int, float]]:
     """Vector similarity search in *table_name*. Returns (chunk_id, distance) pairs.
 
-    Only chunks passing *source_type* and *chunk_strategy* are returned.
+    Only chunks passing *source_type*, *chunk_strategy* and *among* are returned.
     """
-    condition, params = _eligibility(source_type, chunk_strategy)
+    condition, params = _eligibility(source_type, chunk_strategy, among)
     # sqlite-vec applies a rowid IN during the KNN, so LIMIT counts eligible rows; a JOIN would filter after the
     # LIMIT. Every vec writer stores rowid = chunk_id, and the subquery binds no id list (no variable limit).
     eligible = f" AND rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE {condition})" if condition else ""  # noqa: S608  # fixed column names
@@ -178,7 +187,8 @@ def _vec_search(
         f"SELECT chunk_id, distance FROM [{table_name}] WHERE embedding MATCH ?{eligible} ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier and fixed column names, not user input
         (_serialize_f32(query_embedding), *params, limit),
     ).fetchall()
-    return [(row["chunk_id"], row["distance"]) for row in rows]
+    # sqlite-vec returns chunks at one distance in storage order, which differs between two spaces (#679).
+    return sorted(((row["chunk_id"], row["distance"]) for row in rows), key=lambda hit: (hit[1], hit[0]))
 
 
 def _rrf_merge(
@@ -276,6 +286,8 @@ def search(
     trace: SearchTrace | None = None,
     query_embedding: list[float] | None = None,
     query_embedding_identity: Mapping[str, object] | None = None,
+    among: Collection[int] | None = None,
+    folder_boost: bool = True,
 ) -> list[SearchResult]:
     """
     Hybrid search over indexed chunks.
@@ -315,6 +327,9 @@ def search(
             space's embedder, searched instead of asking the server's.
         query_embedding_identity: The ADR-0015 identity of the embedder that
             made it, which must be the queried space's.
+        among: When given, the only chunk ids eligible, in both legs.
+        folder_boost: False leaves the folder boost out, which only the active
+            space ever gets.
 
     Returns:
         Up to ``top_k`` SearchResult hits. Without reranking, ordered by
@@ -374,7 +389,7 @@ def search(
         else:
             fts_query = compile_fts_query(query)
         if fts_query:
-            fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy)
+            fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy, among)
             trace.fts = [cid for cid, _ in fts_results]
 
     if queried is not None:
@@ -391,7 +406,9 @@ def search(
                 query_embedding = truncate_embedding(query_embedding, queried["dim"])
             if query_embedding is None:
                 raise KnowledgeBaseError("the embedding service returned no usable vector for this query")
-        vec_results = _vec_search(conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy)
+        vec_results = _vec_search(
+            conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy, among
+        )
         trace.vec = [cid for cid, _ in vec_results]
 
     # Merge
@@ -409,7 +426,7 @@ def search(
 
     # --- Folder boost (#126), over every fused candidate ---
     score_map = dict(merged)
-    if queried is not None and query_embedding is not None:
+    if folder_boost and queried is not None and query_embedding is not None:
         score_map = _folder_boost(conn, queried["name"], query_embedding, [cid for cid, _ in merged], score_map)
 
     ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)

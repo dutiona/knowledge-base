@@ -439,6 +439,8 @@ def test_benchmark_happy_storage_ratio_is_the_dim_ratio(kb_conn):
         "overlap_at_k": {"mean": 0.8},
         "jaccard": {"mean": 0.7},
         "rank_correlation": {"mean": 0.9, "valid_count": 1},
+        "uninformative": False,
+        "coverage": {"chunks": 1, "compared": 1, "missing_a": 0, "missing_b": 0},
         "warnings": ["w1"],
     }
     with (
@@ -460,7 +462,7 @@ def test_benchmark_happy_storage_ratio_is_the_dim_ratio(kb_conn):
         "jaccard": {"mean": 0.7},
         "rank_correlation": {"mean": 0.9, "valid_count": 1},
     }
-    assert comp["warnings"] == ["w1"]
+    assert (comp["warnings"], comp["uninformative"], comp["coverage"]) == (["w1"], False, comparison["coverage"])
     mock_bcs.assert_called_once()
 
 
@@ -477,6 +479,8 @@ def test_benchmark_skips_deprecated_and_baseline(kb_conn):
         "overlap_at_k": {"mean": 1.0},
         "jaccard": {"mean": 1.0},
         "rank_correlation": {"mean": 1.0, "valid_count": 1},
+        "uninformative": False,
+        "coverage": {"chunks": 1, "compared": 1, "missing_a": 0, "missing_b": 0},
         "warnings": [],
     }
     with (
@@ -522,6 +526,8 @@ def test_benchmark_defaults_to_active_space(kb_conn):
         "overlap_at_k": {"mean": 0.5},
         "jaccard": {"mean": 0.4},
         "rank_correlation": {"mean": 0.6, "valid_count": 1},
+        "uninformative": False,
+        "coverage": {"chunks": 1, "compared": 1, "missing_a": 0, "missing_b": 0},
         "warnings": [],
     }
     with (
