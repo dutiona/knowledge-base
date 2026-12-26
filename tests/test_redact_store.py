@@ -579,6 +579,25 @@ def test_rewrite_redacts_a_secret_the_old_chunker_cut_between_windows(kb_conn, t
     assert _run(db, "redact") == 0
 
 
+def test_rewrite_redacts_a_private_key_over_two_windows(kb_conn, tmp_path, vectors, capsys):
+    """#742: neither window holds the whole key, and its lines are too short for any rule to see one alone."""
+    db = tmp_path / "test.db"
+    lines = [f"Zq7Xw3Rt9Lp2Vb6{i:02}Ay" for i in range(35)]
+    key = "\n".join(["-----BEGIN PRIVATE " + "KEY-----", *lines, "-----END PRIVATE " + "KEY-----"])
+    text = ("lorem ipsum " * 200)[:700] + key + "\n" + "dolor sit amet " * 80
+    windows = _legacy_windows(text)
+    assert not any(key in w for w in windows), "the windows must cut the key"
+    for i, window in enumerate(windows):
+        _with_vector(kb_conn, window, uri="/d/long.md", index=i)
+    kb_conn.commit()
+    kb_conn.close()
+
+    assert _run(db, "redact", "--rewrite") == 0
+    assert not any(_shows(_file_bytes(db), line, 19) for line in lines)
+    capsys.readouterr()
+    assert _run(db, "redact") == 0
+
+
 @pytest.mark.parametrize("argv", [["redact"], ["redact", "--rewrite"]])
 def test_redact_refuses_a_missing_database_instead_of_creating_it(tmp_path, capsys, argv):
     db = tmp_path / "typo.db"

@@ -27,7 +27,7 @@ import pytest
 from knowledge_base.redact import TOKEN_SHAPE, redact, redact_json, scrub
 
 FIXTURE = Path(__file__).parent / "fixtures" / "redaction-cases.jsonl"
-FIXTURE_SHA256 = "6deffd4aa5dd497ae4c6eb12f805227930cd1e6fd5904617bcab146d7b7a5d51"
+FIXTURE_SHA256 = "319ff3ed78b94384ac5cb6d94e0675652d5b4e627fe0b75fdcabb7cb0a871f25"
 _LINES = FIXTURE.read_text(encoding="utf-8").split("\n")
 HEADER = json.loads(_LINES[0])
 STORED = [json.loads(line) for line in _LINES[1:] if line]
@@ -253,11 +253,19 @@ _SMALL = 2**19
 #: run at this N from the pre-fix module, 3.52; a pure quadratic double 3.85+.
 _MAX_GROWTH = 2.8
 
+
+def _marker(which: str) -> str:
+    return f"-----{which} RSA PRIVATE " + "KEY-----"
+
+
 _HOSTILE = {  # the hostile shapes, each a builder of n bytes; the ids are the contract
     "jwt-prefix": lambda n: "=eyJ" * (n // 4),
     "url-authority": lambda n: "://u:p@" * (n // 7),
     "hex-context": lambda n: "token=a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6 " * (n // 39),
     "pem-line": lambda n: "-----BEGIN " * (n // 11),
+    # One marker and as many lines as fit, then markers alone, each stretch between two read once (#742).
+    "pem-cut": lambda n: _marker("BEGIN") + ("\n" + "aB3" * 20) * (n // 61),
+    "pem-begins": lambda n: (_marker("BEGIN") + "\n") * (n // 32),
     "hex-words": lambda n: "_a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6" * (n // 33),
     # One word, one underscore: a copied context-word tail made this quadratic (15 s at 8 MiB, now 0.6 s).
     "one-long-word": lambda n: "_" + ("g" + "0" * 32) * (n // 33),
