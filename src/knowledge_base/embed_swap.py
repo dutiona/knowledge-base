@@ -246,20 +246,6 @@ def record_truncation(conn: sqlite3.Connection, chunk_id: int, space_name: str, 
     )
 
 
-def record_folder_truncation(
-    conn: sqlite3.Connection, folder_path: str, space_name: str, cut: tuple[int, int] | None
-) -> None:
-    """Record that *folder_path*'s vector in *space_name* was cut to fit, or that it was not (*cut* None) (#656)."""
-    if cut is None:
-        conn.execute("DELETE FROM folder_summary_truncations WHERE folder_path = ?", (folder_path,))
-    else:
-        conn.execute(
-            "INSERT OR REPLACE INTO folder_summary_truncations (folder_path, space_name, tokens_before, tokens_after)"
-            " VALUES (?, ?, ?, ?)",
-            (folder_path, space_name, *cut),
-        )
-
-
 def truncated_chunks(conn: sqlite3.Connection, space_name: str) -> list[dict]:
     """Every chunk *space_name* stores cut, by id, first document and token counts, never its text (#620)."""
     return [
@@ -369,54 +355,21 @@ def backfill_space(
     }
 
 
-#: Each (folder, summary) row's vector, and the (tokens counted, tokens kept) of a summary the embedder cut to fit.
-_FolderVectors = dict[tuple[str, str], "tuple[list[float] | None, tuple[int, int] | None]"]
+def _empty_folder_vectors(conn: sqlite3.Connection, dim: int) -> None:
+    """Recreate folder_summaries_vec, which nothing fills any more (#723), at *dim*; commits nothing.
 
-
-def _folder_rows(conn: sqlite3.Connection) -> list[tuple[str, str]]:
-    return [(r["folder_path"], r["summary"]) for r in conn.execute("SELECT folder_path, summary FROM folder_summaries")]
-
-
-def _embed_folder_summaries(
-    embed: Callable[[list[str]], tuple[list[list[float] | None], Cuts]], rows: list[tuple[str, str]]
-) -> _FolderVectors:
-    if not rows:
-        return {}
-    vectors, cuts = embed([text for _path, text in rows])
-    return {row: (vector, cuts.get(i)) for i, (row, vector) in enumerate(zip(rows, vectors, strict=True))}
-
-
-def _write_folder_summaries_vec(conn: sqlite3.Connection, space_name: str, dim: int, vectors: _FolderVectors) -> None:
-    """Recreate folder_summaries_vec at *dim*, fill it and replace the folder cut records with *space_name*'s.
-
-    Commits nothing: the caller owns the transaction.
+    The previous release, should it take the store back, writes to it at the active space's dimension.
     """
-    conn.execute("DELETE FROM folder_summary_truncations")
     conn.execute("DROP TABLE IF EXISTS folder_summaries_vec")
-    conn.execute(f"""
-        CREATE VIRTUAL TABLE folder_summaries_vec USING vec0(
-            embedding float[{dim}],
-            +folder_path TEXT
-        )
-    """)
-    for (path, _text), (vec, cut) in vectors.items():
-        if vec is not None:
-            conn.execute(
-                "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-                (_serialize_f32(vec), path),
-            )
-            if cut is not None:
-                record_folder_truncation(conn, path, space_name, cut)
+    conn.execute(f"CREATE VIRTUAL TABLE folder_summaries_vec USING vec0(embedding float[{dim}], +folder_path TEXT)")
 
 
 def promote_space(conn: sqlite3.Connection, space_name: str) -> dict:
     """Promote a space to active, deprecating the current active space.
 
-    All or nothing (#569): the folder summaries are embedded first, outside the write lock,
-    then one ``BEGIN IMMEDIATE`` transaction rechecks completeness, re-embeds only the
-    summaries that changed meanwhile, swaps the statuses, syncs the config identity rows,
-    drops the ``similar`` relationships and rebuilds ``folder_summaries_vec``. A failure,
-    Ctrl-C included, changes nothing. Only a space of the declared identity can be promoted.
+    All or nothing (#569): one ``BEGIN IMMEDIATE`` transaction rechecks completeness, swaps
+    the statuses, syncs the config identity rows and drops the ``similar`` relationships. A
+    failure, Ctrl-C included, changes nothing. Only a space of the declared identity can be promoted.
     """
     space = conn.execute("SELECT * FROM embed_spaces WHERE name = ?", (space_name,)).fetchone()
     if space is None:
@@ -433,25 +386,19 @@ def promote_space(conn: sqlite3.Connection, space_name: str) -> dict:
     if conn.in_transaction:
         raise KnowledgeBaseError("promote_space needs a connection with no open transaction; commit or roll back first")
     _check_promotable(conn, space)  # fail fast; rechecked under the lock
-    embed = space_embedder(conn, dict(space))
-    snapshot = _embed_folder_summaries(embed, _folder_rows(conn))
 
     level = conn.isolation_level
     conn.isolation_level = None  # explicit BEGIN: Python's sqlite3 opens no transaction before DDL
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            # The target may have changed or gone while its summaries embedded unlocked.
+            # The target may have changed or gone before the lock.
             current_space = conn.execute("SELECT * FROM embed_spaces WHERE name = ?", (space_name,)).fetchone()
             if current_space is None or dict(current_space) != dict(space):
                 raise ValueError(f"Embedding space {space_name!r} changed during promotion; rerun it")
             _check_promotable(conn, space)
-            current = _folder_rows(conn)
-            changed = [row for row in current if row not in snapshot]
-            vectors = {row: snapshot[row] for row in current if row in snapshot}
-            vectors.update(_embed_folder_summaries(embed, changed))
             old_name = _swap_active(conn, space)
-            _write_folder_summaries_vec(conn, space_name, space["dim"], vectors)
+            _empty_folder_vectors(conn, space["dim"])
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -584,9 +531,9 @@ def get_space(conn: sqlite3.Connection, name: str) -> dict:
 def re_embed(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
     """Re-embed all chunks, of every strategy, to the declared identity via the space lifecycle (#569, #573, #674).
 
-    Creates a space of the declaration's whole identity, backfills it, promotes it, and
-    re-embeds folder summaries. The old space is left as 'deprecated' (not auto-cleaned). If
-    the backfill or the promotion fails, the new space is removed again and the error re-raised.
+    Creates a space of the declaration's whole identity, backfills it and promotes it. The old space is left as
+    'deprecated' (not auto-cleaned). If the backfill or the promotion fails, the new space is removed again and the
+    error re-raised.
     """
     declared = load_embed_settings()
     new_model, new_dim = declared.model, declared.dim
@@ -625,14 +572,10 @@ def re_embed(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
             logger.exception("could not remove the failed re-embed's space %r", space_name)
         raise
 
-    # Count folder summaries re-embedded (done inside promote_space)
-    folders_count = conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0]
-
     return {
         "chunks_processed": result["chunks_processed"],
         "chunks_refused": result["chunks_refused"],
         "truncated_chunks": result["truncated_chunks"],
-        "folders_processed": folders_count,
         "model": new_model,
         "dim": new_dim,
         "space": space_name,

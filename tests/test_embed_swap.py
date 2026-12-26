@@ -124,25 +124,25 @@ def test_re_embed_empty_db(mock_provider, tmp_path, monkeypatch):
     "knowledge_base.embed_swap.get_provider",
     return_value=_mock_provider(_fake_embed_new),
 )
-def test_re_embed_includes_folder_summaries(mock_provider, tmp_path, monkeypatch):
-    """re_embed re-creates folder_summaries_vec with the new model."""
+def test_re_embed_embeds_the_passages_only(mock_provider, tmp_path, monkeypatch):
+    """The unused table of the folders' vectors takes the new dimension, for the release before #723."""
     conn = _setup(tmp_path)
-
-    folder = tmp_path / "papers"
-    folder.mkdir()
-    (folder / "a.md").write_text("Paper about attention.\n")
-    ingest_file(conn, folder / "a.md")
-
-    # Verify folder summary exists
-    assert conn.execute("SELECT count(*) FROM folder_summaries").fetchone()[0] == 1
-    assert conn.execute("SELECT count(*) FROM folder_summaries_vec").fetchone()[0] == 1
+    _two_folders(conn)
+    add_chunk(conn, "Paper about attention.", source_uri="/docs/a/a.md")
+    conn.commit()
+    mock_provider.return_value.embed.reset_mock()
 
     _declare_new_model(monkeypatch)
     result = re_embed(conn)
 
-    assert result["folders_processed"] == 1
-    # Vec table rebuilt with new dim
-    assert conn.execute("SELECT count(*) FROM folder_summaries_vec").fetchone()[0] == 1
+    (call,) = mock_provider.return_value.embed.call_args_list
+    assert call.args[0] == ["Paper about attention."]
+    assert not any("folder" in key for key in result)
+    assert _vec_state(conn) == []
+    conn.execute(
+        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, '/docs/a')",
+        (_serialize_f32([0.5] * NEW_DIM),),
+    )
 
 
 # --- Slice D: producer-side identity hard-reject (AC6, #516) ---
@@ -182,18 +182,6 @@ def test_search_refuses_an_active_space_of_another_provider(kb_conn, http_reques
     kb_conn.commit()
     with pytest.raises(EmbeddingModelMismatchError, match="provider 'openai_compat'"):
         search(kb_conn, "attention", mode="vec")
-    assert http_requests == []
-
-
-def test_folder_summary_refuses_an_active_space_of_another_provider(kb_conn, http_requests):
-    from knowledge_base.exceptions import EmbeddingModelMismatchError
-    from knowledge_base.folder_summaries import update_folder_summary
-
-    add_chunk(kb_conn, "some text", source_uri="/docs/a.md")
-    kb_conn.execute("UPDATE embed_spaces SET provider = 'onnx' WHERE status = 'active'")
-    kb_conn.commit()
-    with pytest.raises(EmbeddingModelMismatchError, match="provider 'onnx'"):
-        update_folder_summary(kb_conn, "/docs")
     assert http_requests == []
 
 
@@ -242,62 +230,27 @@ def _vec_state(conn) -> list:
     )
 
 
-def _provider(vector: float = 0.25) -> MagicMock:
-    provider = MagicMock()
-    provider.embed.side_effect = lambda texts, model=None, expected_dim=TEST_EMBED_DIM: [
-        [vector] * expected_dim for _ in texts
-    ]
-    return provider
-
-
-@pytest.mark.parametrize("failure", ["embed", "insert", "interrupt"])
+@pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
 def test_promote_is_all_or_nothing(kb_conn, failure):
     from knowledge_base.embed_swap import promote_space
 
     _two_folders(kb_conn)
     create_space(kb_conn, "same", TEST_EMBED_MODEL, TEST_EMBED_DIM)
-    active = kb_conn.execute("SELECT name FROM embed_spaces WHERE status = 'active'").fetchone()[0]
-    kb_conn.execute(
-        "INSERT INTO folder_summary_truncations (folder_path, space_name, tokens_before, tokens_after)"
-        " VALUES ('/docs/a', ?, 9, 4)",
-        (active,),
-    )
-    kb_conn.commit()
-    truncations = "SELECT folder_path, space_name FROM folder_summary_truncations"
-    before = (_config_rows(kb_conn), _space_rows(kb_conn), _vec_state(kb_conn), kb_conn.execute(truncations).fetchall())
-    provider = _provider()
-    calls = {"n": 0}
-    real_serialize = _serialize_f32
+    before = (_config_rows(kb_conn), _space_rows(kb_conn), _vec_state(kb_conn))
 
-    def _serialize(vec):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise KeyboardInterrupt if failure == "interrupt" else RuntimeError("insert failed")
-        return real_serialize(vec)
-
-    if failure == "embed":
-        provider.embed.side_effect = RuntimeError("embed failed")
     with (
-        patch("knowledge_base.embed_swap.get_provider", return_value=provider),
-        patch("knowledge_base.embed_swap._serialize_f32", _serialize),
-        pytest.raises((RuntimeError, KeyboardInterrupt)),
+        patch("knowledge_base.embed_swap._empty_folder_vectors", side_effect=failure),  # the last write
+        pytest.raises(failure),
     ):
         promote_space(kb_conn, "same")
 
     assert kb_conn.isolation_level == ""
-    assert (
-        _config_rows(kb_conn),
-        _space_rows(kb_conn),
-        _vec_state(kb_conn),
-        kb_conn.execute(truncations).fetchall(),
-    ) == before
+    assert (_config_rows(kb_conn), _space_rows(kb_conn), _vec_state(kb_conn)) == before
     fresh = get_connection(Path(kb_conn.execute("PRAGMA database_list").fetchone()["file"]))
-    assert (_config_rows(fresh), _space_rows(fresh), _vec_state(fresh), fresh.execute(truncations).fetchall()) == before
+    assert (_config_rows(fresh), _space_rows(fresh), _vec_state(fresh)) == before
     fresh.close()
-    with patch("knowledge_base.embed_swap.get_provider", return_value=_provider()):
-        promote_space(kb_conn, "same")  # a retry succeeds
+    promote_space(kb_conn, "same")  # a retry succeeds
     assert ("same", "active", TEST_EMBED_MODEL) in _space_rows(kb_conn)
-    assert kb_conn.execute(truncations).fetchall() == []  # the promoted space embedded both summaries whole
 
 
 def test_promote_refuses_a_pending_transaction(kb_conn):
@@ -312,33 +265,6 @@ def test_promote_refuses_a_pending_transaction(kb_conn):
     assert kb_conn.in_transaction
     assert kb_conn.execute("SELECT COUNT(*) FROM papers WHERE title = 'pending'").fetchone()[0] == 1
     kb_conn.rollback()
-
-
-def test_promote_re_embeds_a_summary_changed_after_the_snapshot(kb_conn):
-    from knowledge_base.embed_swap import promote_space
-
-    _two_folders(kb_conn)
-    create_space(kb_conn, "same", TEST_EMBED_MODEL, TEST_EMBED_DIM)
-    path = Path(kb_conn.execute("PRAGMA database_list").fetchone()["file"])
-    seen: list[list[str]] = []
-
-    def _embed(texts, model=None, expected_dim=TEST_EMBED_DIM):
-        seen.append(list(texts))
-        if len(seen) == 1:  # between the snapshot and the lock, another writer edits a summary
-            other = get_connection(path)
-            other.execute("UPDATE folder_summaries SET summary = 'alpha revised' WHERE folder_path = '/docs/a'")
-            other.commit()
-            other.close()
-        return [[0.1 if t == "alpha revised" else 0.25] * expected_dim for t in texts]
-
-    provider = MagicMock()
-    provider.embed.side_effect = _embed
-    with patch("knowledge_base.embed_swap.get_provider", return_value=provider):
-        promote_space(kb_conn, "same")
-    assert seen == [["alpha text", "beta text"], ["alpha revised"]]
-    stored = dict(_vec_state(kb_conn))
-    assert stored["/docs/a"] == _serialize_f32([0.1] * TEST_EMBED_DIM)
-    assert stored["/docs/b"] == _serialize_f32([0.25] * TEST_EMBED_DIM)
 
 
 def test_failed_re_embed_leaves_no_orphan_space(kb_conn):
@@ -370,25 +296,24 @@ def test_a_running_process_embeds_only_at_its_own_declaration(kb_conn, http_requ
     assert "Authorization" not in http_requests[0].headers
 
 
-def test_promote_refuses_a_target_removed_while_it_embedded(kb_conn):
+def test_promote_refuses_a_target_removed_before_the_lock(kb_conn):
+    from knowledge_base import embed_swap
     from knowledge_base.embed_swap import cleanup_space, deprecate_space, promote_space
 
-    _two_folders(kb_conn)
     create_space(kb_conn, "same", TEST_EMBED_MODEL, TEST_EMBED_DIM)
     path = Path(kb_conn.execute("PRAGMA database_list").fetchone()["file"])
     before = (_config_rows(kb_conn), _space_rows(kb_conn))
+    check = embed_swap._check_promotable
 
-    def _embed(texts, model=None, expected_dim=TEST_EMBED_DIM):
+    def _check_then_remove(conn, space):
+        check(conn, space)
         other = get_connection(path)  # another tool removes the target mid-promotion
         deprecate_space(other, "same")
         cleanup_space(other, "same")
         other.close()
-        return [[0.25] * expected_dim for _ in texts]
 
-    provider = MagicMock()
-    provider.embed.side_effect = _embed
     with (
-        patch("knowledge_base.embed_swap.get_provider", return_value=provider),
+        patch("knowledge_base.embed_swap._check_promotable", _check_then_remove),
         pytest.raises(ValueError, match="changed"),
     ):
         promote_space(kb_conn, "same")

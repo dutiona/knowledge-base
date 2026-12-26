@@ -992,7 +992,6 @@ def test_remove_a_deleted_files_document(tmp_path, capsys, stub_document_embedde
     conn.execute("INSERT INTO paper_paths (paper_id, path) VALUES (?, ?)", (paper, uri))
     conclusion = record_conclusion(conn, "claim", source_chunk_ids=[gone, other])["conclusion_id"]
     conn.commit()
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 1
     conn.close()
     doc.unlink()
 
@@ -1009,8 +1008,6 @@ def test_remove_a_deleted_files_document(tmp_path, capsys, stub_document_embedde
     assert conn.execute("SELECT abstract_chunk_id FROM papers WHERE id = ?", (paper,)).fetchone()[0] is None
     cited = conn.execute("SELECT source_chunk_ids FROM conclusions WHERE id = ?", (conclusion,)).fetchone()[0]
     assert json.loads(cited) == [other]
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 0
     assert conn.execute("SELECT path FROM paper_paths WHERE paper_id = ?", (paper,)).fetchone()[0] == uri
 
 

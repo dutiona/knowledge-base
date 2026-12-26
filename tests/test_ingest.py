@@ -3318,8 +3318,35 @@ def test_ingest_directory_stores_every_matching_file_at_any_depth(
     files = [(docs / name).resolve() for name in stored]
     found = [r["source_uri"] for r in kb_conn.execute("SELECT DISTINCT source_uri FROM passages ORDER BY source_uri")]
     assert found == [r["file"] for r in results] == [f.as_posix() for f in files]
-    summaries = kb_conn.execute("SELECT folder_path FROM folder_summaries").fetchall()
-    assert {r["folder_path"] for r in summaries} == {f.parent.as_posix() for f in files}
+
+
+def test_an_ingest_embeds_its_passages_and_nothing_else(kb_conn, stub_document_embedder, tmp_path):
+    first, folder = tmp_path / "first.md", tmp_path / "papers"
+    folder.mkdir()
+    first.write_text("A note on erosions.")
+    for name in ("a.md", "b.md"):
+        (folder / name).write_text(f"What {name} says of openings.")
+
+    ingest_file(kb_conn, first)
+    ingest_directory(kb_conn, folder)
+    first.write_text("A note on dilations.")
+    reingest_file(kb_conn, first)
+
+    assert stub_document_embedder == [
+        "A note on erosions.",
+        "What a.md says of openings.",
+        "What b.md says of openings.",
+        "A note on dilations.",
+    ]
+
+
+def test_a_documents_name_is_written_with_forward_slashes(kb_conn, stub_document_embedder, tmp_path):
+    """On Windows too (#158)."""
+    note = tmp_path / "papers" / "a.md"
+    note.parent.mkdir()
+    note.write_text("Paper about attention.")
+    ingest_file(kb_conn, note)
+    assert kb_conn.execute("SELECT source_uri FROM passages").fetchone()[0] == note.resolve().as_posix()
 
 
 # --- a file that is not text (#436) ---

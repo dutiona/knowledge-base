@@ -21,7 +21,6 @@ from knowledge_base.db import (
 )
 from knowledge_base.embed_swap import backfill_space, create_space, promote_space, truncated_chunks
 from knowledge_base.exceptions import KnowledgeBaseError
-from knowledge_base.folder_summaries import update_folder_summary
 from knowledge_base.ingest import Figure, ingest_file, ingest_text, reingest_file, remove_document
 from knowledge_base.search import search
 from knowledge_base.papers import (
@@ -154,16 +153,6 @@ def test_a_reingest_that_loses_a_passage_keeps_the_stored_document(
     assert not store.in_transaction
     assert [r["content"] for r in store.execute("SELECT content FROM chunks")] == [OWN]
     assert _holders(store, OWN) == [(uri, "markdown", 0)]
-
-
-def test_a_file_of_shared_passages_joins_its_folders_summary(store, tmp_path):
-    first, _ = _file(tmp_path, "a.md", SHARED)
-    copy, _ = _file(tmp_path, "copy.md", SHARED)
-    ingest_file(store, first)
-    assert ingest_file(store, copy)["chunks_added"] == 0
-
-    (summary,) = store.execute("SELECT summary FROM folder_summaries").fetchone()
-    assert [line.split(":")[0] for line in summary.splitlines()] == ["a.md", "copy.md"]
 
 
 def test_a_session_pairs_only_the_documents_ingested_in_it(store):
@@ -310,7 +299,6 @@ def test_an_unchanged_reingest_keeps_ids_conclusions_and_figures(store, stub_doc
         assert len(before) > 1
         conclusion = record_conclusion(store, "claim", source_chunk_ids=list(before.values()))["conclusion_id"]
         abstract = store.execute("SELECT abstract_chunk_id FROM papers WHERE id = ?", (paper,)).fetchone()[0]
-        update_folder_summary(store, path.parent.as_posix())  # the figure changed it
         stub_document_embedder.clear()
 
         assert reingest_file(store, path) == {

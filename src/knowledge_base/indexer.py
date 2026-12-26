@@ -388,9 +388,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Remove the document stored under SOURCE_URI, a web page's figures included, in one transaction. A passage "
             "that no other document holds is deleted with its vectors in every embedding space and every reference to "
             "it (chunks_deleted); one that another document holds stays (chunks_kept). A file document is "
-            "removed only once its file is gone (deleted or moved); reingest replaces one that exists. Its folder's "
-            "summary is dropped until the folder's next ingest or redact --rewrite; a registered paper keeps its "
-            "record and path (move a registered paper's file with relocate_paper_tool instead: it keeps its chunks), "
+            "removed only once its file is gone (deleted or moved); reingest replaces one that exists. A registered "
+            "paper keeps its record and path (move its file with relocate_paper_tool instead: it keeps its chunks), "
             "and images extracted from the file stay on disk. The removed text stays in the database file until "
             "knowledge-base-ingest redact --rewrite purges it."
         ),

@@ -986,7 +986,7 @@ def _migrate_normalize_source_uri(conn: sqlite3.Connection) -> None:
     """One-time migration: replace backslashes in source_uri and paper_paths.path.
 
     Prior to this fix, ``str(Path(...))`` on Windows produced backslash
-    separators that broke ``posixpath``-based folder-summary LIKE queries.
+    separators that broke ``posixpath``-based folder queries.
     This migration normalises any legacy rows so lookups remain consistent.
     Idempotent — runs a no-op UPDATE when no backslashes are present.
     """
@@ -1332,7 +1332,7 @@ def _create_base_schema(conn: sqlite3.Connection, embed_dim: int) -> None:
     CREATE INDEX IF NOT EXISTS idx_prediction_errors_unresolved
         ON prediction_errors(detected_at) WHERE resolved_at IS NULL;
 
-    -- Folder summaries (#126)
+    -- Folder summaries (#126): nothing fills them any more (#723)
     CREATE TABLE IF NOT EXISTS folder_summaries (
         folder_path TEXT PRIMARY KEY,
         summary TEXT NOT NULL,
@@ -1414,6 +1414,17 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
         migration(conn)
 
 
+def _delete_folder_summaries(conn: sqlite3.Connection) -> None:
+    """Delete the folder summaries an earlier release left (#723): nothing reads them, and they hold documents' text.
+
+    The three tables stay until #677's schema step drops them.
+    """
+    if conn.execute("SELECT 1 FROM folder_summaries LIMIT 1").fetchone():
+        with conn:
+            conn.execute("DELETE FROM folder_summaries_vec")
+            conn.execute("DELETE FROM folder_summaries")  # each one's cut record follows by its foreign key
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     """Bring *conn*'s database to the current schema (idempotent orchestrator).
 
@@ -1428,6 +1439,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     version = _migrate.get_schema_version(conn)  # None tolerates a missing config table
     if version is not None:
         if version == current:
+            _delete_folder_summaries(conn)
             return  # already at the current schema — cheap no-op, no rebuild
         if version > current:
             raise KnowledgeBaseError(

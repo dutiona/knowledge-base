@@ -151,10 +151,6 @@ def _documents(conn) -> set[str]:
     return {name for (name,) in conn.execute("SELECT source_uri FROM chunk_occurrences")}
 
 
-def _folders(conn) -> set[str]:
-    return {name for (name,) in conn.execute("SELECT folder_path FROM folder_summaries")}
-
-
 @pytest.fixture
 def ingested(kb_conn, corpus, stub_document_embedder) -> Path:
     """The corpus folder, ingested, with a paper registered on its PDF."""
@@ -179,14 +175,13 @@ def moved(ingested, tmp_path, monkeypatch) -> Path:
 
 
 def test_a_moved_corpus_is_ingested_again_without_a_new_document(kb_conn, moved, stub_document_embedder):
-    held, summaries = _documents(kb_conn), _folders(kb_conn)
-    assert summaries == {"corpus:", "corpus:/memory"}
+    held = _documents(kb_conn)
     stub_document_embedder.clear()
 
     assert [result["chunks_added"] for result in ingest_directory(kb_conn, moved)] == [0, 0, 0]
 
-    assert (_documents(kb_conn), _folders(kb_conn)) == (held, summaries)
-    assert stub_document_embedder == []  # neither a passage nor a folder's summary is new
+    assert _documents(kb_conn) == held
+    assert stub_document_embedder == []
 
 
 def test_a_moved_file_is_reingested_into_its_document(kb_conn, moved):
@@ -253,7 +248,6 @@ def test_a_corpus_file_is_removed_only_once_it_is_known_to_be_gone(kb_conn, move
         reingest_file(kb_conn, moved / "overview.md")
     assert remove_document(kb_conn, name)["chunks_deleted"] == 1
     assert name not in _documents(kb_conn)
-    assert "corpus:" not in _folders(kb_conn)
 
 
 def test_a_paper_is_registered_by_path_or_by_cited_name(kb_conn, ingested, monkeypatch):

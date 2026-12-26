@@ -357,7 +357,6 @@ def test_a_space_records_its_own_instruction(model, recorded, sent, tmp_path, mo
 
 def test_no_document_carries_the_instruction(tmp_path, monkeypatch, embedder):
     from knowledge_base.embed_swap import backfill_space, create_space, promote_space
-    from knowledge_base.folder_summaries import update_folder_summary
     from knowledge_base.ingest import ingest_text
 
     monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MODEL", QWEN)
@@ -365,11 +364,10 @@ def test_no_document_carries_the_instruction(tmp_path, monkeypatch, embedder):
     ingest_text(conn, "Attention is all you need.", source_uri="/docs/a.md", source_type="markdown")
     stored = [row["content"] for row in conn.execute("SELECT content FROM chunks")]
     assert embedder.inputs() == stored
-    assert update_folder_summary(conn, "/docs")
     create_space(conn, "alt", QWEN, TEST_EMBED_DIM)
     backfill_space(conn, "alt")
     promote_space(conn, "alt")
-    assert len(embedder.bodies) >= 4
+    assert len(embedder.bodies) == 2
     assert not [text for text in embedder.inputs() if "Instruct:" in text]
 
 
@@ -640,14 +638,11 @@ def test_adopting_a_served_artifact_is_a_re_embed(monkeypatch, capsys, embedder)
 
 def _call_boundary(boundary: str, conn: sqlite3.Connection, space: str) -> None:
     from knowledge_base.embed_swap import backfill_space, promote_space
-    from knowledge_base.folder_summaries import update_folder_summary
     from knowledge_base.ingest import ingest_text
     from knowledge_base.search import search
 
     if boundary == "ingest_text":
         ingest_text(conn, "A new document.", source_uri="/docs/new.md", source_type="markdown")
-    elif boundary == "update_folder_summary":
-        update_folder_summary(conn, "/docs")
     elif boundary == "search":
         search(conn, "attention", mode="vec", space_name=None if space == "default" else space)
     elif boundary == "backfill_space":
@@ -669,7 +664,7 @@ def _drift_store(tmp_path, monkeypatch, *, named: bool, provider_env: dict[str, 
     return conn, ("alt" if named else "default")
 
 
-_ACTIVE_BOUNDARIES = ["ingest_text", "update_folder_summary", "search"]
+_ACTIVE_BOUNDARIES = ["ingest_text", "search"]
 _NAMED_BOUNDARIES = ["search", "backfill_space", "promote_space"]
 _DRIFT = [
     ("provider", "provider = 'onnx'"),

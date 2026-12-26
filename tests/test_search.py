@@ -12,8 +12,7 @@ from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
-from knowledge_base.search import MAX_TOP_K, RRF_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
-from knowledge_base.utils import serialize_f32
+from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
 from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
@@ -701,22 +700,6 @@ def test_the_reranker_sees_min_rerank_top_n_eligible_candidates(graded_store, mo
         )
 
     assert recorder.calls == [[content[cid] for cid in _eligible(ids, DEEP, filters)[:rerank_top_n]]]
-
-
-@pytest.mark.parametrize(("mode", "legs"), [("vec", 1), ("hybrid", 2)])
-def test_a_folder_summary_moves_no_result(graded_store, mode, legs):
-    """The third document's folder summary equals the query; order and scores stay those of the legs' ranks."""
-    ids = _graded(graded_store, [("web", "mechanical")] * 3)
-    graded_store.execute(
-        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-        (serialize_f32(_QUERY_VECTOR), "/graded/2"),
-    )
-    graded_store.commit()
-
-    results = search(graded_store, "attention", top_k=3, mode=mode)
-
-    assert [r.chunk_id for r in results] == ids
-    assert [r.score for r in results] == pytest.approx([legs / (RRF_K + rank) for rank in (1, 2, 3)])
 
 
 def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_store, tmp_path):
