@@ -246,7 +246,10 @@ def _record_entity(
     commit: bool = True,
     source: str = "user",
 ) -> int:
-    """Insert-or-update a named entity (method/dataset) and return its ID."""
+    """Insert-or-update a named entity (method/dataset) and return its ID.
+
+    An extraction that finds one the user recorded leaves it as the user wrote it (#321).
+    """
     if table not in _ENTITY_TABLES:
         raise ValueError(f"Invalid entity table: {table!r}")
     name, description = redact_json([name, description])
@@ -254,7 +257,8 @@ def _record_entity(
         f"INSERT INTO {table} (name, paper_id, description, chunk_id, source)"  # noqa: S608  # trusted internal identifier, not user input
         " VALUES (?, ?, ?, ?, ?)"
         " ON CONFLICT(name, paper_id)"
-        " DO UPDATE SET description = excluded.description, chunk_id = excluded.chunk_id, source = excluded.source",
+        " DO UPDATE SET description = excluded.description, chunk_id = excluded.chunk_id, source = excluded.source"
+        f" WHERE excluded.source = 'user' OR {table}.source <> 'user'",
         (name, paper_id, description, chunk_id, source),
     )
     if commit:
@@ -647,15 +651,19 @@ def _resolve_entities(all_extractions: list[dict], cfg: dict) -> dict:
 
 
 def _clear_previous_extraction(conn: sqlite3.Connection, paper_id: int) -> None:
-    """Delete previous extraction data for idempotency. FK-dependency order."""
-    conn.execute("DELETE FROM metrics WHERE paper_id = ?", (paper_id,))
-    conn.execute(
-        "DELETE FROM entity_mentions WHERE entity_id IN (SELECT id FROM entities WHERE paper_id = ?)",
-        (paper_id,),
-    )
-    conn.execute("DELETE FROM entities WHERE paper_id = ?", (paper_id,))
-    conn.execute("DELETE FROM datasets WHERE paper_id = ?", (paper_id,))
-    conn.execute("DELETE FROM methods WHERE paper_id = ?", (paper_id,))
+    """Delete what earlier extractions of the paper stored, in FK-dependency order; what the user recorded stays (#321).
+
+    So does an extracted method or dataset that a remaining metric refers to: the user recorded that metric.
+    """
+    extracted = "paper_id = ? AND source = 'llm_extraction'"
+    for sql in (
+        f"DELETE FROM metrics WHERE {extracted}",  # noqa: S608  # constant SQL
+        f"DELETE FROM entity_mentions WHERE entity_id IN (SELECT id FROM entities WHERE {extracted})",  # noqa: S608  # constant SQL
+        f"DELETE FROM entities WHERE {extracted}",  # noqa: S608  # constant SQL
+        f"DELETE FROM datasets WHERE {extracted} AND NOT EXISTS (SELECT 1 FROM metrics WHERE dataset_id = datasets.id)",  # noqa: S608  # constant SQL
+        f"DELETE FROM methods WHERE {extracted} AND NOT EXISTS (SELECT 1 FROM metrics WHERE method_id = methods.id)",  # noqa: S608  # constant SQL
+    ):
+        conn.execute(sql, (paper_id,))
 
 
 def _store_resolved(

@@ -23,7 +23,7 @@ What it returns passes the same [grounding](#grounding) as a chunk's findings.
 
 2. **Resolve** -- All extracted entity mentions are sorted by type and name, then sent to the LLM in calls of at most 8,000 characters of mentions, so neither the prompt nor the answer grows with the paper. Two aliases in different calls stay separate entities, unless a group of each takes the same canonical name. The resolution prompt asks the LLM to group mentions that refer to the same real-world entity, choosing the most specific/formal name as canonical; a canonical name the paper does not use is replaced with the group's first member. Entity resolution applies to **methods and datasets only**; metrics bypass resolution and are attributed to their resolved method/dataset via surface form lookup.
 
-3. **Store** -- Resolved entities are written atomically. Previous extraction data for the paper is cleared first (idempotent). Methods and datasets are inserted into their respective tables, entity mentions are recorded with chunk provenance, and metrics are linked to their resolved method and dataset IDs.
+3. **Store** -- Resolved entities are written atomically. What an earlier extraction stored for the paper is cleared first (idempotent); [what you recorded](#manual-recording) stays. Methods and datasets are inserted into their respective tables, entity mentions are recorded with chunk provenance, and metrics are linked to their resolved method and dataset IDs.
 
 The entire store phase is wrapped in a transaction with rollback on failure.
 
@@ -141,6 +141,10 @@ You can record methods, datasets, and metrics manually without LLM extraction:
 ```
 
 Methods and datasets upsert on `(name, paper_id)` conflict -- re-recording the same name updates the description. Metrics always insert (no upsert).
+
+What you record is marked `source: "user"`, and extracting the paper again never deletes or rewrites it. An extraction
+that finds a method or dataset you recorded keeps your description, and one that no longer finds a method or dataset your
+metric refers to leaves it in place. A metric you recorded stays beside the extracted ones, even when they disagree.
 
 ## Cross-Paper Comparison
 

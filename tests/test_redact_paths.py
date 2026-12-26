@@ -375,7 +375,7 @@ def test_a_failed_figure_write_changes_nothing(
     kb_conn, stub_document_embedder, http_requests, fake_dns, public_net, tmp_path, site
 ):
     """A figure writer replaces its figures in one transaction: a failure keeps the old ones, none left open (#597)."""
-    from knowledge_base.web import _cleanup_stale_inline_images
+    from knowledge_base.web import _extract_html_images
 
     fake_dns.update({"img.example.test": ["203.0.113.11"]})
     seed = _run_html_images if site == "stale-cleanup" else site
@@ -397,7 +397,7 @@ def test_a_failed_figure_write_changes_nothing(
         pytest.raises(sqlite3.OperationalError),
     ):
         if site == "stale-cleanup":
-            _cleanup_stale_inline_images(kb_conn, "https://docs.example.test/page")
+            _extract_html_images(kb_conn, "<html></html>", "https://docs.example.test/page")
         else:
             site(kb_conn, tmp_path, http_requests)
 

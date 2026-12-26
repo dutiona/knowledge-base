@@ -138,6 +138,14 @@ Each captured element is sent individually to the vision model for description, 
 
 Element capture requires both browser rendering and a vision model to be configured.
 
+### Figures of a Page Ingested Again
+
+Ingesting a page again replaces its figures by those it shows now. An image that is still there but could not be
+downloaded, captured or described keeps the figure stored for it, and `figures_failed` in the result counts these
+images: ingest the page again to replace their figures. A canvas or SVG element is recognized by its place on the page.
+The figures only a rendering shows (a screenshot, an element, an image absent from the static HTML) also stay when the
+run does not render the page, and all of them when it has no vision model.
+
 ## Directory Ingestion
 
 Pass a directory path to `ingest`. It recursively walks the directory (`rglob("*")`) and ingests files with extensions: `.pdf`, `.md`, `.txt`, `.typ`, `.rst`. Code files like `.py` are not included in directory walks -- ingest them individually.

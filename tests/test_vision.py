@@ -704,6 +704,19 @@ def test_vision_call_filters_invalid_figures(vision_server):
     assert result[1]["figure_type"] == "table"
 
 
+def test_vision_call_without_one_valid_figure_fails(vision_server):
+    """Not an answer that there is no figure, which would remove the stored ones; an empty list is."""
+    from knowledge_base.vision import _vision_call
+
+    config = {"base_url": VISION_URL, "model": "test", "floor": True, "allow_loopback": False}
+    vision_server.handlers[VISION_HOST] = _chat_reply(json.dumps([{"description": "No type field"}, "stray"]))
+    with pytest.raises(ValueError, match="no valid figure"):
+        _vision_call("base64data", "prompt", **config)
+
+    vision_server.handlers[VISION_HOST] = _chat_reply("[]")
+    assert _vision_call("base64data", "prompt", **config) == []
+
+
 def test_vision_call_unwraps_dict_wrapper(vision_server):
     """Response as {"figures": [...]} is unwrapped."""
     from knowledge_base.vision import _vision_call

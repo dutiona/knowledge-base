@@ -126,13 +126,14 @@ its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
   "source_type": "web",
   "browser_rendered": false,
   "figures_extracted": 0,
+  "figures_failed": 0,
   "chunks_added": 5,
   "chunks_skipped": 0,
   "title": "Example Page Title"
 }
 ```
 
-Falls back to browser rendering (if configured) when trafilatura extracts insufficient content (< 200 chars). When browser rendering is active, figures may also be extracted from a viewport screenshot.
+Falls back to browser rendering (if configured) when trafilatura extracts insufficient content (< 200 chars). When browser rendering is active, figures may also be extracted from a viewport screenshot. `figures_failed` counts the images that could not be downloaded, captured or described; the [figures stored for them](../usage/ingesting-documents.md#figures-of-a-page-ingested-again) stay.
 
 ### ingest_text
 
