@@ -14,6 +14,37 @@ If pymupdf4llm is not installed, ingestion falls back to flat text extraction vi
 
 The parser runs in a child process, 20 pages at a time, and each child is killed at 3 GB of memory or after 600 seconds. A slice over the memory limit is parsed again in two halves, down to one page; a slice over the time limit is not. A PDF with one page over the memory limit or a slice over the time limit, or that the parser cannot read, fails alone: nothing of it is stored, the error names the file and, for the memory limit, the page, and an earlier ingest of it stays as it was. In a directory the next file is ingested; the failed file is listed with its `error` in `details` and counted in `files_failed`, and `knowledge-base-ingest` exits non-zero.
 
+### Damaged PDF Text
+
+Some PDFs carry a wrong character table for one of their fonts: the page shows a parenthesis, and the text layer gives a
+control character or U+FFFD, the replacement character. KB stores such a text as it is, so a search for the formula, or
+a quote taken from the page, misses it.
+
+The result of `ingest` and `reingest` counts this for a PDF: `passages` is the number of distinct text passages the file
+gave, and `damaged_passages` how many of them hold U+FFFD or a control character other than a tab or a line break.
+
+`knowledge-base-ingest status --damaged` lists the PDFs of a store that hold at least one damaged passage, the largest
+share first. It only reads, and runs beside a server:
+
+```json
+[
+  {
+    "file": "/home/user/papers/old-journal.pdf",
+    "passages": 90,
+    "damaged_passages": 77
+  }
+]
+```
+
+The list counts what the store holds, and a result what the file gave. They differ for a file that changed and was
+ingested again, whose earlier passages stay until `reingest` replaces them.
+
+The count is a floor, not a score of quality. It does not see table rows fused into one cell, a wrong reading order, a
+formula read as loose letters, or a scan with no text layer. Reading the text layer again does not repair a damaged PDF:
+its pages have to be read as images, which KB does not do for text yet
+([#108](https://github.com/dutiona/knowledge-base/issues/108),
+[#534](https://github.com/dutiona/knowledge-base/issues/534)).
+
 ## Markdown and Text Files
 
 Markdown (`.md`), plain text (`.txt`), Typst (`.typ`), and reStructuredText (`.rst`) files are all read as plain text and chunked using fixed-size splitting: 1000 characters per chunk with 200-character overlap. No header-aware chunking is applied to these formats -- header-aware splitting is only used for PDFs (via pymupdf4llm's markdown output).
@@ -168,12 +199,16 @@ The response includes per-file results:
     {
       "file": "/home/user/papers/paper1.pdf",
       "chunks_added": 22,
-      "chunks_skipped": 0
+      "chunks_skipped": 0,
+      "passages": 22,
+      "damaged_passages": 0
     },
     {
       "file": "/home/user/papers/paper2.pdf",
       "chunks_added": 15,
-      "chunks_skipped": 0
+      "chunks_skipped": 0,
+      "passages": 15,
+      "damaged_passages": 3
     },
     {
       "file": "/home/user/papers/notes.md",
