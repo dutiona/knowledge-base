@@ -15,7 +15,7 @@ Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, rec
 
 **0 of 24 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
-24 scored questions, and 0 that the corpus cannot answer.
+24 scored questions; 5 of them have no passage that states the answer, and score 0.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -23,18 +23,14 @@ Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, rec
 | vec | 0.542 | 0.667 | 0.792 | 0.542 | 0.667 | 0.792 | 0.579 | 0.466 |
 | hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.618 | 0.393 |
 
-| Category, hybrid | Questions | Coverage@10 | nDCG@10 |
-| --- | ---: | ---: | ---: |
-| named_terms | 24 | 0.708 | 0.618 |
-
 Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
 | Folder boost, on against off | Lost with the boost | Gained with the boost | nDCG@10, on minus off |
 | --- | ---: | ---: | --- |
 | vec, the corpus as it is | 0 | 0 | +0.000 [+0.000, +0.000] |
-| vec, half of the documents outside the folders | 0 | 1 | -0.018 [-0.064, +0.016] |
+| vec, half of the file documents outside the folders | 0 | 1 | -0.018 [-0.064, +0.016] |
 | hybrid, the corpus as it is | 0 | 0 | +0.000 [+0.000, +0.000] |
-| hybrid, half of the documents outside the folders | 2 | 0 | -0.029 [-0.064, -0.001] |
+| hybrid, half of the file documents outside the folders | 2 | 0 | -0.029 [-0.064, -0.001] |
 <!-- golden:end -->
 
 ## What the numbers mean
@@ -50,11 +46,9 @@ in part (grade 1). Every search asks for 20 results.
 - **The legs**: `fts` is the keyword search alone, `vec` the vector search alone, `hybrid` their fusion, which
   `search_index` runs by default.
 - **The folder boost table** compares each search with and without [the folder boost](../usage/searching.md), on the
-  corpus as it is and on a copy where a fixed half of the documents has been moved outside the folders. A question is
-  *lost with the boost* when its answer is in the first 10 without the boost and not with it, *gained* in the reverse
-  case; the last column is the mean change of nDCG@10 with its 95% bootstrap interval.
-- **The distance to the nearest passage** is the one thing measured on the questions the corpus cannot answer, of
-  which the set has none yet: it shows whether a distance could tell them apart from the others.
+  corpus as it is and on a copy where a fixed half of the file documents has been moved outside the folders. A
+  question is *lost with the boost* when its answer is in the first 10 without the boost and not with it, *gained* in
+  the reverse case; the last column is the mean change of nDCG@10 with its 95% bootstrap interval.
 
 ## When a change moves the ranking
 
@@ -72,13 +66,14 @@ tests skip on a machine that does not hold the snapshot.
 
 ## Limits
 
-- **Provisional.** Until the owner has judged a question, it was judged by two models. The set can compare two
-  versions of search; it cannot say how good search is.
 - **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that rises, an
   unjudged one that moves, and a missed question whose answer is now found all leave it green.
 - **24 questions of one kind.** Each names the terms of the paper it expects, which favours the keyword leg and says
   nothing of a paraphrase, of an answer spread over two papers, of a table, or of a question the corpus cannot answer.
   A difference of one or two questions between two versions is within what 24 questions can tell apart by chance.
+  Do not read Coverage against the 60% and 80% thresholds of #250: that decision needs questions of every kind, judged
+  by the owner.
+- **Recall equals Coverage here**: every question has one part. The two differ once a question needs two passages.
 - **A grade depends on what else was in the pool**: a near-answer beside a better passage was graded 1. Coverage is a
   lower bound (`tests/memarchbench/fixtures/README.md`).
 - **The order depends on the number of results asked for**: each leg contributes three times that number of

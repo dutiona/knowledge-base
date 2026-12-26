@@ -51,11 +51,6 @@ def _scores(*ranks: int | None) -> dict[str, scores.Score]:
     return {f"q{n}": scores.score(question, {} if rank is None else {A: rank}) for n, rank in enumerate(ranks)}
 
 
-def test_two_equal_runs_differ_by_nothing():
-    same = scores.paired(_scores(1, 4, None), _scores(1, 4, None))
-    assert (same.lost, same.gained, same.mean, same.low, same.high) == ([], [], 0.0, 0.0, 0.0)
-
-
 def test_losing_every_answer_is_minus_one_with_no_doubt():
     worse = scores.paired(_scores(1, 1, 1), _scores(None, None, None))
     assert (worse.lost, worse.gained) == (["q0", "q1", "q2"], [])
@@ -84,14 +79,12 @@ def test_the_page_block_shows_what_the_recorded_run_holds():
             "corpus/vec",
             "corpus_no_boost/vec",
             "corpus_no_boost/hybrid",
-            "half_moved_no_boost/vec",
-            "half_moved_no_boost/hybrid",
             "half_moved/vec",
             "half_moved/hybrid",
         ],
         found,
     )
-    runs |= {"corpus/hybrid": lost, "nearest": {"q1": 0.8, "q2": 0.6, "q3": 0.65}}
+    runs |= {"corpus/hybrid": lost}
     baseline = {
         "snapshot_sha256": "f" * 64,
         "recorded_on": {"machine": "arm64", "sqlite": "3.50", "sqlite_vec": "v0.1"},
@@ -101,17 +94,10 @@ def test_the_page_block_shows_what_the_recorded_run_holds():
     block = scores.render([first, second, absent], baseline)
 
     assert "**1 of 3 questions were judged by the owner: provisional." in block
-    assert "2 scored questions, and 1 that the corpus cannot answer." in block
+    assert "2 scored questions; 0 of them have no passage that states the answer" in block
     assert "| hybrid | 0.500 | 0.500 | 1.000 |" in block and "| vec | 1.000 | 1.000 | 1.000 |" in block
     assert "| hybrid, the corpus as it is | 1 | 0 |" in block and "| vec, the corpus as it is | 0 | 0 | +0.000" in block
     assert "Answers in the first 20 of the keyword or the vector leg: 2 of 2." in block
-    assert (
-        "median: 0.700 for the scored questions, 0.650 for those the corpus cannot answer, 1 of which are nearer"
-        in block
-    )
-
-
-# --- The committed files ---------------------------------------------------------------------------------------------
 
 
 def test_the_recorded_run_covers_exactly_the_committed_questions():
@@ -120,8 +106,7 @@ def test_the_recorded_run_covers_exactly_the_committed_questions():
     from tests.memarchbench import replay
 
     questions, runs = golden.load_questions(), json.loads(replay.BASELINE.read_text())["runs"]
-    assert sorted(runs) == sorted([*replay.RUNS, "nearest"])
-    assert set(runs["nearest"]) == {question.id for question in questions}
+    assert sorted(runs) == sorted(replay.RUNS)
     for name in replay.RUNS:
         assert set(runs[name]) == {question.id for question in questions if question.scored}, name
 

@@ -39,7 +39,7 @@ PUBLIC_FOLDERS = frozenset(
 )
 TYPES = ("single_hop", "multi_hop", "comparison", "temporal")
 CATEGORIES = ("named_terms", "paraphrase", "same_subject", "table_or_footnote", "unanswerable")
-_FIELDS = {"schema", "id", "query", "source", "type", "category", "judged_by", "answer_note", "judgments"}
+_FIELDS = {"schema", "id", "query", "source", "type", "category", "judged_by", "judgments"}
 _HASH = re.compile(r"[0-9a-f]{16}")
 #: How close the embedder must come to a vector the store holds before its query vectors are trusted.
 _SAME_EMBEDDER = 0.999
@@ -61,7 +61,6 @@ class Question:
     category: str
     judged_by: str
     judgments: tuple[Judgment, ...]
-    answer_note: str = ""
 
     @property
     def scored(self) -> bool:
@@ -102,7 +101,7 @@ def _faults(raw: dict) -> list[str]:
     faults = []
     if unknown := sorted(set(raw) - _FIELDS):
         faults.append(f"unknown field {', '.join(unknown)}")
-    if missing := sorted(_FIELDS - {"answer_note"} - set(raw)):
+    if missing := sorted(_FIELDS - set(raw)):
         return [*faults, f"missing {', '.join(missing)}"]
     if raw["schema"] != 2:
         faults.append("schema must be 2")
@@ -149,26 +148,11 @@ def load_questions(path: Path = GOLDEN_SET) -> list[Question]:
         seen.add(name)
         faults.extend(f"{name}: {fault}" for fault in found)
         if not found:
-            judgments = tuple(
-                Judgment(j["doc"], j["content_hash"], j["relevance"], j.get("part", 1)) for j in raw["judgments"]
-            )
-            questions.append(
-                Question(
-                    raw["id"],
-                    raw["query"],
-                    raw["type"],
-                    raw["category"],
-                    raw["judged_by"],
-                    judgments,
-                    raw.get("answer_note", ""),
-                )
-            )
+            kept = {key: raw[key] for key in ("id", "query", "type", "category", "judged_by")}
+            questions.append(Question(**kept, judgments=tuple(Judgment(**j) for j in raw["judgments"])))
     if faults:
         raise ValueError("\n".join(faults))
     return questions
-
-
-# --- Query vectors ---------------------------------------------------------------------------------------------------
 
 
 def vector_key(instruction: str, query: str) -> str:
@@ -183,13 +167,11 @@ def load_vectors(path: Path = VECTORS) -> tuple[dict, dict[str, list[float]]]:
     vectors = {}
     for line in lines:
         row = json.loads(line)
-        raw = base64.b64decode(row["f32"])
-        vectors[row["key"]] = list(struct.unpack(f"{len(raw) // 4}f", raw))
+        vectors[row["key"]] = _floats(base64.b64decode(row["f32"]))
     return json.loads(header)["identity"], vectors
 
 
-def _round_trip(vector: list[float]) -> list[float]:
-    raw = serialize_f32(vector)
+def _floats(raw: bytes) -> list[float]:
     return list(struct.unpack(f"{len(raw) // 4}f", raw))
 
 
@@ -211,9 +193,11 @@ def _prove_the_embedder(conn: sqlite3.Connection, space) -> None:
         if not _is_public(doc_key(row["source_uri"])) or row["id"] in [passage["id"] for passage, _ in passages]:
             continue
         if blob := conn.execute(stored_vector, (row["id"],)).fetchone():
-            passages.append((row, list(struct.unpack(f"{len(blob[0]) // 4}f", blob[0]))))
+            passages.append((row, _floats(blob[0])))
         if len(passages) == 3:
             break
+    if len(passages) < 3:
+        raise ValueError("the store holds fewer than three public passages with a vector: no embedder can be proven")
     vectors, _cuts = space_embedder(conn, space)([row["content"] for row, _ in passages])
     for (row, stored), vector in zip(passages, vectors, strict=True):
         if vector is None or _cosine(vector, stored) < _SAME_EMBEDDER:
@@ -254,7 +238,7 @@ def embed_missing(conn: sqlite3.Connection, questions: list[Question], path: Pat
             )
             if vector is None:
                 raise ValueError(f"{question.id}: the embedder returned no usable vector")
-            vector = _round_trip(vector)
+            vector = _floats(serialize_f32(vector))
             for mode in ("vec", "hybrid"):
                 live = [hit.chunk_id for hit in search(conn, question.query, mode=mode, top_k=20)]
                 replayed = search(

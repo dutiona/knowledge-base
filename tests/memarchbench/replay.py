@@ -9,7 +9,6 @@ Every output names a passage by its hash, and a document only when it is in ``go
 
 from __future__ import annotations
 
-import hashlib
 import os
 import platform
 import random
@@ -22,19 +21,20 @@ import pytest
 
 from knowledge_base.db import get_connection, rename_document, require_active_space, space_query_instruction
 from knowledge_base.search import search
-from knowledge_base.utils import content_hash, serialize_f32
+from knowledge_base.utils import compute_file_hash, content_hash
 
 from . import golden
 
 BASELINE = golden.FIXTURES / "golden_baseline.json"
 TOP_K = 20
 _README = "tests/memarchbench/fixtures/README.md"
-#: variant -> (documents moved outside the folders, the folder boost applied)
+NO_SNAPSHOT = f"the corpus snapshot is not on this machine: {_README} says where it is placed"
+#: variant -> (file documents moved outside the folders, the folder boost applied). Without the boost a search does
+#: not read where a document is, so one run without it serves both arrangements.
 VARIANTS = {
     "corpus": (False, True),
     "corpus_no_boost": (False, False),
     "half_moved": (True, True),
-    "half_moved_no_boost": (True, False),
 }
 RUNS = [f"{variant}/{mode}" for variant in VARIANTS for mode in ("vec", "hybrid")] + ["corpus/fts"]
 _WORD = re.compile(r"[^\W_]+")
@@ -52,10 +52,9 @@ def require_snapshot(path: Path) -> None:
     ``GOLDEN_SNAPSHOT=required``, which the merge gate sets."""
     if path.exists():
         return
-    message = f"the corpus snapshot is not on this machine: {_README} says where it is placed"
     if os.environ.get("GOLDEN_SNAPSHOT") == "required":
-        pytest.fail(message)
-    pytest.skip(message)
+        pytest.fail(NO_SNAPSHOT)
+    pytest.skip(NO_SNAPSHOT)
 
 
 def open_snapshot(path: Path, sha256: str) -> sqlite3.Connection:
@@ -64,14 +63,9 @@ def open_snapshot(path: Path, sha256: str) -> sqlite3.Connection:
     The file is opened read-only and immutable and closed again: callers may write to the copy, the snapshot cannot
     change.
     """
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        while block := file.read(1 << 20):
-            digest.update(block)
-    if digest.hexdigest() != sha256:
-        raise ValueError(
-            f"this file is not the recorded snapshot: recorded {sha256}, found {digest.hexdigest()} ({_README})"
-        )
+    found = compute_file_hash(path)
+    if found != sha256:
+        raise ValueError(f"this file is not the recorded snapshot: recorded {sha256}, found {found} ({_README})")
     source = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
     copy = get_connection(Path(":memory:"))
     source.backup(copy)
@@ -80,18 +74,21 @@ def open_snapshot(path: Path, sha256: str) -> sqlite3.Connection:
 
 
 def moves(key: str) -> bool:
-    """Whether ``half_moved`` moves the document *key* outside the folders: a fixed half, blind to the questions."""
+    """Whether ``half_moved`` moves the file document *key* out of its folder: a fixed half, blind to the questions."""
     return int(content_hash(key), 16) % 2 == 0
 
 
 def _move_half(conn: sqlite3.Connection) -> None:
-    """Move the documents that ``moves`` names outside the folders; the caller rolls back."""
+    """Move the file documents that ``moves`` names outside the folders; the caller rolls back.
+
+    Each keeps its whole path in its new name, so two files of one name under two roots stay two documents.
+    """
     uris = [
         uri for (uri,) in conn.execute("SELECT DISTINCT source_uri FROM chunk_occurrences WHERE source_uri LIKE '/%'")
     ]
     for uri in uris:
         if moves(golden.doc_key(uri)):
-            rename_document(conn, uri, f"content://moved/{golden.doc_key(uri)}")
+            rename_document(conn, uri, f"content://moved{uri}")
 
 
 def _vector(question: golden.Question, instruction: str, vectors: Vectors) -> list[float]:
@@ -147,9 +144,7 @@ def _judged(conn: sqlite3.Connection, questions: list[golden.Question]) -> dict[
 
 
 def run(conn: sqlite3.Connection, questions: list[golden.Question], vectors: Vectors) -> dict:
-    """The rank of every judged passage of grade 1 or 2 in the first ``TOP_K``, per run and scored question, and under
-    ``nearest`` the distance from each question's vector to the nearest stored one (the one thing measured on a
-    question the corpus cannot answer)."""
+    """The rank of every judged passage of grade 1 or 2 in the first ``TOP_K``, per run and scored question."""
     scored = [question for question in questions if question.scored]
     ids = _judged(conn, scored)
     graded = {(q.id, j.content_hash) for q in scored for j in q.judgments if j.relevance > 0}
@@ -158,15 +153,6 @@ def run(conn: sqlite3.Connection, questions: list[golden.Question], vectors: Vec
         for rank, hit in enumerate(hits, 1):
             if (question_id, ids.get(hit.chunk_id)) in graded:
                 runs[name][question_id][ids[hit.chunk_id]] = rank
-    space = require_active_space(conn)
-    instruction = space_query_instruction(space)
-    nearest = f"SELECT distance FROM [{space['table_name']}] WHERE embedding MATCH ? AND k = 1"  # noqa: S608  # the store's own table
-    runs["nearest"] = {
-        question.id: round(
-            conn.execute(nearest, (serialize_f32(_vector(question, instruction, vectors)),)).fetchone()[0], 3
-        )
-        for question in questions
-    }
     return runs
 
 

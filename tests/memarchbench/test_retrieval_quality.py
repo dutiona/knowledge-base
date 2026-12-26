@@ -32,30 +32,33 @@ def corpus(recorded):
 
 
 def test_no_question_quotes_a_stored_passage(corpus):
-    """No text of a stored document reaches the repository through a question or its note."""
-    faults = []
-    for question in golden.load_questions():
-        for text in (question.query, question.answer_note):
-            faults += [f"{question.id} quotes a stored passage: {run!r}" for run in replay.quotes(corpus, text)]
+    """No text of a stored document reaches the repository through a question."""
+    faults = [
+        f"{question.id} quotes a stored passage: {run!r}"
+        for question in golden.load_questions()
+        for run in replay.quotes(corpus, question.query)
+    ]
     assert not faults, "\n".join(faults)
 
 
-def test_the_ranking_is_the_recorded_one(corpus, recorded, http_requests):
-    runs = replay.run(corpus, golden.load_questions(), golden.load_vectors())
+def _ranks(runs: dict) -> dict[tuple[str, str, str], int]:
+    return {(name, i, h): rank for name, per in runs.items() for i, ranks in per.items() for h, rank in ranks.items()}
 
-    assert http_requests == [], "the replay must reach no embedder and no network"
-    moved = []
-    for name in sorted(runs):
-        for question_id in sorted(set(runs[name]) | set(recorded["runs"].get(name, {}))):
-            now, then = runs[name].get(question_id), recorded["runs"].get(name, {}).get(question_id)
-            if name == "nearest":
-                if now != then:
-                    moved.append(f"nearest {question_id} {then} -> {now}")
-                continue
-            for content_hash in sorted(set(now or {}) | set(then or {})):
-                old, new = (then or {}).get(content_hash), (now or {}).get(content_hash)
-                if old != new:
-                    moved.append(f"{name} {question_id} {content_hash} {old} -> {new}")
+
+def test_the_ranking_is_the_recorded_one(corpus, recorded, http_requests, monkeypatch):
+    def no_embedder(*args, **kwargs):
+        raise AssertionError("the replay must reach no embedder")
+
+    monkeypatch.setattr("knowledge_base.search.embed_query", no_embedder)  # whichever provider is declared
+
+    now, then = _ranks(replay.run(corpus, golden.load_questions(), golden.load_vectors())), _ranks(recorded["runs"])
+
+    assert http_requests == [], "the replay must reach no network"
+    moved = [
+        f"{' '.join(key)} {then.get(key)} -> {now.get(key)}"
+        for key in sorted(now.keys() | then)
+        if now.get(key) != then.get(key)
+    ]
     here = replay.recorded_on(corpus)
     where = "" if here == recorded["recorded_on"] else f"recorded on {recorded['recorded_on']}, this host is {here}\n"
     assert not moved, (

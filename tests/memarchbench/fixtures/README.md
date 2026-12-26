@@ -17,7 +17,7 @@ One JSON object per line. An unknown field is refused, and so is anything that c
 
 ```json
 {"schema": 2, "id": "q0031", "query": "…", "source": "seeded", "type": "comparison", "category": "same_subject",
- "judged_by": "model", "answer_note": "one sentence, in our own words",
+ "judged_by": "model",
  "judgments": [{"doc": "agent-memory/gavish2014optimal.pdf", "content_hash": "0123456789abcdef", "relevance": 2, "part": 1}]}
 ```
 
@@ -34,7 +34,8 @@ One JSON object per line. An unknown field is refused, and so is anything that c
   search, never state how good search is.
 - `source`: `seeded`. Queries from the query log are the set's first source, and they are not here yet: a `query_log`
   line is refused until its release rule exists, so that no real query is published by accident.
-- `answer_note`: the expected answer in our own words. No verbatim text of a paper is ever committed.
+
+No text of a paper is committed: a `slow` test refuses a question that holds a run of 8 words of a stored passage.
 
 ## How the questions were judged
 
@@ -49,39 +50,20 @@ had expected papers and no passage. Their passages were graded on 2026-12-26:
    documents, nothing else.
 3. **The lower grade stands.** Grades 1 and 2 are committed; a passage both did not grade is simply not listed. 19
    questions have a grade-2 passage. The 5 others (q0006, q0010, q0018, q0022, q0024) are kept as missed questions: no
-   passage of their pool states the answer, so they score 0 until a search finds one that does.
+   passage of their pool states the answer, so their Coverage is 0 until a passage that does is found and judged.
 
 Every question is `judged_by: model`: the set is provisional until its owner has judged it.
 
-**What these grades are worth.** A grade depends on what else is in the pool. Given 8 pools from which every passage
-graded 2 had been removed, the second grader gave a 2 in 2 of them, to 4 passages that both graders had graded 1 beside
-the better passage. So the line between 1 and 2 is soft, and Coverage is a lower bound where a near-answer was
-graded 1.
+**What these grades are worth.** A grade depends on what else is in the pool. On 8 pools of other questions, from
+which every passage graded 2 had been removed, the second grader gave a 2 in 2 of them, to 4 passages that both graders
+had graded 1 beside the better passage. So the line between 1 and 2 is soft, and Coverage is a lower bound where a
+near-answer was graded 1.
 
 ## The hard categories have no question yet
 
 The format knows four more categories (`paraphrase`, `same_subject`, `table_or_footnote`, `unanswerable`). A procedure
-to write them was tried twice, on 16 questions each time, against four tripwires set before the first trial, and failed
-both times. Nothing of those trials is committed. The procedure: draw the passage first from a seeded sequence, never
-from a search result; state its fact in one's own words; have a fresh agent that sees only that sentence write the
-question; pool, grade blind twice, keep the lower grade.
-
-| Tripwire, on the trial's 12 answerable questions | Needed | Trial 1 | Trial 2 |
-| --- | --- | --- | --- |
-| Answered in the first 5 by one of `fts`, `vec`, `hybrid` and not by another | at least 5 | not computed | 5 |
-| The chosen passage is in the first 20 of `fts` or `vec` | at least 9 | not computed | 10 |
-| The second grader, blind, grades the chosen passage of every part 2 | at least 10 | **8** | 11 |
-| Planted pools, the answer removed, in which the second grader finds an answer | at most 1 of 8 | not run | **2** |
-
-- Trial 1 failed the third: the questions asked for more than the chosen passage states by itself. Trial 2 told the
-  writer to state one fact the passage states completely, and passed it.
-- Trial 2 failed the fourth, as described above. Its first figure is at the threshold, and rests on a reading: a
-  question counts as answered when any passage the two graders settled at 2 is in the first 5. Counting only the
-  passage the writer chose, it is 4, which fails.
-- Two checks that ran only after grading failed too: 3 of the 4 paraphrase questions shared with their passage a word
-  that fewer than 1% of the passages hold, and one question held a run of 8 words of a stored passage.
-
-A third trial changes the instructions after two failures: that is the owner's decision, and it is not taken.
+to write them was tried twice against tripwires set in advance, and failed both times: #719 and #716 hold the figures.
+Nothing of those trials is committed, and a third trial is the owner's decision.
 
 ## The query vectors
 

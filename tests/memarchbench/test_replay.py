@@ -98,7 +98,7 @@ def test_a_run_leaves_the_snapshot_file_untouched(tmp_path):
 
     assert runs["corpus/vec"]["q1"] == {first: 1} and runs["corpus/fts"]["q1"] == {first: 1}
     assert sorted(runs) == sorted(
-        [f"{variant}/{mode}" for variant in replay.VARIANTS for mode in ("vec", "hybrid")] + ["corpus/fts", "nearest"]
+        [f"{variant}/{mode}" for variant in replay.VARIANTS for mode in ("vec", "hybrid")] + ["corpus/fts"]
     )
     assert path.read_bytes() == before and sorted(p.name for p in tmp_path.iterdir()) == ["store.db"]
 
@@ -139,22 +139,10 @@ def test_an_answer_that_moves_while_its_rivals_stay_falls_only_with_the_boost(tm
 
     assert runs["corpus/vec"]["q1"] == {best: 1}
     assert runs["half_moved/vec"]["q1"] == {best: 10}
-    assert runs["half_moved_no_boost/vec"]["q1"] == {best: 1}
+    assert runs["corpus_no_boost/vec"]["q1"] == {best: 1}
     # Every variant was rolled back: no moved document, and the folder summary is there.
     assert conn.execute("SELECT COUNT(*) FROM chunk_occurrences WHERE source_uri LIKE 'content://%'").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 1
-
-
-def test_the_nearest_distance_is_recorded_for_every_question_scored_or_not(tmp_path):
-    path = tmp_path / "store.db"
-    (first,) = _store(path, [f"{SUMMARISED}/a.pdf"])
-    conn = _open(path)
-    unanswerable = _question("", "", id="q2", query="nothing", category="unanswerable", judgments=())
-
-    runs = replay.run(conn, [_question("agent-memory/a.pdf", first), unanswerable], _vectors(conn, QUERY, "nothing"))
-
-    assert runs["nearest"] == {"q1": 0.01, "q2": 0.01}
-    assert "q2" not in runs["corpus/vec"]
 
 
 def test_a_judgment_its_document_does_not_hold_stops_the_run(tmp_path):

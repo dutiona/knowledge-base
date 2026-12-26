@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import random
-import statistics
 from dataclasses import dataclass
 
 from . import golden
@@ -24,12 +23,11 @@ def score(question: golden.Question, ranks: dict[str, int]) -> Score:
     """*question*'s scores for the *ranks* of its judged passages (a passage not found has no rank)."""
     parts = sorted({judgment.part for judgment in question.judgments})
     full = {judgment.content_hash: judgment.part for judgment in question.judgments if judgment.relevance == 2}
-    answerable = bool(parts) and set(full.values()) == set(parts)  # else a missed question: never covered
     coverage, recall = {}, {}
     for k in CUTS:
         found = {part for content_hash, part in full.items() if ranks.get(content_hash, math.inf) <= k}
         recall[k] = len(found) / len(parts) if parts else 0.0
-        coverage[k] = float(answerable and len(found) == len(parts))
+        coverage[k] = float(bool(parts) and len(found) == len(parts))  # a part no passage answers is never found
     grades = {judgment.content_hash: judgment.relevance for judgment in question.judgments}
     dcg = sum((2**grade - 1) / math.log2(ranks[h] + 1) for h, grade in grades.items() if ranks.get(h, math.inf) <= 10)
     ideal = sum((2**grade - 1) / math.log2(i + 2) for i, grade in enumerate(sorted(grades.values(), reverse=True)[:10]))
@@ -67,10 +65,9 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
     runs, where = baseline["runs"], baseline["recorded_on"]
     scored = [question for question in questions if question.scored]
     table = {
-        name: {question.id: score(question, ranks[question.id]) for question in scored}
-        for name, ranks in runs.items()
-        if name != "nearest"
+        name: {question.id: score(question, ranks[question.id]) for question in scored} for name, ranks in runs.items()
     }
+    missed = sum(not any(judgment.relevance == 2 for judgment in question.judgments) for question in scored)
     owner = sum(question.judged_by == "owner" for question in questions)
     lines = [
         f"Snapshot `{baseline['snapshot_sha256']}`, recorded on {where['machine']} with SQLite {where['sqlite']}"
@@ -79,7 +76,7 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
         f"**{owner} of {len(questions)} questions were judged by the owner: provisional. Use these numbers to compare"
         " two versions of search, not as its quality.**",
         "",
-        f"{len(scored)} scored questions, and {len(questions) - len(scored)} that the corpus cannot answer.",
+        f"{len(scored)} scored questions; {missed} of them have no passage that states the answer, and score 0.",
         "",
         "| Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -92,12 +89,6 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
         lines.append(
             f"| {leg} | {' | '.join(cells)} | {_mean([s.ndcg10 for s in found])} | {_mean([s.mrr for s in found])} |"
         )
-    lines += ["", "| Category, hybrid | Questions | Coverage@10 | nDCG@10 |", "| --- | ---: | ---: | ---: |"]
-    for category in golden.CATEGORIES:
-        found = [table["corpus/hybrid"][question.id] for question in scored if question.category == category]
-        if found:
-            covered, gain = _mean([s.coverage[10] for s in found]), _mean([s.ndcg10 for s in found])
-            lines.append(f"| {category} | {len(found)} | {covered} | {gain} |")
     in_a_leg = sum(max(table["corpus/fts"][q.id].coverage[20], table["corpus/vec"][q.id].coverage[20]) for q in scored)
     lines += [
         "",
@@ -109,23 +100,11 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
     for mode in ("vec", "hybrid"):
         for store, variant in (
             ("the corpus as it is", "corpus"),
-            ("half of the documents outside the folders", "half_moved"),
+            ("half of the file documents outside the folders", "half_moved"),
         ):
-            change = paired(table[f"{variant}_no_boost/{mode}"], table[f"{variant}/{mode}"])
+            change = paired(table[f"corpus_no_boost/{mode}"], table[f"{variant}/{mode}"])
             lines.append(
                 f"| {mode}, {store} | {len(change.lost)} | {len(change.gained)} |"
                 f" {change.mean:+.3f} [{change.low:+.3f}, {change.high:+.3f}] |"
             )
-    near = {question.scored: [] for question in questions}
-    for question in questions:
-        near[question.scored].append(runs["nearest"][question.id])
-    lines.append("")
-    if near.get(True) and near.get(False):
-        median = statistics.median(near[True])
-        closer = sum(distance < median for distance in near[False])
-        lines.append(
-            f"Distance to the nearest passage, median: {median:.3f} for the scored questions,"
-            f" {statistics.median(near[False]):.3f} for those the corpus cannot answer, {closer} of which are nearer"
-            " than the scored median."
-        )
     return "\n".join(lines).rstrip() + "\n"

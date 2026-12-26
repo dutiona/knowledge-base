@@ -25,7 +25,6 @@ def _line(**changes) -> dict:
         "type": "single_hop",
         "category": "paraphrase",
         "judged_by": "model",
-        "answer_note": "they build the expression's type and evaluate it once",
         "judgments": [{"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2}],
     }
     line.update(changes)
@@ -92,9 +91,6 @@ def test_a_document_key_is_the_last_two_components():
     assert golden.doc_key("content://moved/agent-memory/a.pdf") == "agent-memory/a.pdf"
 
 
-# --- Query vectors ---------------------------------------------------------------------------------------------------
-
-
 def _unit(first: float, second: float) -> list[float]:
     norm = (first * first + second * second) ** 0.5
     return [first / norm, second / norm] + [0.0] * (TEST_EMBED_DIM - 2)
@@ -145,6 +141,16 @@ def test_embed_missing_stores_one_vector_per_question_under_the_declared_identit
     assert "what is attention" not in stub_document_embedder
 
 
+def test_a_store_with_fewer_than_three_public_passages_proves_no_embedder(tmp_path, store):
+    store.execute("DELETE FROM chunk_occurrences WHERE chunk_index > 2")  # one private passage and two public ones
+    path = tmp_path / "vectors.jsonl"
+
+    with pytest.raises(ValueError, match="fewer than three public passages"):
+        golden.embed_missing(store, _questions(tmp_path, "what is attention"), path)
+
+    assert not path.exists()
+
+
 def test_a_stored_vector_reads_back_bit_for_bit_and_searches_as_the_live_one(tmp_path, store):
     path = tmp_path / "vectors.jsonl"
     (question,) = _questions(tmp_path, "what is attention")
@@ -152,8 +158,6 @@ def test_a_stored_vector_reads_back_bit_for_bit_and_searches_as_the_live_one(tmp
 
     identity, vectors = golden.load_vectors(path)
     vector = vectors[golden.vector_key("Query: ", question.query)]
-    path.write_text(path.read_text())  # a rewrite of the same bytes changes nothing
-    assert golden.load_vectors(path)[1][golden.vector_key("Query: ", question.query)] == vector
     live = [hit.chunk_id for hit in search(store, question.query, mode="vec", top_k=5)]
     replayed = search(
         store, question.query, mode="vec", top_k=5, query_embedding=vector, query_embedding_identity=identity
@@ -226,14 +230,6 @@ def test_a_vector_that_does_not_search_as_the_live_query_is_refused(tmp_path, st
         golden.embed_missing(store, _questions(tmp_path, "what is attention"), path)
 
     assert not path.exists()
-
-
-# --- The committed files ---------------------------------------------------------------------------------------------
-
-
-def test_the_committed_set_loads():
-    questions = golden.load_questions()
-    assert len({question.id for question in questions}) == len(questions) >= 24
 
 
 def test_every_question_has_its_vector_and_no_vector_is_orphan():

@@ -1,8 +1,7 @@
 """Fixtures for the MemArch-Bench KB slice (#360).
 
 The hermetic suites (supersession, entity stability, prediction errors) build their own tmp-path DB via ``mb_conn``
-and run on every PR. The golden set (#250) has its own modules: ``golden.py`` (the questions and their vectors),
-``replay.py`` (the corpus snapshot and the searches) and ``scores.py`` (the metrics); see ``fixtures/README.md``.
+and run on every PR. The golden set (#250) is described in ``fixtures/README.md``.
 """
 
 from __future__ import annotations
