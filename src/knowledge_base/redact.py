@@ -13,7 +13,8 @@ terminator where memory-engine panics. The only residual is a character whose Un
 between the versions of Rust's standard library and of ``regex``.
 
 memory-engine#1024 added sixteen provider prefixes, some with a body of ASCII alphanumerics only, and made
-``SG.`` and ``eyJ`` need a dot past the prefix; ``SECRET_PREFIXES`` carries both.
+``SG.`` and ``eyJ`` need a dot past the prefix; ``SECRET_PREFIXES`` carries both. memory-engine#1186's
+``password-assignment`` runs last and lives in :mod:`.redact_assignment`.
 
 Each detector stays linear: overlap checks bisect the sorted spans, and the prefix body, its last ``.``, the
 end of a ``-----BEGIN`` line and the hex-context word are read from precomputed runs, never rescanned.
@@ -29,6 +30,7 @@ from typing import Any
 
 import regex
 
+from . import redact_assignment
 from .exceptions import KnowledgeBaseError
 
 __all__ = ["TOKEN_SHAPE", "findings", "link_extents", "redact", "redact_json", "scrub", "scrub_quoted"]
@@ -158,7 +160,14 @@ _PLACEHOLDERS = tuple(
     f"[REDACTED:{rule}]"
     for rule in dict.fromkeys(
         [r for r, _, _ in SECRET_PREFIXES]
-        + ["denylist", "machine-token", "connection-string-password", "hex-secret", "high-entropy"]
+        + [
+            "denylist",
+            "machine-token",
+            "connection-string-password",
+            "hex-secret",
+            "high-entropy",
+            "password-assignment",
+        ]
     )
 )
 
@@ -352,6 +361,10 @@ def _collect(text: str) -> _Spans:
     spans.flush()
     _detect_hex_in_context(text, spans, links)
     _detect_high_entropy(text, spans, links)
+    for start, end in redact_assignment.detect(text):
+        if not spans.overlaps(start, end) and not links.in_body(start):
+            spans.add(start, end, "password-assignment")
+    spans.flush()
     return spans
 
 
@@ -488,4 +501,8 @@ def _redact_member(key: str, value: Any, leaf: Callable[[str], str]) -> Any:
         and _key_has_context(key)
     ):
         return "[REDACTED:hex-secret]"
-    return redact_json(value, leaf)
+    clean = redact_json(value, leaf)
+    # The text rule reads `password: v` in one string; here the name is the key.
+    if isinstance(clean, str) and redact_assignment.is_secret_member(key, clean):
+        return "[REDACTED:password-assignment]"
+    return clean
