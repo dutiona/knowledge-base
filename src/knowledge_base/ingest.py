@@ -312,8 +312,8 @@ _HASH_READ_CHUNK_BYTES = 8192  # streaming read size when hashing the source fil
 _FILE_HASH_HEX_LEN = 16  # chars of the sha256 hex digest kept for the dir name
 _STEM_MAX_LEN = 64  # max chars of the sanitized file stem kept for the dir name
 
-# How far into a text file a NUL marks it as binary; git reads as many bytes.
-_BINARY_PROBE_CHARS = 8000
+# How far into a text file a NUL marks it as binary; git reads as many.
+_BINARY_PROBE_BYTES = 8000
 
 # Separator inserted between per-page texts when joining PDF markdown pages.
 _PAGE_SEPARATOR = "\n\n"
@@ -382,10 +382,10 @@ def _extract_markdown_text(path: Path) -> str:
 
     Raises :class:`NotTextError` for a file with a NUL near its start, git's own test for a binary one (#436).
     """
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if "\0" in text[:_BINARY_PROBE_CHARS]:
-        raise NotTextError(f"{path} is not UTF-8 text: it holds NUL bytes, as a binary file or UTF-16 text does")
-    return scrub(text)
+    with path.open("rb") as f:
+        if b"\0" in f.read(_BINARY_PROBE_BYTES):
+            raise NotTextError(f"{path} is not UTF-8 text: it holds NUL bytes, as a binary file or UTF-16 text does")
+    return scrub(path.read_text(encoding="utf-8", errors="replace"))
 
 
 #: A chunk to store: its index in the document, its text, the text's hash and its metadata JSON.
@@ -817,8 +817,9 @@ def ingest_directory(
     """Ingest every file under *directory*, at any depth, whose suffix is in *extensions*; one result a file.
 
     By default those are PDF, Markdown, text, Typst and reStructuredText files, not code. The files share one session,
-    a new one unless *session_id* is given. A file that cannot be read as its type fails alone, its result holding the
-    ``error``; any other failure stops the call and keeps the files stored before it.
+    a new one unless *session_id* is given, and each folder's summary is updated once, at the end. A result is
+    ``ingest_file``'s. A file that cannot be read as its type fails alone, its result holding the ``error`` too; any
+    other failure stops the call and keeps the files stored before it.
     """
     import uuid
 

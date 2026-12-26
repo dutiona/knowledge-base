@@ -3632,13 +3632,13 @@ class TestElementCapture:
             },
         ]
 
-    @pytest.mark.parametrize("manifest", ["[{", '[{"tag": "canvas"}]', "null"])
+    @pytest.mark.parametrize("manifest", [b"[{", b'[{"tag": "canvas"}]', b"null", b"\xff"])
     def test_an_unreadable_manifest_is_not_an_empty_one(self, manifest):
         """None keeps the stored element figures, where an empty list would remove them (#410)."""
 
         def _fake_subprocess_run(cmd, **_kwargs):
             (Path(cmd[3]) / "page.html").write_text("<html></html>")
-            (Path(cmd[3]) / "elements.json").write_text(manifest)
+            (Path(cmd[3]) / "elements.json").write_bytes(manifest)
 
         with (
             patch("knowledge_base.web._find_venv_python", return_value=Path("/usr/bin/python3")),

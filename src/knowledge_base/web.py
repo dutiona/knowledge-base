@@ -553,6 +553,7 @@ def configure_browser(
     Pass both arguments as an empty string to disable it, neither to query it.
 
     Args:
+        conn: Open connection to the knowledge-base database, which holds the configuration.
         cdp_endpoint: WebSocket CDP endpoint (ws:// or wss://); requires venv_path too. Without it, a local browser.
         venv_path: Absolute path to a Python venv with playwright installed.
 
@@ -676,7 +677,7 @@ def _render_with_browser(
                 }
                 for entry in raw
             ]
-        except (json.JSONDecodeError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):  # ValueError: neither UTF-8 nor JSON
             logger.warning("Failed to parse elements.json for %s", without_userinfo(url))
             element_captures = None  # unknown, which is not none: the stored ones stay
 
