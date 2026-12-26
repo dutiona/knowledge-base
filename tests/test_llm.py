@@ -736,39 +736,24 @@ def test_llm_call_ollama_disables_thinking(tmp_path, serve, operator_ollama):
     assert _body(http_requests[0])["think"] is False
 
 
-def test_llm_call_ollama_retries_without_think_on_400(tmp_path, serve, operator_ollama):
-    """An Ollama build that rejects the think field gets one retry without it (#552)."""
-
-    def _handler(request):
-        if "think" in _body(request):
-            return httpx.Response(400, text='{"error": "registry.ollama.ai does not support think"}')
-        return httpx.Response(200, json={"response": '{"methods": []}'})
-
-    http_requests = serve(operator_ollama, _handler)
-    conn = _setup(tmp_path)
-
-    out = _llm_call("test prompt", conn=conn)
-
-    calls = [_body(request) for request in http_requests]
-    assert out == '{"methods": []}'
-    assert len(calls) == 2
-    assert "think" in calls[0]
-    assert "think" not in calls[1]
-
-
 def test_an_extraction_asks_ollama_about_think_once(serve, operator_ollama):
-    """Every call of one run shares its configuration, which remembers the refusal (#558)."""
+    """A build that refuses the field gets the call again without it (#552); a run's later calls remember (#558)."""
 
     def _handler(request):
-        if "think" in _body(request):
-            return httpx.Response(400, text='{"error": "does not support think"}')
+        body = _body(request)
+        if "think" in body:
+            return httpx.Response(400, text='{"error": "registry.ollama.ai does not support think"}')
+        if body["prompt"] == "refused":
+            return httpx.Response(400, text='{"error": "model \'a-thinking-one\' not found"}')
         return httpx.Response(200, json={"response": '{"methods": []}'})
 
     http_requests = serve(operator_ollama, _handler)
     cfg = {"provider": "ollama", "base_url": f"http://{operator_ollama}:11434", "model": "m", "floor": False}
 
-    for _ in range(3):
+    for _ in range(2):
         assert _llm_call("test prompt", cfg=cfg) == '{"methods": []}'
+    with pytest.raises(httpx.HTTPStatusError):
+        _llm_call("refused", cfg=cfg)
 
     assert ["think" in _body(request) for request in http_requests] == [True, False, False, False]
 
