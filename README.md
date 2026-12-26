@@ -202,11 +202,11 @@ A store holds one kind of file names. So these are refused before a file is read
 
 **Renaming a store.** `knowledge-base-ingest rebase-paths OLD NEW` (server stopped) renames, in one transaction, every stored
 file and folder name that is `OLD` or lies under it, so that it starts with `NEW` instead. Each is an absolute path or a
-`corpus:/` name. `OLD` may also be one file's whole name, and `NEW` is then its whole new name. For a folder, `NEW` is `corpus:/` for portable names, or the new folder for a
-store that keeps absolute names. Documents keep their passages, sessions, paper paths and folder summaries. No file is
-read or moved, nothing is embedded, and it prints `{"documents": N, "papers": M, "folders": K}`. A move to or from
-`corpus:/` also prints `papers_left` and `folders_left`: the paper paths and folder summaries that lie outside `OLD` and
-stay as they are.
+`corpus:/` name. For a folder, `NEW` is `corpus:/` for portable names, or the new folder for a store that keeps absolute
+names. `OLD` may also be one file's whole name, and `NEW` is then its whole new name. Documents keep their passages,
+sessions, paper paths and folder summaries. No file is read or moved, nothing is embedded, and it prints
+`{"documents": N, "papers": M, "folders": K}`. A move to or from `corpus:/` also prints `papers_left` and `folders_left`:
+the paper paths and folder summaries that lie outside `OLD` and stay as they are.
 
 It refuses, before it writes anything, two names that are equal or one under the other, an `OLD` under which nothing is
 stored, a `NEW` under which something already is, and a move after which some files would have `corpus:/` names and others

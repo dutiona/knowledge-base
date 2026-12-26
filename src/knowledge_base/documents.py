@@ -78,8 +78,8 @@ def naming_folder(conn: sqlite3.Connection) -> Path | None:
 def document_name(conn: sqlite3.Connection, path: Path | str) -> str:
     """The name under which *conn*'s store holds the file at *path*, which need not exist.
 
-    A name that is no path (``corpus:/``, a URL, ``content://``) is returned as given, but for a URL's userinfo, which is
-    never stored. Raises ``OutsideCorpusError`` for a file outside the declared corpus folder, and what
+    A name that is no path (``corpus:/``, a URL, ``content://``) is returned as given, but for a URL's userinfo, which
+    is never stored. Raises ``OutsideCorpusError`` for a file outside the declared corpus folder, and what
     :func:`naming_folder` raises.
     """
     name = str(path)
