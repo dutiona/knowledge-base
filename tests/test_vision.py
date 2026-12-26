@@ -1,7 +1,7 @@
 """Tests for vision/figure extraction schema support."""
 
 import json
-import os
+import signal
 import subprocess
 import time
 
@@ -3955,9 +3955,8 @@ class TestOmniParserAutoStart:
     def _restore_omniparser_process(self):
         """Snapshot and restore the module-global _omniparser_process.
 
-        test_auto_start_success assigns the real module global, leaking a
-        MagicMock into other tests/sessions. Restore it around every test
-        in this class.
+        A server that starts is kept in the module global, which must not
+        leak into other tests.
         """
         import knowledge_base.vision as vision_mod
 
@@ -3989,12 +3988,19 @@ class TestOmniParserAutoStart:
         return vision._ensure_omniparser_server(str(tmp_path), 7862)
 
     def test_a_server_that_says_it_is_ready_is_used(self, tmp_path, monkeypatch):
+        """Its line ends in a write of its own, which must still find the pipe open."""
         from knowledge_base.vision import _shutdown_omniparser_server
 
-        url = self._start(tmp_path, monkeypatch, "echo loading; echo OMNIPARSER_READY port=7862; exec sleep 30")
+        alive = tmp_path / "alive"
+        script = f"printf 'loading\\nOMNIPARSER_READY port=7862'; sleep 0.3; echo; touch {alive}; exec sleep 30"
+        url = self._start(tmp_path, monkeypatch, script)
+        wait_until = time.monotonic() + 5
+        while not alive.exists() and time.monotonic() < wait_until:
+            time.sleep(0.01)
         _shutdown_omniparser_server()
 
         assert url == "http://127.0.0.1:7862"
+        assert alive.exists()
 
     def test_a_server_that_exits_first_is_not_used(self, tmp_path, monkeypatch):
         assert self._start(tmp_path, monkeypatch, "echo loading; exit 1") is None
@@ -4002,14 +4008,20 @@ class TestOmniParserAutoStart:
     def test_a_silent_server_is_stopped_at_the_deadline(self, tmp_path, monkeypatch):
         """Waiting for its first line must not outlast the deadline: every other figure job waits for the lock."""
         monkeypatch.setattr("knowledge_base.vision._OMNIPARSER_STARTUP_DEADLINE", 0.5)
+        started = []
+
+        def popen(*args, **kwargs):
+            started.append(real(*args, **kwargs))
+            return started[0]
+
+        real = subprocess.Popen
+        monkeypatch.setattr("knowledge_base.vision.subprocess.Popen", popen)
         start = time.monotonic()
 
-        assert self._start(tmp_path, monkeypatch, 'echo $$ > "$(dirname "$0")/pid"; exec sleep 30') is None
+        assert self._start(tmp_path, monkeypatch, "exec sleep 30") is None
 
         assert time.monotonic() - start < 10
-        pid = int((tmp_path / ".venv" / "bin" / "pid").read_text())
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+        assert started[0].returncode == -signal.SIGTERM
 
     def test_atexit_terminates_server(self):
         from knowledge_base.vision import _shutdown_omniparser_server

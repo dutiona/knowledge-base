@@ -484,11 +484,12 @@ def _ensure_omniparser_server(omniparser_path: str, port: int) -> str | None:
             logger.warning("Failed to start OmniParser server: %s", exc)
             return None
 
-        # Wait for the readiness sentinel; the end of the output is an early exit.
+        # Wait for the readiness line, to its end: the server writes the newline apart, and dies if the pipe is closed
+        # before it. The end of the output is an early exit.
         deadline = time.monotonic() + _OMNIPARSER_STARTUP_DEADLINE
         assert proc.stdout is not None  # noqa: S101  # internal invariant: Popen(stdout=PIPE) guarantees non-None
         said = b""
-        while _READY_SENTINEL.encode() not in said:
+        while not re.search(_READY_SENTINEL.encode() + rb".*\n", said):
             left = max(0.0, deadline - time.monotonic())
             # Waits for output first, since a read alone would outlast the deadline while the server says nothing.
             waited = select.select([proc.stdout], [], [], left)[0]
