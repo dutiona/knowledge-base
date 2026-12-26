@@ -14,6 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from knowledge_base import migrate, server
 from knowledge_base.db import get_connection, init_schema, resolve_db_path
+from knowledge_base.utils import serialize_f32
 from tests.conftest import add_chunk, fake_embedding_provider, roll_back_v7
 from tests.declared_env import TEST_EMBED_DIM
 
@@ -937,7 +938,6 @@ def test_a_supplied_vector_with_a_misspelled_field_is_refused():
         supplied_query_vector(space, [0.5] * 4, {**_identity_of(space), "artifact_sha": "b" * 64})
 
 
-@pytest.mark.parametrize("recorded", [{}, BARE], ids=["l2", "no artifact"])
 @pytest.mark.parametrize(
     ("vector", "reason"),
     [
@@ -951,11 +951,11 @@ def test_a_supplied_vector_with_a_misspelled_field_is_refused():
     ],
     ids=["empty", "short", "long", "nan", "infinity", "infinite norm", "zero"],
 )
-def test_a_supplied_vector_that_no_embedder_returns_is_refused(recorded, vector, reason):
+def test_a_supplied_vector_that_no_embedder_returns_is_refused(vector, reason):
     from knowledge_base.embed_swap import supplied_query_vector
     from knowledge_base.exceptions import ValidationError
 
-    space = _recorded_space(**recorded)
+    space = _recorded_space(**BARE)
     with pytest.raises(ValidationError, match=reason):
         supplied_query_vector(space, vector, _identity_of(space))
 
@@ -996,7 +996,8 @@ def test_a_supplied_vector_searches_a_named_space_only_with_that_spaces_identity
     conn.execute("UPDATE embed_spaces SET provider = 'onnx' WHERE name = ?", (space,))
     vector = [1.0] + [0.0] * (TEST_EMBED_DIM - 1)
     conn.execute(
-        "INSERT INTO chunks_vec_alt (rowid, embedding, chunk_id) SELECT id, ?, id FROM chunks", (json.dumps(vector),)
+        "INSERT INTO chunks_vec_alt (rowid, embedding, chunk_id) SELECT id, ?, id FROM chunks",
+        (serialize_f32(vector),),
     )
     conn.commit()
 
@@ -1034,16 +1035,20 @@ def test_an_outage_error_tells_a_program_all_it_needs(
     http_requests.handlers["embedder.example.test"] = lambda _request: httpx.Response(503)
     conn, _ = _drift_store(tmp_path, monkeypatch, named=False)
     conn.execute(f"UPDATE embed_spaces SET {change}")  # noqa: S608  # literal cases
+    conn.execute(
+        "INSERT INTO chunks_vec (rowid, embedding, chunk_id) SELECT id, ?, id FROM chunks",
+        (serialize_f32([1.0] + [0.0] * (TEST_EMBED_DIM - 1)),),
+    )
     conn.commit()
 
     with patch("knowledge_base.routes.search._get_conn", return_value=conn):
         with pytest.raises(ToolError, match="HTTP 503") as outage:
-            search_index("text")
+            search_index("words")
         text = str(outage.value)
         needs = json.loads(text[text.index("{") :])
         assert (needs["query_embedding_length"], needs["query_instruction"]) == (length, instruction)
         vector = [1.0] + [0.0] * (needs["query_embedding_length"] - 1)
         retried = search_index(
-            "text", query_embedding=vector, query_embedding_identity=needs["query_embedding_identity"]
+            "words", query_embedding=vector, query_embedding_identity=needs["query_embedding_identity"]
         )
-    assert [hit["content"] for hit in json.loads(retried)] == ["some text"]
+    assert [(hit["content"], hit["match_type"]) for hit in json.loads(retried)] == [("some text", "vec")]

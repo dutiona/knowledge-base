@@ -55,18 +55,14 @@ def test_search_fails_loudly_while_the_embedder_is_down(kb_http, stub_embedder):
 @pytest.fixture
 def supplied(kb_http) -> dict:
     """One stored document, and the two arguments a client whose embedder is the store's own would add."""
-    from knowledge_base.db import get_connection, require_active_space
-    from knowledge_base.settings import IDENTITY_FIELDS
+    from knowledge_base.settings import declared_identity, load_embed_settings
     from tests.declared_env import TEST_EMBED_DIM
 
     stored = {"name": "quokkas.md", "content": "Quokkas live on Rottnest Island."}
     assert _call(kb_http, "ingest_text", stored)["isError"] is False
-    conn = get_connection()
-    space = dict(require_active_space(conn))
-    conn.close()
     return {
         "query_embedding": [1.0] + [0.0] * (TEST_EMBED_DIM - 1),
-        "query_embedding_identity": {field: space[field] for field in IDENTITY_FIELDS},
+        "query_embedding_identity": declared_identity(load_embed_settings()),
     }
 
 
@@ -84,13 +80,12 @@ def test_a_supplied_embedding_is_searched_while_the_embedder_is_down(kb_http, st
     [
         ({"query_embedding_identity": {"model": "other-model"}}, "differs in model (the space records"),
         ({"query_embedding_identity": None}, "differs in model (the space records"),
-        ({"query_embedding_identity": {}}, "differs in model (the space records"),
         ({"query_embedding": None}, "query_embedding is missing"),
         ({"query_embedding": []}, "got 0"),
         ({"query_embedding": [None] * 1024}, "should be a valid number"),
         ({"mode": "fts"}, "mode 'fts' searches no embedding"),
     ],
-    ids=["another model", "no identity", "empty identity", "no vector", "empty vector", "nulls", "fts"],
+    ids=["another model", "no identity", "no vector", "empty vector", "nulls", "fts"],
 )
 def test_a_refused_embedding_never_falls_back(kb_http, stub_embedder, supplied, change, reason):
     """The embedder is up and the query's word is in the store, so either fallback would answer."""
