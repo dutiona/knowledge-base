@@ -50,8 +50,9 @@ The gate has no threshold: any judged passage at another rank than recorded fail
    what is new, before believing the loss: an unjudged passage counts as irrelevant.
 4. Commit the recorded run and this page with the change, and name the questions that moved in the pull request.
 
-To run the gate: `GOLDEN_SNAPSHOT=required uv run pytest tests/memarchbench -q -m slow`. Without the variable the two
-tests skip on a machine that does not hold the snapshot.
+To run the gate: `GOLDEN_SNAPSHOT=required uv run pytest tests/memarchbench -q -m slow`. It is a step of the
+repository's Verify list (`AGENTS.md`), run at the final head of every pull request. Without the variable the two
+tests skip on a machine that does not hold the snapshot; with it they fail there, and the pull request says so.
 
 ## Limits
 
