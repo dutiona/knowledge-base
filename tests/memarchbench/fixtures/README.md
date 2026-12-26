@@ -23,7 +23,8 @@ One JSON object per line. An unknown field is refused, and so is anything that c
 
 - `type`: `single_hop`, `multi_hop`, `comparison` or `temporal`.
 - `category`: `named_terms` (the question names its paper's own terms), `paraphrase`, `same_subject` (two papers, one
-  part each), `table_or_footnote`, `unanswerable`.
+  part each), `two_part` (one paper, two passages, a fact in each), `table_or_footnote`, `section_words` (a query typed
+  with a section's own words), `unanswerable`.
 - `judgments`: the passages that answer, never their text. `doc` is the last two components of the passage's source
   URI and must be in a folder of published papers (`golden.PUBLIC_FOLDERS`); `content_hash` is the store's 16-character
   hash of the passage; `relevance` is 2 (answers the part fully), 1 (in part) or 0 (rejected); `part` (default 1) is
@@ -39,8 +40,10 @@ No text of a paper is committed: a `slow` test refuses a question that holds a r
 
 ## How the questions were judged
 
-The 24 questions are the ones #250 started from, all `named_terms`: each names the terms of the paper it expects. They
-had expected papers and no passage. Their passages were graded on 2026-12-26:
+### The first 24
+
+They are the questions #250 started from (q0001 to q0024), all `named_terms`. They had expected
+papers and no passage. Their passages were graded on 2026-12-26:
 
 1. **The pool.** `python -m tests.memarchbench pool <id>` prints the passages to grade: the first 10 of every run, the
    passages the question already names and their neighbours in the document, shuffled, each under its hash. The output
@@ -53,18 +56,38 @@ had expected papers and no passage. Their passages were graded on 2026-12-26:
    questions have a grade-2 passage. The 5 others (q0006, q0010, q0018, q0022, q0024) are kept as missed questions: no
    passage of their pool states the answer, so their Coverage is 0 until a passage that does is found and judged.
 
-Every question is `judged_by: model`: the set is provisional until its owner has judged it.
-
 **What these grades are worth.** A grade depends on what else is in the pool. On 8 pools of other questions, from
 which every passage graded 2 had been removed, the second grader gave a 2 in 2 of them, to 4 passages that both graders
 had graded 1 beside the better passage. So the line between 1 and 2 is soft, and Coverage is a lower bound where a
 near-answer was graded 1.
 
-## The hard categories have no question yet
+### The 24 hard ones
 
-The format knows four more categories (`paraphrase`, `same_subject`, `table_or_footnote`, `unanswerable`). A procedure
-to write them was tried twice against tripwires set in advance, and failed both times: #719 and #716 hold the figures.
-Nothing of those trials is committed, and a third trial is the owner's decision.
+They come from the third trial of a procedure to write questions that search cannot find by a rare word (q0101 to q0124,
+2026-12-26), 4 in each category but `named_terms`. #716 holds the procedure, #719 the first two trials, which failed.
+
+1. **Draw, then write blind.** A passage is drawn at random. A Claude model states its fact in other words, and
+   another that sees only that sentence writes the question. Neither text may share with the passage a word that fewer
+   than 1% of the stored passages hold, nor hold 8 words in a row of any stored passage. The four `section_words`
+   queries skip this: they are the passage's words on purpose.
+2. **Grade blind**, with the same two graders and the lower grade standing, but each passage graded as if it were the
+   only one. An `unanswerable` question stays when both grade every passage 0, over three wordings; the first is here.
+3. **Four tripwires, set before the draw and read on 12 of the questions**: 4 `paraphrase`, 4 `same_subject`, 4
+   `table_or_footnote`.
+
+   | Tripwire | Needed | Found |
+   | --- | --- | --- |
+   | answered in the first 5 by one leg and not by another | at least 5 | **4, failed** |
+   | every chosen passage in the first 20 of the keyword or the vector leg | at least 9 | **5, failed** |
+   | the chosen passage of every part graded 2 by the second grader | at least 10 | 11 |
+   | an answer found in a pool from which the graded passages were removed | at most 1 of 8 | 0 |
+
+**The trial failed by its own rule, and the rule was changed afterwards.** The owner was asked whether to keep the
+questions that search misses, and answered yes. The second tripwire was dropped: once a question shares no rare word with
+its passage, it measures the search and not the question. The first one's miss stands. The other two bear on the
+questions themselves: their passages answer them, and the grader does not invent answers.
+
+Every question of both sets is `judged_by: model`: provisional until the owner has judged it.
 
 ## The query vectors
 

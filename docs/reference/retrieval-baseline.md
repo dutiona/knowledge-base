@@ -13,7 +13,11 @@ the recorded run.
 <!-- golden:begin -->
 Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.6.
 
-**0 of 24 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
+**0 of 48 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
+
+Questions the corpus cannot answer, kept unscored: 4.
+
+### Questions that name their paper's own terms
 
 24 scored questions; for 5 of them no passage states the whole answer, so their Coverage is 0.
 
@@ -24,6 +28,20 @@ Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, rec
 | hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.618 | 0.393 |
 
 Answers in the first 20 of the keyword or the vector leg: 19 of 24.
+
+### Hard questions
+
+20 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
+
+| Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fts | 0.250 | 0.300 | 0.400 | 0.350 | 0.400 | 0.450 | 0.281 | 0.380 |
+| vec | 0.350 | 0.450 | 0.500 | 0.475 | 0.550 | 0.575 | 0.395 | 0.464 |
+| hybrid | 0.400 | 0.500 | 0.500 | 0.475 | 0.575 | 0.575 | 0.424 | 0.481 |
+
+Answers in the first 20 of the keyword or the vector leg: 11 of 20.
+
+No judged passage in the first 20 of any leg: q0101, q0103, q0108.
 <!-- golden:end -->
 
 ## What the numbers mean
@@ -56,16 +74,21 @@ tests skip on a machine that does not hold the snapshot; with it they fail there
 
 ## Limits
 
-- **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that rises, an
-  unjudged one that moves, and a missed question whose answer is now found all leave it green.
-- **24 questions of one kind.** Each names the terms of the paper it expects, which favours the keyword leg and says
-  nothing of a paraphrase, of an answer spread over two papers, of a table, or of a question the corpus cannot answer.
-  A difference of one or two questions between two versions is within what 24 questions can tell apart by chance.
-  Do not read Coverage against the 60% and 80% thresholds of #250: that decision needs questions of every kind, judged
-  by the owner.
-- **Recall equals Coverage here**: every question has one part. The two differ once a question needs two passages.
-- **A grade depends on what else was in the pool**: a near-answer beside a better passage was graded 1. Coverage is a
-  lower bound (`tests/memarchbench/fixtures/README.md`).
+- **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that
+  rises, or an answer nobody has judged, shows only when it moves one of them.
+- **Two small sets.** The first 24 questions name the terms of the paper they expect, which favours the keyword leg.
+  The hard ones have 4 of each kind, which says nothing of a kind taken alone. A difference of one or two questions
+  between two versions is within what sets of this size can tell apart by chance. Do not read Coverage against the 60%
+  and 80% thresholds of #250: that decision needs questions of every kind, judged by the owner.
+- **The hard set is one that search often misses, on purpose.** It was kept although two of
+  the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
+  nothing of a question for which no leg finds a judged passage, until one enters.
+- **The questions the corpus cannot answer are not replayed.** They wait for a rule of abstention to test.
+- **Recall equals Coverage in the first table**, whose questions have one part. They differ in the second, where
+  some have two.
+- **In the first set, a grade depends on what else was in the pool**: a near-answer beside a better passage was graded
+  1, so Coverage is a lower bound (`tests/memarchbench/fixtures/README.md`). The hard set's passages were graded one by
+  one.
 - **The order depends on the number of results asked for**: each leg contributes three times that number of
   candidates to the fusion. The runs ask for 20; the tool's default of 10 fuses a shallower pool.
 - **Another CPU, or another build of SQLite or sqlite-vec, may order near-equal distances differently.** Record on the

@@ -75,6 +75,31 @@ def test_the_page_block_shows_what_the_recorded_run_holds():
     assert "Answers in the first 20 of the keyword or the vector leg: 2 of 2." in block
 
 
+def test_the_page_block_shows_the_hard_questions_in_a_table_of_their_own():
+    """One question names its paper's terms; of two others, one is found by no leg, and one more has no answer."""
+    judged = (golden.Judgment("agent-memory/a.pdf", A, 2),)
+    questions = [
+        golden.Question("q1", "a question", "single_hop", "named_terms", "model", judged),
+        golden.Question("q2", "a second", "single_hop", "table_or_footnote", "model", judged),
+        golden.Question("q3", "a third", "single_hop", "paraphrase", "model", judged),
+        golden.Question("q4", "a fourth", "single_hop", "unanswerable", "model", ()),
+    ]
+    run = {"q1": {A: 1}, "q2": {A: 7}, "q3": {}}
+    baseline = {
+        "snapshot_sha256": "f" * 64,
+        "recorded_on": {"machine": "arm64", "sqlite": "3.50", "sqlite_vec": "v0.1"},
+        "runs": dict.fromkeys(("corpus/fts", "corpus/vec", "corpus/hybrid"), run),
+    }
+
+    block = scores.render(questions, baseline)
+
+    assert "Questions the corpus cannot answer, kept unscored: 1." in block
+    first, hard = block.split("### Hard questions")
+    assert "1 scored questions" in first and "| hybrid | 1.000 | 1.000 | 1.000 |" in first
+    assert "2 scored questions" in hard and "| hybrid | 0.000 | 0.500 | 0.500 |" in hard
+    assert "No judged passage in the first 20 of any leg: q3." in hard and "of any leg" not in first
+
+
 def test_the_recorded_run_covers_exactly_the_committed_questions():
     import json
 

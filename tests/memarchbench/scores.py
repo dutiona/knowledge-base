@@ -41,26 +41,18 @@ def score(question: golden.Question, ranks: dict[str, int]) -> Score:
 
 
 def _mean(values: list[float]) -> str:
-    return f"{sum(values) / len(values):.3f}" if values else "n/a"
+    return f"{sum(values) / len(values):.3f}"
 
 
-def render(questions: list[golden.Question], baseline: dict) -> str:
-    """The baseline page's block: every number it shows comes from *baseline*, the recorded run."""
-    runs, where = baseline["runs"], baseline["recorded_on"]
-    scored = [question for question in questions if question.scored]
+def _legs(questions: list[golden.Question], runs: dict) -> list[str]:
+    """What the page says of one set of scored *questions*: the metrics of each leg, and what no leg finds."""
     table = {
-        name: {question.id: score(question, ranks[question.id]) for question in scored} for name, ranks in runs.items()
+        name: {question.id: score(question, ranks[question.id]) for question in questions}
+        for name, ranks in runs.items()
     }
-    owner = sum(question.judged_by == "owner" for question in questions)
     lines = [
-        f"Snapshot `{baseline['snapshot_sha256']}`, recorded on {where['machine']} with SQLite {where['sqlite']}"
-        f" and sqlite-vec {where['sqlite_vec']}.",
-        "",
-        f"**{owner} of {len(questions)} questions were judged by the owner: provisional. Use these numbers to compare"
-        " two versions of search, not as its quality.**",
-        "",
-        f"{len(scored)} scored questions; for {sum(map(missed, scored))} of them no passage states the whole answer,"
-        " so their Coverage is 0.",
+        f"{len(questions)} scored questions; for {sum(map(missed, questions))} of them no passage states the whole"
+        " answer, so their Coverage is 0.",
         "",
         "| Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -73,9 +65,33 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
         lines.append(
             f"| {leg} | {' | '.join(cells)} | {_mean([s.ndcg10 for s in found])} | {_mean([s.mrr for s in found])} |"
         )
-    in_a_leg = sum(max(table["corpus/fts"][q.id].coverage[20], table["corpus/vec"][q.id].coverage[20]) for q in scored)
-    lines += [
+    in_a_leg = sum(
+        max(table["corpus/fts"][q.id].coverage[20], table["corpus/vec"][q.id].coverage[20]) for q in questions
+    )
+    lines += ["", f"Answers in the first 20 of the keyword or the vector leg: {in_a_leg:.0f} of {len(questions)}."]
+    if unseen := [q.id for q in questions if not any(ranks[q.id] for ranks in runs.values())]:
+        lines += ["", f"No judged passage in the first 20 of any leg: {', '.join(unseen)}."]
+    return lines
+
+
+def render(questions: list[golden.Question], baseline: dict) -> str:
+    """The baseline page's block: every number it shows comes from *baseline*, the recorded run."""
+    where = baseline["recorded_on"]
+    owner = sum(question.judged_by == "owner" for question in questions)
+    lines = [
+        f"Snapshot `{baseline['snapshot_sha256']}`, recorded on {where['machine']} with SQLite {where['sqlite']}"
+        f" and sqlite-vec {where['sqlite_vec']}.",
         "",
-        f"Answers in the first 20 of the keyword or the vector leg: {in_a_leg:.0f} of {len(scored)}.",
+        f"**{owner} of {len(questions)} questions were judged by the owner: provisional. Use these numbers to compare"
+        " two versions of search, not as its quality.**",
     ]
+    if unscored := sum(not question.scored for question in questions):
+        lines += ["", f"Questions the corpus cannot answer, kept unscored: {unscored}."]
+    scored = [question for question in questions if question.scored]
+    for title, group in (
+        ("Questions that name their paper's own terms", [q for q in scored if q.category == "named_terms"]),
+        ("Hard questions", [q for q in scored if q.category != "named_terms"]),
+    ):
+        if group:
+            lines += ["", f"### {title}", "", *_legs(group, baseline["runs"])]
     return "\n".join(lines).rstrip() + "\n"
