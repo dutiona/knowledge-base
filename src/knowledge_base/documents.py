@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .exceptions import OutsideCorpusError, ValidationError
 from .settings import CORPUS_ROOT_VAR, corpus_root
+from .utils import without_userinfo
 
 __all__ = ["IS_FILE", "NAME_COLUMNS", "document_name", "document_path", "naming_folder", "rebase_paths"]
 
@@ -77,14 +78,15 @@ def naming_folder(conn: sqlite3.Connection) -> Path | None:
 def document_name(conn: sqlite3.Connection, path: Path | str) -> str:
     """The name under which *conn*'s store holds the file at *path*, which need not exist.
 
-    A name that is no path (``corpus:/``, a URL, ``content://``) is returned as given. Raises ``OutsideCorpusError`` for
-    a file outside the declared corpus folder, and what :func:`naming_folder` raises.
+    A name that is no path (``corpus:/``, a URL, ``content://``) is returned as given, but for a URL's userinfo, which is
+    never stored. Raises ``OutsideCorpusError`` for a file outside the declared corpus folder, and what
+    :func:`naming_folder` raises.
     """
     name = str(path)
     if name.startswith(_CORPUS):
         return _plain(name)
     if name.lower().startswith(("http://", "https://", "content://")):
-        return name
+        return without_userinfo(name)
     file, root = Path(path).resolve(), naming_folder(conn)
     if root is None:
         return file.as_posix()
@@ -131,6 +133,14 @@ def _first_name_under(conn: sqlite3.Connection, folder: str) -> str | None:
     return None
 
 
+def _names_a_file(conn: sqlite3.Connection, name: str) -> bool:
+    return any(
+        conn.execute(f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (name,)).fetchone()  # noqa: S608  # literal names
+        for table, column in NAME_COLUMNS
+        if column != "folder_path"
+    )
+
+
 def _prefix(name: str) -> str:
     """*name* as a prefix without its last ``/``; raises when no file's name can start with it."""
     if name.startswith(_CORPUS):
@@ -172,6 +182,8 @@ def rebase_paths(conn: sqlite3.Connection, old: str, new: str) -> dict[str, int]
         conn.execute("PRAGMA defer_foreign_keys = ON")  # a folder's cut record refers to its summary by name
         if _first_name_under(conn, old) is None:
             raise ValidationError(f"no name is stored at or under {old}")
+        if new in ("", "corpus:") and _names_a_file(conn, old):
+            raise ValidationError(f"{old} is one file: give its new name, not the folder {new}/")
         if (taken := _first_name_under(conn, new)) is not None:
             raise ValidationError(f"{taken} is already stored at or under {new}: moving back would move it too")
         if was != becomes:

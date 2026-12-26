@@ -79,6 +79,13 @@ def test_a_name_that_is_no_path_passes_unchanged(kb_conn, request, declared, nam
     assert document_name(kb_conn, name) == name
 
 
+def test_a_url_is_named_as_its_page_is_stored_without_a_password(kb_conn):
+    add_chunk(kb_conn, "The page.", source_uri="https://example.org/paper", source_type="web")
+    result = register_paper(kb_conn, "A page", source_uri="https://reader:example-pass@example.org/paper")
+    assert result["abstract_chunk_id"] is not None
+    assert kb_conn.execute("SELECT path FROM paper_paths").fetchone()[0] == "https://example.org/paper"
+
+
 @pytest.mark.parametrize("name", ["corpus:/../a.md", "corpus:/memory/../../a.md", "corpus:/memory//a.md", "corpus:/"])
 def test_a_corpus_name_that_is_not_plain_is_refused(kb_conn, corpus, name):
     with pytest.raises(ValidationError, match="plain"):

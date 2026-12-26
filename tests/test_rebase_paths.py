@@ -260,6 +260,20 @@ def test_a_corpus_prefix_that_cannot_be_moved_is_refused(corpus_store, old, new,
     assert _dump(corpus_store) == before
 
 
+def test_one_file_does_not_take_the_name_of_the_corpus_folder(corpus_store):
+    """A folder's name is no name for a file: no ingest would find it, and swapping the arguments could not undo it."""
+    corpus_store.execute("DELETE FROM chunk_occurrences WHERE source_uri != ?", (f"{OLD}/overview.md",))
+    corpus_store.commit()
+    before = _dump(corpus_store)
+    with pytest.raises(ValidationError, match="is one file"):
+        rebase_paths(corpus_store, f"{OLD}/overview.md", CORPUS)
+    assert _dump(corpus_store) == before
+
+    rebase_paths(corpus_store, f"{OLD}/overview.md", "corpus:/overview.md")
+    with pytest.raises(ValidationError, match="is one file"):
+        rebase_paths(corpus_store, "corpus:/overview.md", "/")
+
+
 def test_a_place_of_the_corpus_already_taken_refuses_the_move(corpus_store):
     rebase_paths(corpus_store, OLD, CORPUS)
     ingest_text(corpus_store, "Again.", source_uri=f"{OLD}/overview.md", source_type="markdown")
