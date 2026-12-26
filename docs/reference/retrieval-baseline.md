@@ -15,6 +15,8 @@ Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, rec
 
 **0 of 24 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
+### Questions that name their paper's own terms
+
 24 scored questions; for 5 of them no passage states the whole answer, so their Coverage is 0.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
