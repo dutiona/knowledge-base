@@ -210,6 +210,21 @@ def cmd_remove(args: argparse.Namespace) -> None:
     _print(result, quiet=args.quiet)
 
 
+def cmd_rebase_paths(args: argparse.Namespace) -> None:
+    """Move every file name under one folder to another (#724); the store lock keeps the server stopped."""
+    from .documents import rebase_paths
+
+    if not args.db.is_file():  # a mistyped path would otherwise be created
+        raise KnowledgeBaseError(f"no database at {args.db}")
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        init_schema(conn)
+        result = rebase_paths(conn, args.old, args.new)
+    finally:
+        conn.close()
+    _print(result, quiet=args.quiet)
+
+
 def cmd_status(args: argparse.Namespace) -> None:
     from .embed_swap import get_embed_config
 
@@ -388,6 +403,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # -- rebase-paths ---------------------------------------------------------
+    p_rebase = sub.add_parser(
+        "rebase-paths",
+        help="Move every file name under one folder to another, and back (server stopped).",
+        description=(
+            "Rename every stored file and folder name that is OLD, or lies under it, to NEW, in one transaction: the "
+            "documents keep their passages, sessions, papers and folder summaries. No file is read or moved, and "
+            "nothing is embedded. It refuses when something is already stored at or under NEW. Swap the arguments to "
+            "go back."
+        ),
+    )
+    p_rebase.add_argument("old", metavar="OLD", help="the absolute path of a folder, or of one file, as stored")
+    p_rebase.add_argument("new", metavar="NEW", help="the absolute path that replaces it")
+
     # -- re-embed -------------------------------------------------------------
     p_embed = sub.add_parser(
         "re-embed",
@@ -465,6 +494,7 @@ def main(argv: list[str] | None = None) -> None:
         "reingest": cmd_reingest,
         "ingest-url": cmd_ingest_url,
         "remove": cmd_remove,
+        "rebase-paths": cmd_rebase_paths,
         "re-embed": cmd_re_embed,
         "rebind": cmd_rebind,
         "status": cmd_status,
