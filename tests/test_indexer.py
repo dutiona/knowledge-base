@@ -1081,9 +1081,17 @@ def test_rebase_paths_refuses_with_its_reason(tmp_path, capsys, monkeypatch, old
     assert _dump(db) == before
 
 
+# --- #744: a command on what a store already holds refuses before it opens it ---
+
+_ON_AN_EXISTING_STORE = [
+    _WRITING[name] for name in ("rebase-paths", "remove", "reingest", "re-embed", "rebind", "redact")
+]
+
+
+@pytest.mark.parametrize("argv", _ON_AN_EXISTING_STORE, ids=lambda argv: argv[0])
 @pytest.mark.parametrize("stamped", [True, False], ids=["older-schema", "unversioned"])
-def test_rebase_paths_refuses_a_store_it_would_first_migrate(tmp_path, capsys, stamped):
-    """A refusal must leave the file as it was: the command never bootstraps or migrates a store."""
+def test_a_store_the_command_would_first_migrate_is_refused_untouched(tmp_path, capsys, argv, stamped):
+    """Only `migrate`, which makes a backup, brings an existing store to this build's schema."""
     import sqlite3
 
     db = tmp_path / "k.db"
@@ -1096,16 +1104,24 @@ def test_rebase_paths_refuses_a_store_it_would_first_migrate(tmp_path, capsys, s
     c.close()
     before = db.read_bytes()
 
-    assert _exit_of(["--db", str(db), "rebase-paths", "/corpus/a", "/corpus/b"]) == 1
+    assert _exit_of(["--db", str(db), *(a.format(doc=tmp_path / "gone.md") for a in argv)]) == 1
 
     assert "run knowledge-base-ingest migrate" in json.loads(capsys.readouterr().err)["error"]
     assert db.read_bytes() == before
 
 
-def test_rebase_paths_refuses_a_missing_database(tmp_path, capsys):
+@pytest.mark.parametrize("argv", _ON_AN_EXISTING_STORE, ids=lambda argv: argv[0])
+def test_a_missing_database_is_refused_and_not_created(tmp_path, capsys, argv):
     db = tmp_path / "missing.db"
-    assert _exit_of(["--db", str(db), "rebase-paths", "/corpus/a", "/corpus/b"]) == 1
+    assert _exit_of(["--db", str(db), *(a.format(doc=tmp_path / "gone.md") for a in argv)]) == 1
     assert "no database at" in json.loads(capsys.readouterr().err)["error"]
+    assert not db.exists()
+
+
+def test_ingest_of_a_missing_path_creates_no_database(tmp_path, capsys):
+    db = tmp_path / "missing.db"
+    assert _exit_of(["--db", str(db), "ingest", str(tmp_path / "gone.md")]) == 1
+    assert "Path does not exist" in json.loads(capsys.readouterr().err)["error"]
     assert not db.exists()
 
 
