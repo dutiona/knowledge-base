@@ -11,15 +11,23 @@ from unittest.mock import patch
 import pytest
 
 from knowledge_base.conclusions import get_conclusions, record_conclusion
-from knowledge_base.db import co_occurrence_pairs, delete_chunks_cascade, get_connection
+from knowledge_base.db import (
+    co_occurrence_pairs,
+    delete_chunks_cascade,
+    get_connection,
+    insert_chunk_vec,
+)
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.folder_summaries import update_folder_summary
 from knowledge_base.ingest import Figure, ingest_file, ingest_text, reingest_file, remove_document
 from knowledge_base.search import search
-from knowledge_base.papers import add_relationship, register_paper
+from knowledge_base.papers import (
+    add_relationship,
+    register_paper,
+)
 from knowledge_base.vision import CaptionMap, _persist_figures
 from knowledge_base.web import _replace_figures
-from tests.conftest import StubEmbedder
+from tests.conftest import StubEmbedder, add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 NOTE = "content:///note.md"
@@ -323,3 +331,78 @@ def test_the_schema_refuses_to_delete_a_held_chunk(store):
     with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
         delete_chunks_cascade(store, [chunk])
     store.rollback()
+
+
+# --- search filters and cites by the holding document ------------------------------
+
+
+@pytest.fixture
+def query_vector(stub_embedder) -> None:
+    """Every query embeds to the vector every stored passage has."""
+
+
+LEGS = pytest.mark.parametrize("mode", ["fts", "vec"])
+
+
+@LEGS
+@pytest.mark.usefixtures("query_vector")
+def test_a_filter_finds_a_passage_by_any_of_its_documents(store, mode):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+
+    for source_type, cited, other in (("web", PAGE, NOTE), ("markdown", NOTE, PAGE), (None, PAGE, NOTE)):
+        (hit,) = search(store, "opening", mode=mode, source_type=source_type)
+        assert (hit.source_type, hit.source_uri, hit.also_in) == (source_type or "web", cited, [other])
+    assert search(store, "opening", mode=mode, source_type="pdf") == []
+
+
+@LEGS
+@pytest.mark.usefixtures("query_vector")
+def test_both_filters_must_hold_for_one_document(store, mode):
+    chunk = add_chunk(store, SHARED, source_uri="/a.pdf", source_type="pdf", chunk_strategy="semantic")
+    insert_chunk_vec(store, chunk, VECTOR)
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+
+    assert search(store, "opening", mode=mode, source_type="pdf", chunk_strategy="mechanical") == []
+    (hit,) = search(store, "opening", mode=mode, source_type="pdf", chunk_strategy="semantic")
+    assert hit.source_uri == "/a.pdf"
+
+
+@LEGS
+@pytest.mark.usefixtures("query_vector")
+def test_a_shared_passage_takes_one_slot_of_top_k(store, mode):
+    for i in range(5):
+        ingest_text(store, SHARED, source_uri=f"content:///copy{i}", source_type="markdown")
+    ingest_text(store, OWN + " No opening here.", source_uri=NOTE, source_type="markdown")
+
+    hits = search(store, "opening", mode=mode, source_type="markdown", top_k=2)
+    assert {h.content for h in hits} == {SHARED, OWN + " No opening here."}
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_a_hit_names_every_document_that_holds_it(store):
+    from knowledge_base.routes.search import search_index
+
+    for uri in (PAGE, NOTE, "content:///third"):
+        ingest_text(store, SHARED, source_uri=uri, source_type="markdown")
+    ingest_text(store, OWN, source_uri=NOTE, source_type="markdown")
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=store):
+        shared, own = sorted(json.loads(search_index("opening passage")), key=lambda hit: hit["content"] != SHARED)
+    assert (shared["source_uri"], shared["also_in"]) == (PAGE, [NOTE, "content:///third"])
+    assert "also_in" not in own
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_a_passage_in_two_boosted_folders_is_boosted_once(store, tmp_path):
+    from knowledge_base.search import FOLDER_BOOST_FACTOR, RRF_K
+
+    for folder in ("one", "two"):
+        path = tmp_path / folder / "a.md"
+        path.parent.mkdir()
+        path.write_text(SHARED)
+        ingest_file(store, path)
+    assert store.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 2
+
+    (hit,) = search(store, "opening", mode="hybrid")
+    assert hit.score == pytest.approx(2 / (RRF_K + 1) * FOLDER_BOOST_FACTOR)
