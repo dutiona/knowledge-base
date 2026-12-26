@@ -1415,9 +1415,9 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
 
 
 def _delete_folder_summaries(conn: sqlite3.Connection) -> None:
-    """Delete the folder summaries an earlier release left (#723): nothing reads them, and they hold documents' text.
+    """Delete the folder summaries an earlier release left (#723): no search reads them, and they hold documents' text.
 
-    The three tables stay until #677's schema step drops them.
+    Commits, once: a store holds none afterwards. The three tables stay until the next schema step drops them.
     """
     if conn.execute("SELECT 1 FROM folder_summaries LIMIT 1").fetchone():
         with conn:
@@ -1440,7 +1440,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if version is not None:
         if version == current:
             _delete_folder_summaries(conn)
-            return  # already at the current schema — cheap no-op, no rebuild
+            return  # already at the current schema: no rebuild
         if version > current:
             raise KnowledgeBaseError(
                 f"database schema v{version} is newer than this build (v{current}); upgrade the code"

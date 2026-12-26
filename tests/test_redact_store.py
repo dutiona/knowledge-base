@@ -38,13 +38,9 @@ def _file_bytes(db: Path) -> bytes:
 
 
 def _seed(conn: sqlite3.Connection) -> dict[str, list[tuple[int, list[float]]]]:
-    """Chunks in two spaces and folder summaries, with deletion gaps in every vec table."""
+    """Chunks in two spaces, with deletion gaps in both vec tables."""
     create_space(conn, "alt", TEST_EMBED_MODEL, TEST_EMBED_DIM)
-    kept: dict[str, list[tuple[int, list[float]]]] = {
-        "chunks_vec": [],
-        "chunks_vec_alt": [],
-        "folder_summaries_vec": [],
-    }
+    kept: dict[str, list[tuple[int, list[float]]]] = {"chunks_vec": [], "chunks_vec_alt": []}
     for i in range(12):
         text = f"passage {i} " + ("the key is " + SECRET if i == 5 else "nothing to see")
         cid = _insert_chunk(
@@ -58,16 +54,6 @@ def _seed(conn: sqlite3.Connection) -> dict[str, list[tuple[int, list[float]]]]:
         for table, seed in (("chunks_vec", cid), ("chunks_vec_alt", 1000 + cid)):
             insert_chunk_vec(conn, cid, _vector(seed), table_name=table)
             kept[table].append((cid, _vector(seed)))
-    for i in range(6):
-        path = f"/folder{i}"
-        conn.execute(
-            "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES (?, ?, ?)", (path, path, path)
-        )
-        conn.execute(
-            "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-            (serialize_f32(_vector(2000 + i)), path),
-        )
-        kept["folder_summaries_vec"].append((i, _vector(2000 + i)))
     conn.commit()
     return kept
 
@@ -82,8 +68,6 @@ def test_purge_leaves_no_deleted_text_in_the_file(kb_conn, tmp_path):
     for table in ("chunks_vec", "chunks_vec_alt"):
         kb_conn.execute(f"DELETE FROM [{table}] WHERE chunk_id IN (2, 7, 9, {secret_id})")  # noqa: S608
         kept[table] = [(cid, v) for cid, v in kept[table] if cid not in (*gaps, secret_id)]
-    kb_conn.execute("DELETE FROM folder_summaries_vec WHERE folder_path IN ('/folder1', '/folder4')")
-    kept["folder_summaries_vec"] = [(i, v) for i, v in kept["folder_summaries_vec"] if i not in (1, 4)]
     redacted = "passage 5 the key is [REDACTED:github-pat]"
     kb_conn.execute(
         "UPDATE chunks SET content = ?, content_hash = ? WHERE id = ?", (redacted, content_hash(redacted), secret_id)
@@ -100,13 +84,12 @@ def test_purge_leaves_no_deleted_text_in_the_file(kb_conn, tmp_path):
     assert old_vector[:16] not in data and old_vector[-16:] not in data
     assert kb_conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     for table, rows in kept.items():
-        key = "folder_path" if table == "folder_summaries_vec" else "chunk_id"
         for ident, vector in rows:
             top = kb_conn.execute(
-                f"SELECT {key} FROM [{table}] WHERE embedding MATCH ? ORDER BY distance LIMIT 1",  # noqa: S608
+                f"SELECT chunk_id FROM [{table}] WHERE embedding MATCH ? ORDER BY distance LIMIT 1",  # noqa: S608
                 (serialize_f32(vector),),
             ).fetchone()[0]
-            assert top == (f"/folder{ident}" if table == "folder_summaries_vec" else ident)
+            assert top == ident
 
 
 def test_purge_refuses_while_another_connection_reads(kb_conn, tmp_path):
@@ -501,9 +484,6 @@ def test_rewrite_resumes_after_an_interruption(kb_conn, tmp_path, vectors, monke
 
     db = tmp_path / "test.db"
     _with_vector(kb_conn, f"the deploy key is {SECRET}", uri="/d/a.md")
-    kb_conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (SECRET,)
-    )
     kb_conn.commit()
     kb_conn.close()
 
@@ -525,23 +505,23 @@ def test_rewrite_resumes_after_an_interruption(kb_conn, tmp_path, vectors, monke
     assert not _shows(_file_bytes(db), SECRET, 12)
 
 
-def test_rewrite_deletes_a_summary_that_alone_holds_a_secret(kb_conn, vectors):
-    """An earlier release left it (#723): the report still finds it, and nothing builds it again."""
-    from knowledge_base.redact_store import needs_rewrite, report, rewrite
-
+def test_a_summary_that_alone_holds_a_secret_is_reported_and_deleted(kb_conn, tmp_path, vectors, capsys):
+    """An earlier release left it (#723): no passage holds the secret, and nothing builds the summary again."""
+    db = tmp_path / "test.db"
     _with_vector(kb_conn, "plain prose", uri="/d/a.md")
     kb_conn.execute(
         "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (f"a.md: {SECRET}",)
     )
     kb_conn.commit()
+    kb_conn.close()
     vectors.clear()
-    assert needs_rewrite(report(kb_conn))
+    assert _run(db, "redact") == 1
+    assert json.loads(capsys.readouterr().out)["folder_summaries_to_rebuild"] == 1
 
-    result = rewrite(kb_conn)
+    assert _run(db, "redact", "--rewrite") == 0
 
-    assert not needs_rewrite(result)
-    assert "folders_rebuilt" not in result
-    assert kb_conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
+    assert _run(db, "redact") == 0
+    assert not _shows(_file_bytes(db), SECRET, 12)
     assert vectors == []
 
 

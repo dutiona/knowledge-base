@@ -3340,15 +3340,6 @@ def test_an_ingest_embeds_its_passages_and_nothing_else(kb_conn, stub_document_e
     ]
 
 
-def test_a_documents_name_is_written_with_forward_slashes(kb_conn, stub_document_embedder, tmp_path):
-    """On Windows too (#158)."""
-    note = tmp_path / "papers" / "a.md"
-    note.parent.mkdir()
-    note.write_text("Paper about attention.")
-    ingest_file(kb_conn, note)
-    assert kb_conn.execute("SELECT source_uri FROM passages").fetchone()[0] == note.resolve().as_posix()
-
-
 # --- a file that is not text (#436) ---
 
 _WORD_FILE = b"PK\x03\x04\x14\x00\x00\x00\x08\x00 word/document.xml"

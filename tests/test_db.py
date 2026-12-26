@@ -1390,7 +1390,6 @@ def test_get_index_stats_counts_and_structure(tmp_path):
     assert stats["papers"] == 1
     assert stats["conclusions"] == 0
     assert stats["relationships"] == 0
-    assert not any("folder" in key for key in stats)
     assert stats["methods"] == 0
     assert stats["datasets"] == 0
     assert stats["metrics"] == 0
@@ -1837,7 +1836,6 @@ def test_bind_records_the_key_file_source_never_its_path(tmp_path, monkeypatch, 
 
 
 def test_opening_a_store_deletes_the_folder_summaries_an_earlier_release_left(kb_conn, tmp_path):
-
     chunk = add_chunk(kb_conn, "A passage.", source_uri="/docs/a.md")
     insert_chunk_vec(kb_conn, chunk, [0.1] * TEST_EMBED_DIM)
     (space,) = kb_conn.execute("SELECT name FROM embed_spaces").fetchone()

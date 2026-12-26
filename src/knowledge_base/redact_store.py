@@ -141,7 +141,7 @@ def report(conn: sqlite3.Connection) -> dict:
         if without_userinfo(row["source_uri"]) != row["source_uri"]:
             to_rewrite["source_uri"] += 1
             ids.add(row["chunk_id"])
-    # An earlier release's, which the next start of the server deletes (#723).
+    # An earlier release's (#723): the next start of the server deletes them, or the opening of the store by --rewrite.
     summaries = sum(
         1 for (summary,) in conn.execute("SELECT summary FROM folder_summaries").fetchall() if scrub(summary) != summary
     )
@@ -233,7 +233,7 @@ def _apply(
     cuts: dict[int, tuple[int, int]],
     space_name: str | None,
 ) -> tuple[dict[str, int], int]:
-    """One transaction: rows, merges, vectors in every space, stale summaries, and the pending marker.
+    """One transaction: rows, merges, vectors in every space, and the pending marker.
 
     Returns the vectors removed from each space's table, and the number of chunks rewritten.
 
@@ -264,10 +264,6 @@ def _apply(
                     assert space_name is not None  # noqa: S101  # internal invariant: a cut comes from a re-embed, which resolved the space
                     record_truncation(conn, c["id"], space_name, cuts[c["id"]])
         rewritten = _rewrite_documents(conn) | {c["id"] for c in changes}
-        stale = [r[0] for r in conn.execute("SELECT folder_path, summary FROM folder_summaries") if scrub(r[1]) != r[1]]
-        for path in stale:
-            conn.execute("DELETE FROM folder_summaries WHERE folder_path = ?", (path,))
-            conn.execute("DELETE FROM folder_summaries_vec WHERE folder_path = ?", (path,))
         conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')", (PENDING_KEY,))
         conn.commit()
     except BaseException:

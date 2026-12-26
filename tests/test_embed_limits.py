@@ -79,10 +79,6 @@ def conn(bounded_embedder) -> sqlite3.Connection:
     return open_declared_db()
 
 
-def _active_space(conn: sqlite3.Connection) -> str:
-    return conn.execute("SELECT name FROM embed_spaces WHERE status = 'active'").fetchone()[0]
-
-
 #: One section of 3 x LIMIT distinct words, under the 1,000 characters every chunker keeps as one chunk.
 WORDS = [f"w{i}" for i in range(3 * LIMIT)]
 SECTION = " ".join(WORDS)
@@ -549,7 +545,8 @@ def test_reingest_splits_a_chunk_stored_cut(conn, tmp_path, bounded_embedder):
     doc.write_text(SECTION)
     uri = doc.resolve().as_posix()
     cut = add_chunk(conn, SECTION, source_uri=uri)
-    conn.execute("INSERT INTO embed_truncations VALUES (?, ?, 193, 64)", (cut, _active_space(conn)))
+    (active,) = conn.execute("SELECT name FROM embed_spaces WHERE status = 'active'").fetchone()
+    conn.execute("INSERT INTO embed_truncations VALUES (?, ?, 193, 64)", (cut, active))
     conn.commit()
 
     result = reingest_file(conn, doc)

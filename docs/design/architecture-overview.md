@@ -104,7 +104,6 @@ flowchart TD
     Dedup -->|Yes| Skip["Skip"]
     Dedup -->|No| Embed["Ollama embed"]
     Embed --> Store["INSERT chunks + chunks_vec"]
-    Store --> FolderUp["Update parent folder<br/>summary + embedding"]
 ```
 
 ### Search

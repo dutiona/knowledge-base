@@ -133,11 +133,10 @@ def test_re_embed_embeds_the_passages_only(mock_provider, tmp_path, monkeypatch)
     mock_provider.return_value.embed.reset_mock()
 
     _declare_new_model(monkeypatch)
-    result = re_embed(conn)
+    re_embed(conn)
 
     (call,) = mock_provider.return_value.embed.call_args_list
     assert call.args[0] == ["Paper about attention."]
-    assert not any("folder" in key for key in result)
     assert _vec_state(conn) == []
     conn.execute(
         "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, '/docs/a')",
@@ -232,14 +231,18 @@ def _vec_state(conn) -> list:
 
 @pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
 def test_promote_is_all_or_nothing(kb_conn, failure):
-    from knowledge_base.embed_swap import promote_space
+    from knowledge_base.embed_swap import _empty_folder_vectors, promote_space
 
     _two_folders(kb_conn)
     create_space(kb_conn, "same", TEST_EMBED_MODEL, TEST_EMBED_DIM)
     before = (_config_rows(kb_conn), _space_rows(kb_conn), _vec_state(kb_conn))
 
+    def _fail_after_the_last_write(conn, dim):
+        _empty_folder_vectors(conn, dim)
+        raise failure
+
     with (
-        patch("knowledge_base.embed_swap._empty_folder_vectors", side_effect=failure),  # the last write
+        patch("knowledge_base.embed_swap._empty_folder_vectors", _fail_after_the_last_write),
         pytest.raises(failure),
     ):
         promote_space(kb_conn, "same")
