@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from knowledge_base import utils
 from knowledge_base.embeddings import _TURNS, OllamaProvider, OpenAICompatProvider, _provider_cache, _Turns
 from knowledge_base.utils import DeadlineExceeded, bound_by_deadline, egress_deadline
 from tests.declared_env import TEST_EMBED_DIM
@@ -64,7 +66,7 @@ class Embedder:
         texts = body.get("input", [body.get("content", "")])
         vectors = [[float(len(text)), 1.0] + [0.0] * (TEST_EMBED_DIM - 2) for text in texts]
         if request.path == "/tokenize":
-            answer: dict = {"tokens": [0] * 3}
+            answer: dict = {"tokens": [0] * 100}
         else:
             self.embedded += texts
             answer = {"data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}
@@ -91,8 +93,12 @@ class Embedder:
             request.wfile.write(bytes([byte]))
         request.close_connection = True
 
-    def close(self) -> None:
+    def release(self) -> None:
+        """End the requests it holds, and every later bad one at once."""
         self._ended.set()
+
+    def close(self) -> None:
+        self.release()
         self._server.shutdown()
         self._server.server_close()
 
@@ -223,3 +229,106 @@ def test_a_client_the_deadline_cannot_reach_is_refused(missing):
         del transport._pool._network_backend
     with pytest.raises(RuntimeError, match="_pool"):
         bound_by_deadline(client)
+
+
+# --- each URL's share of the deadline ---
+
+
+@pytest.mark.parametrize("options", [{}, {"max_input_tokens": 1000}], ids=["uncounted", "counted"])
+@pytest.mark.parametrize("mode", ["stall", "drip"])
+def test_a_stalled_primary_is_answered_by_the_backup(start, caplog, mode, options):
+    primary, backup = start(), start()
+    provider = _provider(primary, backup, **options)
+    primary.mode = mode
+    with _within(2), egress_deadline(2):
+        _embed(provider, "first")
+    asked = len(primary.clients)
+    with _within(0.5), egress_deadline(2):
+        _embed(provider, "second")
+
+    assert backup.embedded == ["first", "second"]
+    assert len(primary.clients) == asked, "the next search goes straight to the backup"
+    (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warning.endswith(f"(entry 1 of 2, {primary.url.removeprefix('http://')}, searches): DeadlineExceeded")
+
+
+def test_an_expired_search_does_not_restart_an_ingest(start):
+    """The ingest, which has no deadline, keeps the vectors it has and goes on at the URL the search gave up."""
+    primary, backup = start(), start()
+    provider = _provider(primary, backup)
+    primary.mode, primary.only = "stall", "search"
+    primary.gates["ingest 1"] = threading.Event()
+    with ThreadPoolExecutor(2) as pool:
+        ingest = pool.submit(_embed, provider, "ingest 1", "ingest 2", "ingest 3")
+        _until(lambda: primary.embedded == ["ingest 1"])
+
+        def search() -> None:
+            with egress_deadline(2):
+                _embed(provider, "search")
+
+        searched = pool.submit(search)
+        _until(lambda: len(provider._turns[0]._queue) == 2)
+        primary.gates["ingest 1"].set()
+        searched.result(5)
+        ingest.result(5)
+
+    assert primary.embedded == ["ingest 1", "search", "ingest 2", "ingest 3"]
+    assert backup.embedded == ["search"]
+
+
+@pytest.mark.parametrize("urls", [1, 2])
+def test_searches_behind_a_hung_ingest_end_in_the_budget(start, caplog, urls):
+    embedders = [start() for _ in range(urls)]
+    primary = embedders[0]
+    provider = _provider(*embedders)
+    primary.mode, primary.only = "stall", "ingest"
+
+    def search(_: int) -> Exception | None:
+        try:
+            with _within(2.5), egress_deadline(2):
+                _embed(provider, "search")
+        except DeadlineExceeded as exc:
+            return exc
+        return None
+
+    with ThreadPoolExecutor(9) as pool:
+        ingest = pool.submit(provider.embed, ["ingest"], "m")
+        _until(lambda: primary.embedded == ["ingest"])
+        ended = list(pool.map(search, range(8)))
+        assert not ingest.done()
+        primary.release()
+        ingest.exception(5)
+
+    if urls == 2:
+        assert ended == [None] * 8
+        assert embedders[1].embedded[:8] == ["search"] * 8
+    else:
+        assert all(isinstance(exc, DeadlineExceeded) for exc in ended)
+        assert not caplog.records, "one URL keeps no state and logs nothing"
+
+
+@pytest.mark.parametrize("first_answers", [True, False], ids=["a rejected key", "nothing asked"])
+def test_a_spent_deadline_claims_no_trial(monkeypatch, first_answers):
+    now = [1000.0]
+    monkeypatch.setattr(utils, "monotonic", lambda: now[0])
+    provider = OpenAICompatProvider("http://first.test", fallbacks=("http://second.test",))
+    provider._clock = lambda: now[0]
+    health = provider._search_health
+    assert health is not None
+    failed = health.next([True, False], now[0])
+    assert failed is not None
+    health.failed(failed, now[0])
+    now[0] += 1  # the second URL is due
+    due = health.retry_at(1)
+    rejected = httpx.HTTPStatusError("401", request=httpx.Request("POST", "http://x"), response=httpx.Response(401))
+
+    def op(i: int, *_: object) -> None:
+        now[0] += 10
+        raise rejected
+
+    with egress_deadline(5):
+        if not first_answers:
+            now[0] += 10
+        with pytest.raises(httpx.HTTPStatusError if first_answers else DeadlineExceeded):
+            provider._failover(op)
+    assert health.retry_at(1) == due
