@@ -74,7 +74,7 @@ class Embedder:
         texts = body.get("input", [body.get("content", "")])
         vectors = [[float(len(text)), 1.0] + [0.0] * (TEST_EMBED_DIM - 2) for text in texts]
         if request.path == "/tokenize":
-            answer: dict = {"tokens": [0] * 100}
+            answer: dict = {"tokens": [0]}
         else:
             self.embedded += texts
             answer = {"data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}
@@ -242,21 +242,20 @@ def test_a_client_the_deadline_cannot_reach_is_refused(missing):
 # --- each URL's share of the deadline ---
 
 
-@pytest.mark.parametrize("options", [{}, {"max_input_tokens": 100}], ids=["uncounted", "counted"])
+@pytest.mark.parametrize("options", [{}, {"max_input_tokens": 8}], ids=["uncounted", "counted"])
 @pytest.mark.parametrize("mode", ["stall", "drip"])
 def test_a_stalled_primary_is_answered_by_the_backup(start, caplog, mode, options):
     primary, backup = start(), start()
     provider = _provider(primary, backup, **options)
     provider._clock = lambda: 1000.0  # the primary stays down between the two searches, however slow the host
     primary.mode = mode
-    first, second = "first " * 20, "second " * 20  # long enough to be counted under that limit (#707)
     with _within(2), egress_deadline(2):
-        _embed(provider, first)
+        _embed(provider, "first")
     asked = len(primary.clients)
     with egress_deadline(2):
-        _embed(provider, second)
+        _embed(provider, "second")
 
-    assert backup.embedded == [first, second]
+    assert backup.embedded == ["first", "second"]
     assert len(backup.clients) == (4 if options else 2)
     assert len(primary.clients) == asked, "the next search goes straight to the backup"
     (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]

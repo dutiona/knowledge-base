@@ -222,11 +222,11 @@ def _nothing_fits(limit: int) -> ValidationError:
 
 
 def _most_tokens(text: str) -> int:
-    """A count no server's own can pass, so a text it fits in the limit needs none (#707).
+    """The most tokens the server can count in *text*: within the limit, it need not be asked (#707).
 
     A tokenizer gives at most one token per byte it reads, and it may read more than KB sends: Unicode normalization
     makes a character up to 11 times longer (U+FDFA under NFKC), though never an ASCII one. The last 8 are for what
-    the server adds: its special tokens and a leading space.
+    the server adds, 3 at most in the seven tokenizers measured: its special tokens and a leading space.
     """
     ascii_bytes = len(text.encode("ascii", "ignore"))
     return ascii_bytes + 11 * (len(text.encode()) - ascii_bytes) + 8
@@ -583,7 +583,7 @@ class OpenAICompatProvider:
         For that, a failure is recorded by *op* itself (its ``record``) while it still holds the turn: recorded after
         the turn is released, the next call in the queue could run first and still find the URL up. Only the embeddings
         requests take the turn: the ``/tokenize`` counts of ``max_input_tokens`` do not, so a hung URL still costs a
-        queued call its count there, once per call.
+        queued call that must count its count there, once per call.
 
         Under an ``egress_deadline``, a search's, each URL gets an equal share of the time left, in the queue and on
         the wire alike, and a spent share is that URL's failure, in the searches' own health (#675).

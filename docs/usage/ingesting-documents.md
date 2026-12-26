@@ -420,7 +420,7 @@ embedding key source.
 
 With a served artifact declared, no input KB sends counts more than `KNOWLEDGE_BASE_EMBED_MAX_INPUT_TOKENS`
 tokens as the server counts them, the end-of-sequence token it appends included. llama-server refuses a longer
-one with HTTP 400 `exceed_context_size_error`, and one such input fails its whole request. KB counts each input
+one with HTTP 400 `exceed_context_size_error`, and one such input fails its whole request. KB counts inputs
 with the server's own `POST /tokenize` (`add_special: true`), the same tokenizer call its embeddings handler
 makes, which is why a served artifact is accepted only for `llama.cpp` or `openai_compat` (llama-server).
 
@@ -437,8 +437,8 @@ own line is never cut, unless that line is longer than half a piece. A split Pyt
 range and is named `name[k]`. Each truncation is logged at INFO with the count it had and the count it kept.
 
 The count costs one `/tokenize` request per embedded input that may pass the limit and one per new document chunk at
-ingest. An input certainly fits, and is embedded uncounted, when its ASCII bytes, 11 times its other bytes and 8 add up
-to the limit at most: no tokenizer gives more, even one that normalizes its input. A query is rarely longer. A chunk
+ingest. An input is embedded uncounted when its ASCII bytes, 11 times its other bytes and 8 add up to the limit at most:
+no tokenizer measured gives more, those that normalize their input included (#707). A chunk
 already stored whole is not counted, so an unchanged re-ingest of chunks that fit sends nothing; a chunk that was
 split is counted and split again, and its pieces are then found stored. Each piece of an over-length input costs a
 few more requests, each a few times the piece at most. The requests share
@@ -460,7 +460,7 @@ restarts whole on the next when the URL fails, so a vector or a count never mixe
 | --------------- | ------------ |
 | A vector, or a zero-norm vector (a per-input `None`, as with one URL) | The call ends; the URL is up |
 | 400, 413 or 422 | The call ends with that answer, the input being at fault; the URL is up and no other URL is tried |
-| No connection, no answer, 401 or 403, any other non-2xx, a 2xx with no usable vector (wrong width, a wrong number of results, a NaN or an infinity), or no `/tokenize` | The URL failed: the same call tries the next URL at once |
+| No connection, no answer, 401 or 403, any other non-2xx, a 2xx with no usable vector (wrong width, a wrong number of results, a NaN or an infinity), or no `/tokenize` for an input that must be counted | The URL failed: the same call tries the next URL at once |
 
 A KB-local error (the SSRF floor, a missing key source, an input nothing fits in) is the same at every URL: it ends the
 call and changes no state. A failed URL is ordered after the ones that are up, never skipped, so a call fails only after
