@@ -5,6 +5,8 @@
 249 issues total (104 open, 145 closed) across 8 workstreams. This document
 establishes priority, ordering, dependency chains, and parallelism opportunities.
 
+> **2026-12-26:** the boards named below are not used at present; live status is in the open issues.
+>
 > **Live tracker:** day-to-day status lives in the GitHub Projects (KB — Main,
 > Critical Path to Phase 4, Bug & Security Triage, Research & Eval), not here.
 > This file is the dependency-graph narrative; the Projects are the live board.

@@ -1,5 +1,7 @@
 # Knowledge-Base Project Management Design
 
+> **2026-12-26:** the four project boards described here are not used at present. The labels are; live status is in the open issues.
+
 > **Status: PROPOSAL — awaiting final validation.** Adapted from `dutiona/reify`
 > and `Corely-Cycle/coraly-cycle`, tailored to knowledge-base's ROADMAP and
 > module structure. Once validated, a `/super-plan` turns this into actionable

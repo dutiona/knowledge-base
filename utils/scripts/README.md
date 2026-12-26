@@ -6,6 +6,8 @@ system. Design: [../../docs/design/project-management.md](../../docs/design/proj
 Every mutating script supports **`--dry-run`** (print intended `gh` calls,
 change nothing) and is safe to re-run.
 
+**2026-12-26:** the project boards are not used at present; the label scripts are.
+
 ## Order
 
 ```bash
