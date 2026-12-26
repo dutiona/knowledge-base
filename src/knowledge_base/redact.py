@@ -14,10 +14,11 @@ between the versions of Rust's standard library and of ``regex``.
 
 memory-engine#1024 added sixteen provider prefixes, some with a body of ASCII alphanumerics only, and made
 ``SG.`` and ``eyJ`` need a dot past the prefix; ``SECRET_PREFIXES`` carries both. memory-engine#1186's
-``password-assignment`` runs last and lives in :mod:`.redact_assignment`.
+``password-assignment`` runs last and lives in :mod:`.redact_assignment`. memory-engine#1319's ``private-key`` takes a
+key as one block before any other rule and lives in :mod:`.redact_pem`.
 
-Each detector stays linear: overlap checks bisect the sorted spans, and the prefix body, its last ``.``, the
-end of a ``-----BEGIN`` line and the hex-context word are read from precomputed runs, never rescanned.
+Each detector stays linear: overlap checks bisect the sorted spans, and the prefix body, its last ``.`` and the
+hex-context word are read from precomputed runs, never rescanned.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from typing import Any
 
 import regex
 
-from . import redact_assignment
+from . import redact_assignment, redact_pem
 from .exceptions import KnowledgeBaseError
 
 __all__ = ["TOKEN_SHAPE", "findings", "link_extents", "redact", "redact_json", "scrub", "scrub_quoted"]
@@ -39,7 +40,7 @@ __all__ = ["TOKEN_SHAPE", "findings", "link_extents", "redact", "redact_json", "
 TOKEN_SHAPE = "me_[0-9A-Za-z]{32}"  # noqa: S105 -- a pattern, not a secret
 
 #: (rule, prefix, body): the body runs from the prefix to the end of a ``token`` run (``_BODY_RUN``) or of a
-#: ``base62`` run (ASCII alphanumerics only); the first ten are the original set, the rest memory-engine#1024's.
+#: ``base62`` run (ASCII alphanumerics only); the first nine are the original set, the rest memory-engine#1024's.
 SECRET_PREFIXES = (
     ("aws-access-key", "AKIA", "token"),
     ("github-pat", "ghp_", "token"),
@@ -48,7 +49,6 @@ SECRET_PREFIXES = (
     ("google-api-key", "AIza", "token"),
     ("slack-token", "xoxb-", "token"),
     ("slack-token", "xoxp-", "token"),
-    ("private-key-header", "-----BEGIN", "token"),
     ("jwt", "eyJ", "token"),
     ("sendgrid", "SG.", "token"),
     ("huggingface-token", "hf_", "base62"),
@@ -155,7 +155,7 @@ def _is_ws(c: str) -> bool:
     return _WS.match(c) is not None
 
 
-# The placeholders this engine emits: the prefixes' rules and the fixed ones, as memory-engine's.
+# The placeholders this engine emits or emitted: the prefixes' rules and the fixed ones, as memory-engine's.
 _PLACEHOLDERS = tuple(
     f"[REDACTED:{rule}]"
     for rule in dict.fromkeys(
@@ -167,13 +167,15 @@ _PLACEHOLDERS = tuple(
             "hex-secret",
             "high-entropy",
             "password-assignment",
+            "private-key",
+            "private-key-header",  # what replaced a BEGIN line before the rule took the block
         ]
     )
 )
 
 
 def _links(text: str) -> _Spans:
-    """``scheme://`` plus link characters: no rule but url-credential redacts inside one.
+    """``scheme://`` plus link characters: inside one, only url-credential, the machine token and a private key redact.
 
     The userinfo is no reference, so it is left out and stays subject to every rule. Only a match
     that starts in a link's body is exempt: one that starts before it, in the scheme or glued to it
@@ -189,7 +191,7 @@ def _links(text: str) -> _Spans:
             start += 1
         # A placeholder right before ``://`` replaced a token glued to the scheme: it keeps the
         # link, so a later pass leaves the link's content alone. Only a placeholder of a rule this
-        # engine emits does; any other bracketed text opens no link.
+        # engine emits or emitted does; any other bracketed text opens no link.
         if start == sep:
             start = next((sep - len(p) for p in _PLACEHOLDERS if text.endswith(p, 0, sep)), sep)
         run = _LINK_RUN.match(text, sep + 3)
@@ -221,31 +223,19 @@ def _detect_machine_token(text: str, spans: _Spans) -> None:
 def _detect_provider_prefix(text: str, spans: _Spans, links: _Spans) -> None:
     bodies = {"token": _Runs(_BODY_RUN, text), "base62": _Runs(_BASE62_RUN, text)}
     dots = [m.start() for m in regex.finditer(r"\.", text)]
-    newlines = [m.start() for m in regex.finditer("\n", text)]
     for rule, prefix, body_class in SECRET_PREFIXES:
         pos = 0
         while (start := text.find(prefix, pos)) >= 0:
             pos = start + 1
             if start and not (_is_ws(text[start - 1]) or text[start - 1] in PREFIX_BOUNDARY_CHARS):
                 continue
-            if prefix == "-----BEGIN":
-                j = bisect_left(newlines, start)
-                end = newlines[j] if j < len(newlines) else len(text)
-                if end > start and text[end - 1] == "\r":
-                    end -= 1
-                k = bisect_right(links.starts, start)  # a link on the line ends the header's span
-                if k < len(links.starts) and links.starts[k] < end:
-                    end = links.starts[k]
-            else:
-                body = start + len(prefix)
-                run = bodies[body_class].run_at(body)
-                end = run[1] if run else body
-                short = (
-                    end - start < MIN_PREFIXED_SECRET_LEN and len(text[start:end].encode()) < MIN_PREFIXED_SECRET_LEN
-                )
-                # A SendGrid key and a JWT are dotted: the dot must lie past the prefix, whose own dot does not count.
-                if short or (prefix in ("SG.", "eyJ") and bisect_left(dots, end) == bisect_left(dots, body)):
-                    continue
+            body = start + len(prefix)
+            run = bodies[body_class].run_at(body)
+            end = run[1] if run else body
+            short = end - start < MIN_PREFIXED_SECRET_LEN and len(text[start:end].encode()) < MIN_PREFIXED_SECRET_LEN
+            # A SendGrid key and a JWT are dotted: the dot must lie past the prefix, whose own dot does not count.
+            if short or (prefix in ("SG.", "eyJ") and bisect_left(dots, end) == bisect_left(dots, body)):
+                continue
             if not spans.overlaps(start, end) and not links.in_body(start):
                 spans.add(start, end, rule)
         spans.flush()  # each prefix's matches come in order; prefixes interleave
@@ -354,6 +344,9 @@ def _detect_high_entropy(text: str, spans: _Spans, links: _Spans) -> None:
 def _collect(text: str) -> _Spans:
     links = _links(text)
     spans = _Spans()
+    for start, end in redact_pem.detect(text):
+        spans.add(start, end, "private-key")
+    spans.flush()
     _detect_machine_token(text, spans)
     _detect_provider_prefix(text, spans, links)
     for start, end in _detect_url_credential(text, spans):
@@ -440,7 +433,8 @@ def scrub(text: str) -> str:
     raise KnowledgeBaseError("redaction did not settle; nothing was stored")
 
 
-_ESCAPE = regex.compile(r"\\+(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[abfnrtv0'\"/])")
+# A run of backslashes is read from its first only: from each of them, a long run would cost its square.
+_ESCAPE = regex.compile(r"(?<!\\)\\+(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[abfnrtv0'\"/])")
 
 
 def scrub_quoted(text: str) -> str:

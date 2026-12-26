@@ -579,6 +579,30 @@ def test_rewrite_redacts_a_secret_the_old_chunker_cut_between_windows(kb_conn, t
     assert _run(db, "redact") == 0
 
 
+@pytest.mark.parametrize(
+    ("line", "count"),
+    [("Zq7Xw3Rt9Lp2Vb6{:02}Ay", 35), ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDZq7Xw3Rt9L{:02}", 50)],
+    ids=["short-lines-over-two-windows", "a-4096-bit-key-over-five"],
+)
+def test_rewrite_redacts_a_private_key_the_old_chunker_cut(kb_conn, tmp_path, vectors, capsys, line, count):
+    """#742: no window holds the whole key. A second run finds nothing more, and no full line is left in the file."""
+    db = tmp_path / "test.db"
+    lines = [line.format(i) for i in range(count)]
+    key = "\n".join(["-----BEGIN PRIVATE " + "KEY-----", *lines, "-----END PRIVATE " + "KEY-----"])
+    text = ("lorem ipsum " * 200)[:700] + key + "\n" + "dolor sit amet " * 80
+    windows = _legacy_windows(text)
+    assert not any(key in w for w in windows), "the windows must cut the key"
+    for i, window in enumerate(windows):
+        _with_vector(kb_conn, window, uri="/d/long.md", index=i)
+    kb_conn.commit()
+    kb_conn.close()
+
+    assert _run(db, "redact", "--rewrite") == 0
+    assert not any(line in _file_bytes(db).decode(errors="ignore") for line in lines)
+    capsys.readouterr()
+    assert _run(db, "redact") == 0
+
+
 @pytest.mark.parametrize("argv", [["redact"], ["redact", "--rewrite"]])
 def test_redact_refuses_a_missing_database_instead_of_creating_it(tmp_path, capsys, argv):
     db = tmp_path / "typo.db"
