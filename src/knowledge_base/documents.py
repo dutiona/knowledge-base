@@ -131,23 +131,41 @@ def _first_name_under(conn: sqlite3.Connection, folder: str) -> str | None:
     return None
 
 
+def _prefix(name: str) -> str:
+    """*name* as a prefix without its last ``/``; raises when no file's name can start with it."""
+    if name.startswith(_CORPUS):
+        return "corpus:" if name == _CORPUS else _plain(name.removesuffix("/"))
+    if not posixpath.isabs(name):
+        raise ValidationError(f"{name!r} is not an absolute path or a {_CORPUS} name")
+    prefix = name.rstrip("/")
+    # ingest stores resolved paths, so no file would match another spelling; normpath keeps a leading '//'
+    if prefix and (posixpath.normpath(prefix) != prefix or prefix.startswith("//")):
+        raise ValidationError(f"{prefix!r} is not a plain path: write it without '//', '.' or '..'")
+    return prefix
+
+
+def _count(conn: sqlite3.Connection, table: str, counted: str, condition: str, folder: str) -> int:
+    sql = f"SELECT COUNT(DISTINCT {counted}) FROM {table} WHERE {condition}"  # noqa: S608  # literal names
+    return conn.execute(sql, {"folder": f"{folder}/"}).fetchone()[0]
+
+
 def rebase_paths(conn: sqlite3.Connection, old: str, new: str) -> dict[str, int]:
     """Move every name that is *old* or lies under it to *new*, in one transaction, and commit it.
 
-    Both are absolute paths, of a folder or of one file, and neither is looked up on disk. Returns how many
-    ``documents``, ``papers`` and ``folders`` moved. Raises ``ValidationError`` before the first write when a move
-    cannot be made, or could not be undone by the same call with its arguments swapped; any failure changes nothing.
+    Each is an absolute path or a ``corpus:/`` name, of a folder or of one file, and neither is looked up on disk.
+    Returns how many ``documents``, ``papers`` and ``folders`` moved. A move between absolute and ``corpus:/`` names
+    also returns ``papers_left`` and ``folders_left``: the papers' paths and the folder summaries outside *old* that
+    keep a name of another kind than *new*.
+
+    Raises ``ValidationError`` before the first write when a move cannot be made, would leave the store with both kinds
+    of file names, or could not be undone by the same call with its arguments swapped. Any failure changes nothing.
     """
-    for prefix in (old, new):
-        if not posixpath.isabs(prefix):
-            raise ValidationError(f"{prefix!r} is not an absolute path")
-    old, new = old.rstrip("/"), new.rstrip("/")
-    for prefix in (old, new):
-        # ingest stores resolved paths, so no file would match another spelling; normpath keeps a leading '//'
-        if prefix and (posixpath.normpath(prefix) != prefix or prefix.startswith("//")):
-            raise ValidationError(f"{prefix!r} is not a plain path: write it without '//', '.' or '..'")
+    old, new = _prefix(old), _prefix(new)
     if f"{new}/".startswith(f"{old}/") or f"{old}/".startswith(f"{new}/"):
         raise ValidationError(f"{old or '/'} and {new or '/'} must differ, and neither may lie under the other")
+    was, becomes = (
+        (_IS_CORPUS_FILE if f"{prefix}/".startswith(_CORPUS) else _IS_ABSOLUTE_FILE) for prefix in (old, new)
+    )
 
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -156,17 +174,28 @@ def rebase_paths(conn: sqlite3.Connection, old: str, new: str) -> dict[str, int]
             raise ValidationError(f"no name is stored at or under {old}")
         if (taken := _first_name_under(conn, new)) is not None:
             raise ValidationError(f"{taken} is already stored at or under {new}: moving back would move it too")
+        if was != becomes:
+            outside = f"NOT {_AT_OR_UNDER.format(column='source_uri')}"
+            left = _count(conn, "chunk_occurrences", "source_uri", f"{was} AND {outside}", old)
+            if left and not _count(conn, "chunk_occurrences", "source_uri", becomes, old):
+                raise ValidationError(
+                    f"{left} file documents lie outside {old or '/'} and would keep another kind of name: remove them, "
+                    "or move them under it first"
+                )
+        moved = (
+            ("documents", "chunk_occurrences", "source_uri", "source_uri"),
+            ("papers", "paper_paths", "path", "paper_id"),
+            ("folders", "folder_summaries", "folder_path", "folder_path"),
+        )
         counts = {
-            kind: conn.execute(
-                f"SELECT COUNT(DISTINCT {counted}) FROM {table} WHERE {_AT_OR_UNDER.format(column=column)}",  # noqa: S608  # literal names
-                {"folder": f"{old}/"},
-            ).fetchone()[0]
-            for kind, table, column, counted in (
-                ("documents", "chunk_occurrences", "source_uri", "source_uri"),
-                ("papers", "paper_paths", "path", "paper_id"),
-                ("folders", "folder_summaries", "folder_path", "folder_path"),
-            )
+            kind: _count(conn, table, counted, _AT_OR_UNDER.format(column=column), old)
+            for kind, table, column, counted in moved
         }
+        if was != becomes:
+            for kind, table, column, _ in moved[1:]:
+                other = becomes.replace("source_uri", f"{column} || '/'")
+                stays = f"NOT {_AT_OR_UNDER.format(column=column)} AND NOT {other}"
+                counts[f"{kind}_left"] = _count(conn, table, column, stays, old)
         for table, column in NAME_COLUMNS:
             conn.execute(
                 f"UPDATE {table} SET {column} = :new || substr({column}, length(:old) + 1)"  # noqa: S608  # literal names

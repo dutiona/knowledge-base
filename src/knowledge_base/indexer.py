@@ -399,7 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
         "source_uri",
         help=(
             "the document's source_uri as search results show it: an http(s) URL (matched without its userinfo), "
-            "content://<machine>/<name>, or the absolute path of a file that no longer exists"
+            "content://<machine>/<name>, or the name of a file that no longer exists"
         ),
     )
 
@@ -410,12 +410,14 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Rename every stored file and folder name that is OLD, or lies under it, to NEW, in one transaction: the "
             "documents keep their passages, sessions, papers and folder summaries. No file is read or moved, and "
-            "nothing is embedded. It refuses when something is already stored at or under NEW. Swap the arguments to "
-            "go back."
+            "nothing is embedded. It refuses when something is already stored at or under NEW, or when some files "
+            "would keep absolute names and others corpus:/ names. Swap the arguments to go back."
         ),
     )
-    p_rebase.add_argument("old", metavar="OLD", help="the absolute path of a folder, or of one file, as stored")
-    p_rebase.add_argument("new", metavar="NEW", help="the absolute path that replaces it")
+    p_rebase.add_argument("old", metavar="OLD", help="a folder, or one file, as stored: an absolute path or corpus:/…")
+    p_rebase.add_argument(
+        "new", metavar="NEW", help="what replaces it: an absolute path, or corpus:/ for portable names"
+    )
 
     # -- re-embed -------------------------------------------------------------
     p_embed = sub.add_parser(

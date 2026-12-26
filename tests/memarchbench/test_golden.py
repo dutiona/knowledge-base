@@ -89,6 +89,7 @@ def test_every_broken_rule_is_listed_at_once(tmp_path):
 def test_a_document_key_is_the_last_two_components():
     assert golden.doc_key("/any/where/agent-memory/a.pdf") == "agent-memory/a.pdf"
     assert golden.doc_key("content://moved/agent-memory/a.pdf") == "agent-memory/a.pdf"
+    assert golden.doc_key("corpus:/agent-memory/a.pdf") == "agent-memory/a.pdf"
 
 
 def _unit(first: float, second: float) -> list[float]:
