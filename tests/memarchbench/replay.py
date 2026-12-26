@@ -1,8 +1,8 @@
 """The golden set's harness (#250): open the pinned snapshot, replay the questions, in the store's variants.
 
-It returns ranks and computes no metric (``scores.py`` does). An ablation is a state of the store, never a second
-ranking path: "boost off" is the same ``search()`` call once the folder summaries are gone, "outside the folders" the
-same call once documents are renamed, each inside a transaction that is rolled back.
+It returns ranks and computes no metric (``scores.py`` does). An ablation is never a second ranking path: "boost off"
+is ``search(folder_boost=False)``, "outside the folders" the same call once documents are renamed, inside a transaction
+that is rolled back.
 
 Every output names a passage by its hash, and a document only when it is in ``golden.PUBLIC_FOLDERS``.
 """
@@ -28,12 +28,12 @@ from . import golden
 BASELINE = golden.FIXTURES / "golden_baseline.json"
 TOP_K = 20
 _README = "tests/memarchbench/fixtures/README.md"
-#: variant -> (documents moved outside the folders, folder summaries removed)
+#: variant -> (documents moved outside the folders, the folder boost applied)
 VARIANTS = {
-    "corpus": (False, False),
-    "corpus_no_boost": (False, True),
-    "half_moved": (True, False),
-    "half_moved_no_boost": (True, True),
+    "corpus": (False, True),
+    "corpus_no_boost": (False, False),
+    "half_moved": (True, True),
+    "half_moved_no_boost": (True, False),
 }
 RUNS = [f"{variant}/{mode}" for variant in VARIANTS for mode in ("vec", "hybrid")] + ["corpus/fts"]
 _WORD = re.compile(r"[^\W_]+")
@@ -83,19 +83,14 @@ def moves(key: str) -> bool:
     return int(content_hash(key), 16) % 2 == 0
 
 
-def _variant(conn: sqlite3.Connection, name: str) -> None:
-    """Put the store in the state of variant *name*; the caller rolls back."""
-    moved, no_boost = VARIANTS[name]
-    if moved:
-        uris = [
-            uri
-            for (uri,) in conn.execute("SELECT DISTINCT source_uri FROM chunk_occurrences WHERE source_uri LIKE '/%'")
-        ]
-        for uri in uris:
-            if moves(golden.doc_key(uri)):
-                rename_document(conn, uri, f"content://moved/{golden.doc_key(uri)}")
-    if no_boost:
-        conn.execute("DELETE FROM folder_summaries_vec")
+def _move_half(conn: sqlite3.Connection) -> None:
+    """Move the documents that ``moves`` names outside the folders; the caller rolls back."""
+    uris = [
+        uri for (uri,) in conn.execute("SELECT DISTINCT source_uri FROM chunk_occurrences WHERE source_uri LIKE '/%'")
+    ]
+    for uri in uris:
+        if moves(golden.doc_key(uri)):
+            rename_document(conn, uri, f"content://moved/{golden.doc_key(uri)}")
 
 
 def _vector(question: golden.Question, instruction: str, vectors: Vectors) -> list[float]:
@@ -114,8 +109,9 @@ def _hits(
     instruction = space_query_instruction(require_active_space(conn))
     wanted = {question.id: _vector(question, instruction, vectors) for question in questions}
     conn.rollback()
-    for name in VARIANTS:
-        _variant(conn, name)
+    for name, (moved, boost) in VARIANTS.items():
+        if moved:
+            _move_half(conn)
         try:
             for mode in ("vec", "hybrid", "fts"):
                 if f"{name}/{mode}" not in RUNS:
@@ -124,7 +120,11 @@ def _hits(
                     given = {}  # fts searches no vector, and refuses one
                     if mode != "fts":
                         given = {"query_embedding": wanted[question.id], "query_embedding_identity": vectors[0]}
-                    yield f"{name}/{mode}", question.id, search(conn, question.query, mode=mode, top_k=TOP_K, **given)
+                    yield (
+                        f"{name}/{mode}",
+                        question.id,
+                        search(conn, question.query, mode=mode, top_k=TOP_K, folder_boost=boost, **given),
+                    )
         finally:
             conn.rollback()
 
@@ -210,3 +210,4 @@ def quotes(conn: sqlite3.Connection, text: str) -> list[str]:
         if conn.execute("SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ? LIMIT 1", (f'"{phrase}"',)).fetchone():
             found.append(phrase)
     return found
+
