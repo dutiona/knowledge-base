@@ -447,7 +447,7 @@ def test_drain_jobs_times_out(tmp_path):
     conn.execute("INSERT INTO papers (id, title) VALUES (1, 'Test')")
     conn.execute("INSERT INTO jobs (id, paper_id, job_type, params) VALUES (42, 1, 'extract_structure', '{}')")
     conn.commit()
-    _drain_jobs(conn, job_ids=[42], timeout=1.0)  # should not hang
+    _drain_jobs(conn, job_ids=[42], timeout=0.1)  # should not hang
 
 
 # ---------------------------------------------------------------------------

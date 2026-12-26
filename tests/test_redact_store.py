@@ -26,8 +26,10 @@ def _vector(seed: int) -> list[float]:
     return [rng.uniform(-1, 1) for _ in range(TEST_EMBED_DIM)]
 
 
-def _windows(data: bytes, size: int) -> set[bytes]:
-    return {data[i : i + size] for i in range(len(data) - size + 1)}
+def _shows(data: bytes, secret: str, size: int) -> bool:
+    """Whether *data* holds any *size* consecutive bytes of *secret*."""
+    raw = secret.encode()
+    return any(raw[i : i + size] in data for i in range(len(raw) - size + 1))
 
 
 def _file_bytes(db: Path) -> bytes:
@@ -89,12 +91,12 @@ def test_purge_leaves_no_deleted_text_in_the_file(kb_conn, tmp_path):
     insert_chunk_vec(kb_conn, secret_id, _vector(5000), table_name="chunks_vec")
     kept["chunks_vec"].append((secret_id, _vector(5000)))
     kb_conn.commit()
-    assert _windows(SECRET.encode(), 12) & _windows(_file_bytes(db), 12), "precondition: the residue is real"
+    assert _shows(_file_bytes(db), SECRET, 12), "precondition: the residue is real"
 
     purge_deleted_content(kb_conn)
 
     data = _file_bytes(db)
-    assert not _windows(SECRET.encode(), 12) & _windows(data, 12)
+    assert not _shows(data, SECRET, 12)
     assert old_vector[:16] not in data and old_vector[-16:] not in data
     assert kb_conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     for table, rows in kept.items():
@@ -190,7 +192,7 @@ def test_report_counts_without_printing_matches(kb_conn, tmp_path, capsys):
     assert report["folder_summaries_to_rebuild"] == 1
     assert report["rewrite_incomplete"] is False
     for secret in (SECRET, AWS_KEY, "example-pass"):
-        assert not _windows(secret.encode(), 8) & _windows((out + err).encode(), 8)
+        assert not _shows((out + err).encode(), secret, 8)
     assert list(kb_conn.iterdump()) == before
 
 
@@ -399,7 +401,7 @@ def test_rewrite_reembeds_from_redacted_text(kb_conn, tmp_path, vectors):
 
     assert _run(db, "redact", "--rewrite") == 0
 
-    assert vectors and not any(_windows(SECRET.encode(), 12) & _windows(t.encode(), 12) for t in vectors)
+    assert vectors and not any(_shows(t.encode(), SECRET, 12) for t in vectors)
     assert not {"meta only", "uri only", "clean"} & set(vectors)
     conn = _open(db)
     content = conn.execute("SELECT content FROM chunks WHERE id = ?", (dirty,)).fetchone()[0]
@@ -442,7 +444,7 @@ def test_rewrite_leaves_no_secret_bytes(kb_conn, tmp_path, vectors, capsys):
     assert _run(db, "redact", "--rewrite") == 0
 
     data = _file_bytes(db)
-    assert not _windows(SECRET.encode(), 12) & _windows(data, 12)
+    assert not _shows(data, SECRET, 12)
     assert old_vector[:16] not in data
     conn = _open(db)
     assert not conn.execute("SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ?", (SECRET.split("_", 1)[1],)).fetchone()
@@ -531,7 +533,7 @@ def test_rewrite_resumes_after_an_interruption(kb_conn, tmp_path, vectors, monke
     assert json.loads(capsys.readouterr().out)["rewrite_incomplete"] is True
     assert _run(db, "redact", "--rewrite") == 0
     assert _run(db, "redact") == 0
-    assert not _windows(SECRET.encode(), 12) & _windows(_file_bytes(db), 12)
+    assert not _shows(_file_bytes(db), SECRET, 12)
 
 
 def test_rewrite_rebuilds_a_summary_that_alone_holds_a_secret(kb_conn, tmp_path, vectors):
@@ -572,7 +574,7 @@ def test_rewrite_redacts_a_secret_the_old_chunker_cut_between_windows(kb_conn, t
     assert _run(db, "redact") == 1
     assert len(json.loads(capsys.readouterr().out)["chunk_ids"]) == len(holding)
     assert _run(db, "redact", "--rewrite") == 0
-    assert not _windows(SECRET.encode(), 8) & _windows(_file_bytes(db), 8)
+    assert not _shows(_file_bytes(db), SECRET, 8)
     capsys.readouterr()
     assert _run(db, "redact") == 0
 
@@ -597,7 +599,7 @@ def test_rewrite_pairs_a_window_with_its_own_revision(kb_conn, tmp_path, vectors
     kb_conn.close()
 
     assert _run(db, "redact", "--rewrite") == 0
-    assert not _windows(SECRET.encode(), 8) & _windows(_file_bytes(db), 8)
+    assert not _shows(_file_bytes(db), SECRET, 8)
 
 
 def test_report_reads_a_document_stored_by_the_new_chunker_as_clean(kb_conn, tmp_path, capsys):
@@ -674,7 +676,7 @@ def test_rewrite_pairs_windows_the_markdown_chunker_stored_stripped(kb_conn, tmp
     kb_conn.close()
 
     assert _run(db, "redact", "--rewrite") == 0
-    assert not _windows(SECRET.encode(), 8) & _windows(_file_bytes(db), 8)
+    assert not _shows(_file_bytes(db), SECRET, 8)
 
 
 # --- every document of a chunk (#611) ----------------------------------------------
@@ -755,4 +757,4 @@ def test_two_uris_that_differ_by_userinfo_become_one_document(kb_conn, tmp_path,
     assert [tuple(r) for r in held] == [(clean, "a passage both revisions hold"), (clean, "a passage of the later one")]
     assert [tuple(r) for r in conn.execute("SELECT * FROM document_sessions")] == [(clean, "s1"), (clean, "s2")]
     conn.close()
-    assert not _windows(b"example-pass", 11) & _windows(_file_bytes(db), 11)
+    assert not _shows(_file_bytes(db), "example-pass", 11)
