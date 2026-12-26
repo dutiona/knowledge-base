@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import select
 import sqlite3
 import subprocess
 import tempfile
@@ -410,13 +411,17 @@ def _shutdown_omniparser_server() -> None:
     proc = _omniparser_process
     if proc is not None and proc.poll() is None:
         logger.info("Shutting down OmniParser server (PID %d)", proc.pid)
-        proc.terminate()
-        try:
-            proc.wait(timeout=_OMNIPARSER_SHUTDOWN_WAIT)
-        except subprocess.TimeoutExpired:
-            logger.warning("OmniParser server did not exit, sending SIGKILL")
-            proc.kill()
+        _stop_omniparser_server(proc)
         _omniparser_process = None
+
+
+def _stop_omniparser_server(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=_OMNIPARSER_SHUTDOWN_WAIT)
+    except subprocess.TimeoutExpired:
+        logger.warning("OmniParser server did not exit, sending SIGKILL")
+        proc.kill()
 
 
 def _ensure_omniparser_server(omniparser_path: str, port: int) -> str | None:
@@ -479,38 +484,21 @@ def _ensure_omniparser_server(omniparser_path: str, port: int) -> str | None:
             logger.warning("Failed to start OmniParser server: %s", exc)
             return None
 
-        # Wait for readiness sentinel, polling for early exit
+        # Wait for the readiness sentinel; the end of the output is an early exit.
         deadline = time.monotonic() + _OMNIPARSER_STARTUP_DEADLINE
-        ready = False
         assert proc.stdout is not None  # noqa: S101  # internal invariant: Popen(stdout=PIPE) guarantees non-None
-        while time.monotonic() < deadline:
-            # Check if process died
-            if proc.poll() is not None:
-                logger.warning(
-                    "OmniParser server exited early with code %d",
-                    proc.returncode,
-                )
+        said = b""
+        while _READY_SENTINEL.encode() not in said:
+            left = max(0.0, deadline - time.monotonic())
+            # Waits for output first, since a read alone would outlast the deadline while the server says nothing.
+            waited = select.select([proc.stdout], [], [], left)[0]
+            chunk = os.read(proc.stdout.fileno(), 4096) if waited else b""
+            if not chunk:
+                why = "exited early" if waited else f"did not become ready within {_OMNIPARSER_STARTUP_DEADLINE}s"
+                _stop_omniparser_server(proc)
+                logger.warning("OmniParser server %s (exit code %s)", why, proc.returncode)
                 return None
-
-            # Read a line with timeout enforcement via poll + readline.
-            # readline() on PIPE is blocking, but process.poll() above
-            # catches early death, and PYTHONUNBUFFERED ensures prompt
-            # output.  We break the wait into short poll() intervals.
-            line = proc.stdout.readline()
-            if line and _READY_SENTINEL in line.decode(errors="replace"):
-                ready = True
-                break
-            if not line:
-                # No data yet — brief sleep before retrying
-                time.sleep(0.5)
-
-        if not ready:
-            logger.warning(
-                "OmniParser server did not become ready within %ds",
-                _OMNIPARSER_STARTUP_DEADLINE,
-            )
-            proc.terminate()
-            return None
+            said += chunk
 
         # Close stdout pipe to prevent fill
         proc.stdout.close()

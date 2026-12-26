@@ -1,7 +1,9 @@
 """Tests for vision/figure extraction schema support."""
 
 import json
+import os
 import subprocess
+import time
 
 import fitz as _fitz
 import httpx
@@ -3965,91 +3967,41 @@ class TestOmniParserAutoStart:
 
         assert url == "http://127.0.0.1:7862"
 
-    def test_auto_start_success(self, tmp_path):
-        import io
+    @staticmethod
+    def _start(tmp_path, monkeypatch, script: str) -> str | None:
+        """Start the server with *script* as OmniParser's own Python; no server answers before it."""
+        from knowledge_base import vision
 
-        from knowledge_base.vision import (
-            _READY_SENTINEL,
-            _ensure_omniparser_server,
-        )
+        python = tmp_path / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text(f"#!/bin/sh\n{script}\n")
+        python.chmod(0o755)
+        monkeypatch.setattr(vision, "_check_omniparser_server", lambda _url, **_trust: False)
+        monkeypatch.setattr(vision.atexit, "register", lambda _f: None)
+        return vision._ensure_omniparser_server(str(tmp_path), 7862)
 
-        # Create fake omniparser dir
-        omni_dir = tmp_path / "omniparser"
-        omni_dir.mkdir()
-        venv_bin = omni_dir / ".venv" / "bin"
-        venv_bin.mkdir(parents=True)
-        fake_python = venv_bin / "python"
-        fake_python.write_text("#!/bin/sh\n")
-        fake_python.chmod(0o755)
+    def test_a_server_that_says_it_is_ready_is_used(self, tmp_path, monkeypatch):
+        from knowledge_base.vision import _shutdown_omniparser_server
 
-        # Mock health check: fail first (trigger start), then succeed
-        health_calls = iter([False, False, True])
-
-        mock_proc = MagicMock()
-        mock_proc.stdout = io.BytesIO(f"{_READY_SENTINEL} host=127.0.0.1 port=7862\n".encode())
-        mock_proc.poll.return_value = None  # process still running
-
-        with (
-            patch(
-                "knowledge_base.vision._check_omniparser_server",
-                side_effect=lambda _url, **_trust: next(health_calls),
-            ),
-            patch("knowledge_base.vision.subprocess.Popen", return_value=mock_proc) as mock_popen,
-            patch("atexit.register"),
-        ):
-            url = _ensure_omniparser_server(str(omni_dir), 7862)
+        url = self._start(tmp_path, monkeypatch, "echo loading; echo OMNIPARSER_READY port=7862; exec sleep 30")
+        _shutdown_omniparser_server()
 
         assert url == "http://127.0.0.1:7862"
-        mock_popen.assert_called_once()
 
-    def test_start_failure_returns_none(self, tmp_path):
-        from knowledge_base.vision import _ensure_omniparser_server
+    def test_a_server_that_exits_first_is_not_used(self, tmp_path, monkeypatch):
+        assert self._start(tmp_path, monkeypatch, "echo loading; exit 1") is None
 
-        omni_dir = tmp_path / "omniparser"
-        omni_dir.mkdir()
-        venv_bin = omni_dir / ".venv" / "bin"
-        venv_bin.mkdir(parents=True)
-        fake_python = venv_bin / "python"
-        fake_python.write_text("#!/bin/sh\n")
-        fake_python.chmod(0o755)
+    def test_a_silent_server_is_stopped_at_the_deadline(self, tmp_path, monkeypatch):
+        """Waiting for its first line must not outlast the deadline: every other figure job waits for the lock."""
+        monkeypatch.setattr("knowledge_base.vision._OMNIPARSER_STARTUP_DEADLINE", 0.5)
+        start = time.monotonic()
 
-        mock_proc = MagicMock()
-        mock_proc.stdout = MagicMock()
-        mock_proc.stdout.readline.return_value = b""
-        mock_proc.poll.return_value = 1  # process exited with error
+        assert self._start(tmp_path, monkeypatch, 'echo $$ > "$(dirname "$0")/pid"; exec sleep 30') is None
 
-        with (
-            patch("knowledge_base.vision._check_omniparser_server", return_value=False),
-            patch("knowledge_base.vision.subprocess.Popen", return_value=mock_proc),
-        ):
-            url = _ensure_omniparser_server(str(omni_dir), 7862)
-
-        assert url is None
-
-    def test_early_exit_detected(self, tmp_path):
-        from knowledge_base.vision import _ensure_omniparser_server
-
-        omni_dir = tmp_path / "omniparser"
-        omni_dir.mkdir()
-        venv_bin = omni_dir / ".venv" / "bin"
-        venv_bin.mkdir(parents=True)
-        fake_python = venv_bin / "python"
-        fake_python.write_text("#!/bin/sh\n")
-        fake_python.chmod(0o755)
-
-        mock_proc = MagicMock()
-        mock_proc.stdout = MagicMock()
-        mock_proc.stdout.readline.return_value = b""
-        # Process exits immediately (e.g. port in use)
-        mock_proc.poll.return_value = 1
-
-        with (
-            patch("knowledge_base.vision._check_omniparser_server", return_value=False),
-            patch("knowledge_base.vision.subprocess.Popen", return_value=mock_proc),
-        ):
-            url = _ensure_omniparser_server(str(omni_dir), 7862)
-
-        assert url is None
+        assert time.monotonic() - start < 10
+        pid = int((tmp_path / ".venv" / "bin" / "pid").read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_atexit_terminates_server(self):
         from knowledge_base.vision import _shutdown_omniparser_server
