@@ -16,7 +16,8 @@ retrieval. Each chunk has:
 - **FTS5 index** -- full-text search via SQLite FTS5 with Porter stemming and Unicode
   tokenization
 - **source_type** -- one of: `pdf`, `markdown`, `code`, `web`, `note`, `figure`
-- **source_uri** -- the file path or URL the chunk came from
+- **source_uri** -- the document the chunk came from: a file's path, or its place in the declared corpus folder
+  (`corpus:/…`), or a URL
 - **chunk_index** -- position within the source document (figure chunks use a special
   encoding: `1_000_000 + page * 1000 + fig_idx`)
 
@@ -29,7 +30,7 @@ Metadata records for research papers. A paper stores:
 - **abstract_chunk_id** -- optional link to the abstract chunk
 
 Papers link to chunks indirectly through the `paper_paths` table: a paper can have
-multiple file paths, and chunks are matched by `source_uri`. This decouples paper
+multiple files, each under its document's name, and chunks are matched by `source_uri`. This decouples paper
 metadata from ingestion.
 
 ### Entities

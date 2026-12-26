@@ -10,7 +10,8 @@ Complete reference for the knowledge-base MCP tools: 48 tools over stdio, 4 over
   with the same names and schemas. No HTTP tool takes or writes a server path, configures the server, or removes
   or replaces a document. The server refuses to start while `KNOWLEDGE_BASE_VISION` or `KNOWLEDGE_BASE_BROWSER` is
   on, logs the machine of every call, and refuses a request body over 4 MiB. Search results still name a file
-  ingested over stdio by its server path (its `source_uri`): a document name no HTTP caller can make KB read.
+  ingested over stdio, by its place in the corpus folder or by its server path (its `source_uri`): a document name no
+  HTTP caller can make KB read.
 
 Every failure of `search_index`, `judge_query`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
 wrote: a refusal gives its reason, an embedder failure gives its kind (`HTTP 503`, `ConnectError`, for a search `did not
@@ -25,7 +26,8 @@ A document's `source_uri` names it in every result. It is an opaque identifier, 
 
 | Ingested by | `source_uri` |
 | --- | --- |
-| file (`ingest`, stdio) | the absolute path, `/...` |
+| file (`ingest`, stdio), with a [corpus folder](../usage/ingesting-documents.md#names-of-files) declared | its place in that folder, `corpus:/<theme>/<file>` |
+| file (`ingest`, stdio), without one | the absolute path, `/...` |
 | web page (`ingest_url`) | the URL as given without its `user:pass@`, `https://...` |
 | content (`ingest_text`) | `content://<machine>/<name>` over HTTP, `content:///<name>` over stdio |
 
@@ -327,7 +329,7 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 | `venue`            | `str \| None`       | no       | `None`  | Conference or journal name                                       |
 | `doi`              | `str \| None`       | no       | `None`  | Digital Object Identifier                                        |
 | `bibtex`           | `str \| None`       | no       | `None`  | Raw BibTeX entry, stored redacted for export                     |
-| `source_uri`       | `str \| None`       | no       | `None`  | Path of an already-ingested file to link chunks to this paper    |
+| `source_uri`       | `str \| None`       | no       | `None`  | An already-ingested file, by its path or by the `source_uri` that results cite: links its chunks to this paper |
 | `skip_auto_relate` | `bool`              | no       | `False` | If true, skip auto-scheduling similarity scan (for bulk imports) |
 
 **Returns:**
@@ -459,7 +461,7 @@ Update a paper's filesystem path after moving/renaming the file. Updates all int
 | Parameter  | Type  | Required | Default | Description                       |
 | ---------- | ----- | -------- | ------- | --------------------------------- |
 | `paper_id` | `int` | yes      | --      | The paper to update               |
-| `new_path` | `str` | yes      | --      | The new absolute path to the file |
+| `new_path` | `str` | yes      | --      | The new absolute path to the file, inside the corpus folder if one is declared |
 
 **Returns:** Confirmation dict with updated path info.
 

@@ -29,7 +29,7 @@ def ingest(
     """Ingest a file or directory into the knowledge base.
 
     Args:
-        path: Absolute path to a file or directory.
+        path: Absolute path to a file or directory, inside the corpus folder if one is declared.
         source_type: Override auto-detection. One of: pdf, markdown, code, web, note, figure.
         session_id: Optional session ID to group co-ingested documents.
             For directories, a shared session ID is auto-generated.

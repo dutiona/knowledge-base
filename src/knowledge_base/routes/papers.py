@@ -68,7 +68,7 @@ def register_paper_tool(
         venue: Conference or journal name.
         doi: Digital Object Identifier.
         bibtex: Raw BibTeX entry, stored for export; like the other fields, a secret in it is stored redacted.
-        source_uri: Path of an already-ingested file to link chunks to this paper.
+        source_uri: An already-ingested file, by its path or by the source_uri results cite, to link its chunks.
         skip_auto_relate: If True, skip auto-scheduling similarity scan (useful for bulk imports).
     """
     conn = _get_conn()
@@ -333,7 +333,7 @@ def relocate_paper_tool(paper_id: int, new_path: str) -> str:
 
     Args:
         paper_id: The paper to update.
-        new_path: The new absolute path to the file.
+        new_path: The new absolute path to the file, inside the corpus folder if one is declared.
     """
     conn = _get_conn()
     return json.dumps(relocate_paper(conn, paper_id, new_path))

@@ -339,7 +339,7 @@ row.
 | ---------------- | ------- | ---------------------------------------------- | ----------------- | --------------------------------------------------------------------- |
 | `id`             | INTEGER | PRIMARY KEY                                    | --                | A chunk's lowest is the first document that held it, cited by default |
 | `chunk_id`       | INTEGER | NOT NULL, FK → `chunks(id)`, no `ON DELETE`    | --                | The passage; SQLite refuses to delete a chunk a document holds        |
-| `source_uri`     | TEXT    | NOT NULL, UNIQUE with `chunk_id`               | --                | The document: a file path, a URL or a `content://` name               |
+| `source_uri`     | TEXT    | NOT NULL, UNIQUE with `chunk_id`               | --                | The document: a `corpus:/` name, a file's absolute path, a URL or a `content://` name |
 | `source_type`    | TEXT    | NOT NULL, CHECK                                | --                | One of: `pdf`, `markdown`, `code`, `web`, `note`, `figure`            |
 | `chunk_index`    | INTEGER | NOT NULL                                       | --                | Position within the document (0-based; figures use 1,000,000+)        |
 | `chunk_strategy` | TEXT    | NOT NULL                                       | `'mechanical'`    | Chunking strategy: `mechanical` (8K) or `semantic` (32K)              |
@@ -485,7 +485,7 @@ deletes it when the folder has no chunk left. The summaries are written and no s
 
 | Column         | Type | Constraints | Default           | Description                                                |
 | -------------- | ---- | ----------- | ----------------- | ---------------------------------------------------------- |
-| `folder_path`  | TEXT | PRIMARY KEY | --                | The folder, as its documents' `source_uri` prefix          |
+| `folder_path`  | TEXT | PRIMARY KEY | --                | The folder, as its documents' `source_uri` prefix (`corpus:` for the corpus folder itself) |
 | `summary`      | TEXT | NOT NULL    | --                | The summary text, stored whole                             |
 | `content_hash` | TEXT | NOT NULL    | --                | Hash of the folder's sorted chunk hashes: the staleness key |
 | `updated_at`   | TEXT | NOT NULL    | `datetime('now')` | When the summary was last written                          |
@@ -547,7 +547,7 @@ Filesystem paths associated with papers. Supports multiple paths per paper (e.g.
 | -------------- | ------- | -------------------------------------------- | ----------------- | -------------------------------- |
 | `id`           | INTEGER | PRIMARY KEY AUTOINCREMENT                    | --                | Path record ID                   |
 | `paper_id`     | INTEGER | NOT NULL, FK -> papers(id) ON DELETE CASCADE | --                | Owning paper                     |
-| `path`         | TEXT    | UNIQUE                                       | --                | Absolute filesystem path         |
+| `path`         | TEXT    | UNIQUE                                       | --                | The file's document name: `corpus:/…` or its absolute path |
 | `content_hash` | TEXT    | --                                           | --                | File content hash                |
 | `is_primary`   | BOOLEAN | CHECK(is_primary IN (0, 1))                  | `TRUE`            | Whether this is the primary path |
 | `added_at`     | TEXT    | NOT NULL                                     | `datetime('now')` | ISO 8601 timestamp               |

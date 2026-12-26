@@ -141,6 +141,7 @@ database whose store lock another process holds.
 | `KNOWLEDGE_BASE_FETCH_MAX_REDIRECTS` | optional | redirects a fetch follows (default `5`; `0` follows none) |
 | `KNOWLEDGE_BASE_FETCH_DEADLINE` | optional | seconds a whole fetch may take, every hop included (default `60`) |
 | `KNOWLEDGE_BASE_SEARCH_DEADLINE` | optional | seconds a `search_index` call may take, its wait for the embedder and the failover included, a whole number of at least 1 (default `10`; see "Search deadline" in the searching guide) |
+| `KNOWLEDGE_BASE_CORPUS_ROOT` | optional | the absolute path of the corpus folder: its files are then named `corpus:/<place in it>`, the same on every machine; needed only where files are ingested, re-ingested or removed (see [Moving the corpus](#moving-the-corpus)) |
 
 `EMBED_PROVIDER` is no longer read and is refused when set. No embedding provider has a
 default endpoint: nothing falls back to `https://api.openai.com` or to an auto-detected
@@ -182,29 +183,64 @@ connects to the address it checked. Endpoints the operator's environment declare
 
 ### Moving the corpus
 
-A file document is stored under the absolute path it had when it was ingested. When the corpus moves to another folder,
-or the store to another machine, `knowledge-base-ingest rebase-paths OLD NEW` (server stopped) renames, in one
-transaction, every stored file and folder name that is `OLD` or lies under it, so that it starts with `NEW` instead.
-`OLD` may also be one file's whole name. Documents keep their passages, sessions, paper paths and folder summaries. No
-file is read or moved, nothing is embedded, and it prints `{"documents": N, "papers": M, "folders": K}`. It refuses,
-before it writes anything, a relative path, two paths that are equal or one under the other, an `OLD` under which
-nothing is stored, and a `NEW` under which something already is. Neither path is looked up on disk, so give `NEW` as its
-real path: `ingest` stores a file under its resolved path, and a name that goes through a symlink would not be found.
+A file document is named by its absolute path, unless the corpus folder is declared:
 
-Try both directions on a copy first:
+```bash
+export KNOWLEDGE_BASE_CORPUS_ROOT=<corpus folder>   # only where files are ingested, re-ingested or removed
+```
+
+A file in that folder is then named by its place in it, `corpus:/<theme>/<file>.pdf`, which is the same on every machine.
+Results cite that name, and a copy of the corpus on another machine or in another folder finds its documents again: declare
+the folder there and ingest. The machine that only serves the store needs no corpus and no variable.
+
+A store holds one kind of file names. So these are refused before a file is read:
+
+- a file outside the declared folder: move it there, or pass its text to `ingest_text`;
+- any file, when the store has `corpus:/` names and no folder is declared;
+- any file, when a folder is declared and the store still has absolute names: rename the store first, as below.
+
+**Renaming a store.** `knowledge-base-ingest rebase-paths OLD NEW` (server stopped) renames, in one transaction, every stored
+file and folder name that is `OLD` or lies under it, so that it starts with `NEW` instead. Each is an absolute path or a
+`corpus:/` name; `OLD` may also be one file's whole name. `NEW` is `corpus:/` for portable names, or the new folder for a
+store that keeps absolute names. Documents keep their passages, sessions, paper paths and folder summaries. No file is
+read or moved, nothing is embedded, and it prints `{"documents": N, "papers": M, "folders": K}`. A move to or from
+`corpus:/` also prints `papers_left` and `folders_left`: the paper paths and folder summaries that lie outside `OLD` and
+stay as they are.
+
+It refuses, before it writes anything, two names that are equal or one under the other, an `OLD` under which nothing is
+stored, a `NEW` under which something already is, and a move after which some files would have `corpus:/` names and others
+absolute ones. Neither name is looked up on disk, so give an absolute `NEW` as its real path: `ingest` stores a file under
+its resolved path, and a name that goes through a symlink would not be found.
+
+Try both directions on a copy first. `<new name>` is `corpus:/`, or the new folder:
 
 ```bash
 sqlite3 <knowledge.db> "VACUUM INTO 'copy.db'"
 sqlite3 copy.db .dump | sha256sum                             # A
-knowledge-base-ingest --db copy.db rebase-paths <old folder> <new folder>
+knowledge-base-ingest --db copy.db rebase-paths <old folder> <new name>
 sqlite3 copy.db .dump | grep -cF -e "'<old folder>/" -e "'<old folder>'"  # 0, or read each line: only free text may remain
-knowledge-base-ingest --db copy.db rebase-paths <new folder> <old folder>
+knowledge-base-ingest --db copy.db rebase-paths <new name> <old folder>
 sqlite3 copy.db .dump | sha256sum                             # equals A: every row of every table is back
 ```
 
 The way back is the same command with its arguments swapped, and it works while nothing is stored under the folder it
-goes back to. Documents ingested under the new folder meanwhile move back too. Each folder summary keeps its text and
+goes back to. Documents ingested under the new name meanwhile move back too. Each folder summary keeps its text and
 vector, and is rebuilt once at the folder's next ingest.
+
+**A store with both kinds of names.** An older install does not know `corpus:/` names and adds absolute ones, so upgrade
+every install that ingests into the store before you rename it. If it happened, every ingest is refused until the
+absolute names are gone. For each document that has one:
+
+1. Give it its place: `rebase-paths <its absolute name> corpus:/<its place>`. Nothing is lost.
+2. When that place already holds a document, the command refuses. Then run `remove <its absolute name>` on a machine
+   where that path does not exist, and ingest the file of the corpus again. Passages that both documents hold stay;
+   what rested on a passage that the removed one alone held goes with it.
+
+Do this before you rename the store back, which would refuse otherwise.
+
+Until [#728](https://github.com/dutiona/knowledge-base/issues/728), the passages of a PDF with images also depend on the
+length of the data folder's path. To ingest such a corpus again on another machine without new passages, set
+`KNOWLEDGE_BASE_DATA_DIR` there to the path the store was built with.
 
 ### The store lock
 

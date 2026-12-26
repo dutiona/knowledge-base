@@ -246,7 +246,7 @@ The references to a deleted chunk go with it: `papers.abstract_chunk_id`, `relat
 ## Removing a Document
 
 `knowledge-base-ingest remove <source_uri>` removes one document stored by URL (`https://…`, matched without its
-userinfo), by content (`content://<machine>/<name>`), or from a file that no longer exists (its absolute path), with the server stopped (the store lock refuses otherwise). In
+userinfo), by content (`content://<machine>/<name>`), or from a file that no longer exists (the name results cite, `corpus:/…` or its absolute path), with the server stopped (the store lock refuses otherwise). In
 one transaction the document lets go of every passage it holds, a web page's figures included. One that no other
 document holds is deleted, with its vectors in every embedding space and every reference to it; one that
 [another document holds](#passages-shared-by-documents) stays, with the conclusions and relationship evidence that rest on
@@ -254,7 +254,7 @@ it. It embeds nothing, so it needs no embedding declaration, and prints
 `{"source_uri": …, "chunks_deleted": N, "chunks_kept": M}`. An unknown `source_uri` exits 1 and changes nothing.
 
 A file document is removed only once its file is gone, deleted or moved; while the file exists, `remove` refuses and
-`reingest` replaces it. A binary file stored before `ingest` refused such files is refused by `reingest` too: move the
+`reingest` replaces it. To see that a `corpus:/` file is gone, `remove` needs the corpus folder declared. A binary file stored before `ingest` refused such files is refused by `reingest` too: move the
 file away, then remove its document. For a moved file, ingest the new path and remove the old one, in either order. A registered paper's file that moved is moved with
 `relocate_paper_tool` instead, which keeps its chunks, also when the new path was already ingested; after a `remove`, a relocation moves only the paper's record.
 
@@ -263,19 +263,33 @@ images extracted from a removed PDF stay unsearchable under the data directory, 
 bytes stay in the database file's free pages, FTS segments and WAL until `knowledge-base-ingest redact --rewrite`,
 which always purges them.
 
-## Moving a Corpus
+## Names of Files
 
-A file document is stored under its absolute path, so a file ingested again from another folder is a second document.
-When a corpus moves (another folder, another machine), rename the stored names before you ingest from its new place,
-with the server stopped:
+Declare the corpus folder, and each of its files is named by its place in it:
 
 ```bash
-knowledge-base-ingest rebase-paths /home/alice/papers /srv/papers
+export KNOWLEDGE_BASE_CORPUS_ROOT=/home/alice/papers
+knowledge-base-ingest ingest /home/alice/papers     # /home/alice/papers/memory/a.pdf is stored as corpus:/memory/a.pdf
 ```
 
-`reingest` of a file at its new place then finds its document. The README's
-[Moving the corpus](https://github.com/dutiona/knowledge-base/blob/master/README.md#moving-the-corpus) gives the
-procedure, which tries the move and the way back on a copy first.
+The name is the same on every machine, so the corpus can move. Declare its new folder there: `ingest` and `reingest` find
+the documents that are stored, and results cite the same names. Renaming or moving a file inside the corpus changes its
+name. A file outside the folder is refused; to keep it, move it into the corpus or pass its text to `ingest_text`.
+
+Without the variable a file is named by its absolute path, and a file ingested again from another folder is a second
+document. A store that has absolute names is renamed once, with the server stopped:
+
+```bash
+knowledge-base-ingest rebase-paths /home/alice/papers corpus:/
+```
+
+The README's [Moving the corpus](https://github.com/dutiona/knowledge-base/blob/master/README.md#moving-the-corpus) gives
+the procedure, which tries the move and the way back on a copy first, and says what to do with a store that got both
+kinds of names.
+
+A PDF with images is one exception until [#728](https://github.com/dutiona/knowledge-base/issues/728): its passages also
+depend on the length of the data folder's path, so on another machine it can bring new passages under the same name. Set
+`KNOWLEDGE_BASE_DATA_DIR` to the path the store was built with to avoid it.
 
 ## Chunking Strategy
 
