@@ -46,8 +46,10 @@ def _is_body(text: str, start: int, end: int) -> bool:
 
 
 def _cut(text: str, start: int, end: int) -> int | None:
-    """Where the full lines after a BEGIN marker without its END marker end. A link before a line means that the marker was
-    only named."""
+    """Where the full lines after a BEGIN marker without its END marker end.
+
+    A link before a line means that the marker was only named.
+    """
     last = None
     for m in _RUN.finditer(text, start, end):
         since = start if last is None else last
