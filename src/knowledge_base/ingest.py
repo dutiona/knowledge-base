@@ -619,6 +619,14 @@ def ingest_file(
     session_id: str | None = None,
     _skip_folder_summary: bool = False,
 ) -> dict:
+    """Store the file at *path* as one document, in one transaction, and update its folder's summary.
+
+    *source_type* is the extension's unless given. Insert-only: a passage already stored is skipped, and one the file
+    no longer has stays until :func:`reingest_file`. When every passage was skipped, ``duplicate_of_paper_id`` names
+    the paper registered with the same bytes, if there is one.
+
+    Raises ``PdfParseError`` or ``NotTextError`` when the file cannot be read as its type; nothing is then stored.
+    """
     path = path.resolve()
     if source_type is None:
         source_type = _detect_source_type(path)
@@ -803,6 +811,12 @@ def ingest_directory(
     extensions: set[str] | None = None,
     session_id: str | None = None,
 ) -> list[dict]:
+    """Ingest every file under *directory*, at any depth, whose suffix is in *extensions*; one result a file.
+
+    By default those are PDF, Markdown, text, Typst and reStructuredText files, not code. The files share one session,
+    a new one unless *session_id* is given. A file that cannot be read as its type fails alone, its result holding the
+    ``error``; any other failure stops the call and keeps the files stored before it.
+    """
     import uuid
 
     if extensions is None:
