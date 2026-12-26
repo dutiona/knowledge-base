@@ -105,17 +105,16 @@ def test_compare_spaces_identical(mock_es, tmp_path):
     assert result["warnings"] == []
 
 
-def test_a_comparison_without_a_query_vector_fails(tmp_path):
+def test_a_comparison_without_a_query_vector_fails(tmp_path, stub_document_embedder):
     """Two spaces must not look alike because both answered with the same keyword hits."""
     conn = _setup(tmp_path)
     _add_chunk(conn, "chunk content", index=0)
     _create_and_backfill(conn, "space_a")
     _create_and_backfill(conn, "space_b")
 
-    with (
-        patch("knowledge_base.search.embed_query", return_value=None),
-        pytest.raises(KnowledgeBaseError, match="returned no usable vector"),
-    ):
+    stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [None for _ in texts]
+
+    with pytest.raises(KnowledgeBaseError, match="returned no usable vector"):
         compare_spaces(conn, "chunk", "space_a", "space_b", top_k=5, mode="hybrid")
 
 
