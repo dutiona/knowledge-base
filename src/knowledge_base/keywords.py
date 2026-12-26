@@ -29,6 +29,8 @@ __all__ = [
 # Uses \w to support Unicode letters (e.g. "naïve", "Gödel").
 _TOKEN_RE = re.compile(r"[\w][\w\-\.]*[\w]|[\w]", re.UNICODE)
 
+_PUNCTUATION = string.punctuation + "«»“”„‘’…–—"
+
 
 def extract_keywords(query: str, *, max_keywords: int = 5) -> list[str]:
     """Extract intent keywords from a search query.
@@ -118,5 +120,5 @@ def compile_fts_query(query: str) -> str:
     """
     first: dict[str, str] = {}
     for token in query.replace("\x00", " ").split():
-        first.setdefault(token.strip(string.punctuation).lower(), token)
+        first.setdefault(token.strip(_PUNCTUATION).lower(), token)
     return build_fts_query(list(first.values()))

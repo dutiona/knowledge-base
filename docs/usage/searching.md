@@ -217,8 +217,8 @@ spent the call is a tool error, never a silent keyword search, and a failed sear
 
 - `the embedding service did not answer within 10 s; retry later, or repeat the call with a query_embedding ...`, as in
   [When the embedder is down](#when-the-embedder-is-down)
-- `the keyword search did not finish in time; use a shorter query`. Hundreds of words, a pasted page say, take the keyword
-  leg many seconds on a large store, and would again.
+- `the keyword search did not finish in time; use a shorter query`. The keyword leg's time grows with the number of
+  different words, so a very long text can pass the deadline on a large store, and would again.
 
 With [several embedder URLs](ingesting-documents.md#several-embedder-urls), each URL gets an equal share of the time left,
 so a stalled one costs its share and the next one answers. A budget much under 10 s gives up on an embedder that is only
