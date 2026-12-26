@@ -448,7 +448,7 @@ def test_rewrite_leaves_no_secret_bytes(kb_conn, tmp_path, vectors, capsys):
     assert old_vector[:16] not in data
     conn = _open(db)
     assert not conn.execute("SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ?", (SECRET.split("_", 1)[1],)).fetchone()
-    assert "[REDACTED:github-pat]" in conn.execute("SELECT summary FROM folder_summaries").fetchone()[0]
+    assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
     conn.close()
     capsys.readouterr()
     assert _run(db, "redact") == 0
@@ -494,7 +494,7 @@ def test_rewrite_refuses_while_another_connection_reads(kb_conn, tmp_path, vecto
     assert list(kb_conn.iterdump()) == before
 
 
-@pytest.mark.parametrize("stage", ["after-commit", "summaries", "before-vacuum", "after-vacuum"])
+@pytest.mark.parametrize("stage", ["before-vacuum", "after-vacuum"])
 def test_rewrite_resumes_after_an_interruption(kb_conn, tmp_path, vectors, monkeypatch, capsys, stage):
     from knowledge_base import redact_store
     from knowledge_base.exceptions import KnowledgeBaseError
@@ -512,22 +512,11 @@ def test_rewrite_resumes_after_an_interruption(kb_conn, tmp_path, vectors, monke
 
     real_purge = redact_store.purge_deleted_content
     with monkeypatch.context() as m:
-        if stage == "after-commit":
-            m.setattr(redact_store, "_rebuild_summaries", boom)
-        elif stage == "summaries":
-            real_rebuild = redact_store._rebuild_summaries
-
-            def _embedder_down_for_summaries(conn):
-                vectors.down = 503  # the chunks re-embedded; the endpoint fails as the summaries rebuild
-                return real_rebuild(conn)
-
-            m.setattr(redact_store, "_rebuild_summaries", _embedder_down_for_summaries)
-        elif stage == "before-vacuum":
+        if stage == "before-vacuum":
             m.setattr(redact_store, "purge_deleted_content", boom)
         else:
             m.setattr(redact_store, "purge_deleted_content", lambda conn: (real_purge(conn), boom()))
         assert _run(db, "redact", "--rewrite") == 1
-    vectors.down = None
     capsys.readouterr()
     assert _run(db, "redact") == 1
     assert json.loads(capsys.readouterr().out)["rewrite_incomplete"] is True
@@ -536,19 +525,24 @@ def test_rewrite_resumes_after_an_interruption(kb_conn, tmp_path, vectors, monke
     assert not _shows(_file_bytes(db), SECRET, 12)
 
 
-def test_rewrite_rebuilds_a_summary_that_alone_holds_a_secret(kb_conn, tmp_path, vectors):
-    from knowledge_base.folder_summaries import compute_folder_hash
+def test_rewrite_deletes_a_summary_that_alone_holds_a_secret(kb_conn, vectors):
+    """An earlier release left it (#723): the report still finds it, and nothing builds it again."""
+    from knowledge_base.redact_store import needs_rewrite, report, rewrite
 
-    db = tmp_path / "test.db"
     _with_vector(kb_conn, "plain prose", uri="/d/a.md")
     kb_conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, ?)",
-        (f"a.md: {SECRET}", compute_folder_hash(kb_conn, "/d")),  # current, so only its text makes it stale
+        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (f"a.md: {SECRET}",)
     )
     kb_conn.commit()
-    kb_conn.close()
-    assert _run(db, "redact", "--rewrite") == 0
-    assert _run(db, "redact") == 0
+    vectors.clear()
+    assert needs_rewrite(report(kb_conn))
+
+    result = rewrite(kb_conn)
+
+    assert not needs_rewrite(result)
+    assert "folders_rebuilt" not in result
+    assert kb_conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
+    assert vectors == []
 
 
 def _legacy_windows(text: str, size: int = 1000, overlap: int = 200) -> list[str]:

@@ -1390,7 +1390,7 @@ def test_get_index_stats_counts_and_structure(tmp_path):
     assert stats["papers"] == 1
     assert stats["conclusions"] == 0
     assert stats["relationships"] == 0
-    assert stats["folder_summaries"] == 0
+    assert not any("folder" in key for key in stats)
     assert stats["methods"] == 0
     assert stats["datasets"] == 0
     assert stats["metrics"] == 0

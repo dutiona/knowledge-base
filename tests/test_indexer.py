@@ -1080,7 +1080,7 @@ def test_rebase_paths_moves_the_names_and_reingest_finds_the_document(tmp_path, 
 
     main(["--db", str(db), "rebase-paths", old.as_posix(), new.as_posix()])
 
-    assert json.loads(capsys.readouterr().out) == {"documents": 1, "papers": 0, "folders": 1}
+    assert json.loads(capsys.readouterr().out) == {"documents": 1, "papers": 0}
     main(["--db", str(db), "reingest", str(new / "notes.md")])
     assert json.loads(capsys.readouterr().out) == {
         "file": (new / "notes.md").as_posix(),
@@ -1163,7 +1163,7 @@ def test_rebase_paths_to_portable_names_lets_a_moved_corpus_be_reingested(
     main(["--db", str(db), "rebase-paths", folder.as_posix(), "corpus:/"])
 
     moved = json.loads(capsys.readouterr().out)
-    assert (moved["documents"], moved["papers_left"], moved["folders_left"]) == (1, 0, 0)
+    assert moved == {"documents": 1, "papers": 0, "papers_left": 0}
     assert _exit_of(["--db", str(db), "reingest", str(doc)]) == 1
     assert "KNOWLEDGE_BASE_CORPUS_ROOT" in json.loads(capsys.readouterr().err)["error"]
 

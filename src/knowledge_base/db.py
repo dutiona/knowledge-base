@@ -289,7 +289,6 @@ class IndexStats(TypedDict):
     papers: int
     conclusions: int
     relationships: int
-    folder_summaries: int
     methods: int
     datasets: int
     metrics: int
@@ -320,7 +319,6 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
     paper_count: int = conn.execute("SELECT COUNT(*) as count FROM papers").fetchone()["count"]
     conclusion_count: int = conn.execute("SELECT COUNT(*) as count FROM conclusions").fetchone()["count"]
     relationship_count: int = conn.execute("SELECT COUNT(*) as count FROM relationships").fetchone()["count"]
-    folder_summary_count: int = conn.execute("SELECT COUNT(*) as count FROM folder_summaries").fetchone()["count"]
     method_count: int = conn.execute("SELECT COUNT(*) as count FROM methods").fetchone()["count"]
     dataset_count: int = conn.execute("SELECT COUNT(*) as count FROM datasets").fetchone()["count"]
     metric_count: int = conn.execute("SELECT COUNT(*) as count FROM metrics").fetchone()["count"]
@@ -353,7 +351,6 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
         "papers": paper_count,
         "conclusions": conclusion_count,
         "relationships": relationship_count,
-        "folder_summaries": folder_summary_count,
         "methods": method_count,
         "datasets": dataset_count,
         "metrics": metric_count,

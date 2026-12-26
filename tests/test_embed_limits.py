@@ -538,7 +538,7 @@ def test_a_resumed_rewrite_still_reports_the_cut_its_interrupted_run_stored(conn
         raise KnowledgeBaseError("interrupted after the rows committed")
 
     with monkeypatch.context() as m:
-        m.setattr(redact_store, "_rebuild_summaries", boom)
+        m.setattr(redact_store, "purge_deleted_content", boom)
         with pytest.raises(KnowledgeBaseError):
             redact_store.rewrite(conn, batch_size=1)
 

@@ -408,8 +408,8 @@ def build_parser() -> argparse.ArgumentParser:
         "rebase-paths",
         help="Move every file name under one folder to another, and back (server stopped).",
         description=(
-            "Rename every stored file and folder name that is OLD, or lies under it, to NEW, in one transaction: the "
-            "documents keep their passages, sessions, papers and folder summaries. No file is read or moved, and "
+            "Rename every stored file name that is OLD, or lies under it, to NEW, in one transaction: the "
+            "documents keep their passages, sessions and papers. No file is read or moved, and "
             "nothing is embedded. It refuses when something is already stored at or under NEW, or when some files "
             "would keep absolute names and others corpus:/ names. Swap the arguments to go back."
         ),
@@ -463,7 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_redact.add_argument(
         "--rewrite",
         action="store_true",
-        help="Redact them, re-embed, rebuild folder summaries and purge the file (server stopped).",
+        help="Redact them, re-embed and purge the file (server stopped).",
     )
 
     # -- schema ---------------------------------------------------------------
