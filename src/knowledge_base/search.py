@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import posixpath
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from .db import (
@@ -16,6 +18,7 @@ from .embed_swap import declared_provider_config, get_space
 from .embeddings import embed_query, truncate_embedding
 from .exceptions import ValidationError
 from .keywords import build_fts_query, compile_fts_query, extract_keywords
+from .utils import DeadlineExceeded, deadline_left
 from .utils import serialize_f32 as _serialize_f32
 
 logger = logging.getLogger(__name__)
@@ -83,6 +86,42 @@ def _eligibility(source_type: str | None, chunk_strategy: str | None) -> tuple[s
     return " AND ".join(f"{column} = ?" for column, _ in given), [value for _, value in given]
 
 
+class KeywordSearchExpired(DeadlineExceeded):
+    """The keyword leg did not end by the deadline; the same query would not either, so a retry is not offered."""
+
+    def __init__(self) -> None:
+        super().__init__("the keyword search did not finish in time; use a shorter query")
+
+
+def _deadline_passed() -> bool:
+    try:
+        deadline_left()
+    except DeadlineExceeded:
+        return True
+    return False
+
+
+@contextmanager
+def _until_deadline(conn: sqlite3.Connection) -> Iterator[None]:
+    """End the block's statement once the enclosing deadline passes; outside one, nothing changes (#675)."""
+    try:
+        left = deadline_left()
+    except DeadlineExceeded as e:
+        raise KeywordSearchExpired from e
+    if left is None:
+        yield
+        return
+    conn.set_progress_handler(_deadline_passed, 1000)
+    try:
+        yield
+    except sqlite3.OperationalError as e:
+        if e.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
+            raise
+        raise KeywordSearchExpired from e
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
 def _fts_search(
     conn: sqlite3.Connection,
     query: str,
@@ -92,23 +131,26 @@ def _fts_search(
 ) -> list[tuple[int, float]]:
     """BM25 full-text search. Returns (chunk_id, bm25_score) pairs.
 
-    Only chunks passing *source_type* and *chunk_strategy* are returned.
+    Only chunks passing *source_type* and *chunk_strategy* are returned. Raises ``KeywordSearchExpired`` at the
+    enclosing deadline.
     """
     condition, params = _eligibility(source_type, chunk_strategy)
-    if condition:
-        rows = conn.execute(
-            "SELECT c.id AS rowid, bm25(chunks_fts) AS score"  # noqa: S608  # the condition is built from fixed column names
-            " FROM chunks_fts"
-            " JOIN chunks c ON c.id = chunks_fts.rowid"
-            f" WHERE chunks_fts MATCH ? AND {condition}"
-            " ORDER BY score LIMIT ?",
-            (query, *params, limit),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT rowid, bm25(chunks_fts) AS score FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY score LIMIT ?",
-            (query, limit),
-        ).fetchall()
+    with _until_deadline(conn):
+        if condition:
+            rows = conn.execute(
+                "SELECT c.id AS rowid, bm25(chunks_fts) AS score"  # noqa: S608  # the condition is built from fixed column names
+                " FROM chunks_fts"
+                " JOIN chunks c ON c.id = chunks_fts.rowid"
+                f" WHERE chunks_fts MATCH ? AND {condition}"
+                " ORDER BY score LIMIT ?",
+                (query, *params, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT rowid, bm25(chunks_fts) AS score FROM chunks_fts"
+                " WHERE chunks_fts MATCH ? ORDER BY score LIMIT ?",
+                (query, limit),
+            ).fetchall()
     return [(row["rowid"], row["score"]) for row in rows]
 
 

@@ -6,6 +6,7 @@ Over real loopback sockets: ``http_requests`` replaces exactly the layer the dea
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -13,12 +14,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
 from knowledge_base import utils
 from knowledge_base.embeddings import _TURNS, OllamaProvider, OpenAICompatProvider, _provider_cache, _Turns
+from knowledge_base.search import KeywordSearchExpired, _fts_search
 from knowledge_base.utils import DeadlineExceeded, bound_by_deadline, egress_deadline
 from tests.declared_env import TEST_EMBED_DIM
 
@@ -332,3 +335,51 @@ def test_a_spent_deadline_claims_no_trial(monkeypatch, first_answers):
         with pytest.raises(httpx.HTTPStatusError if first_answers else DeadlineExceeded):
             provider._failover(op)
     assert health.retry_at(1) == due
+
+
+# --- the keyword leg ---
+
+
+@pytest.fixture
+def quokkas(kb_conn) -> sqlite3.Connection:
+    """A store of 2,000 chunks that all match ``quokkas``: a keyword leg of many steps."""
+    kb_conn.executemany(
+        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
+        " VALUES (?, 'quokkas', 'note', 'content:///q', ?)",
+        [(f"h{i}", i) for i in range(2000)],
+    )
+    kb_conn.commit()
+    return kb_conn
+
+
+@pytest.mark.parametrize("source_type", [None, "note"], ids=["unfiltered", "filtered"])
+@pytest.mark.parametrize("when", ["before the leg", "as its statement runs"])
+def test_a_keyword_leg_past_the_deadline_is_refused(quokkas, monkeypatch, when, source_type):
+    now = [1000.0]
+    monkeypatch.setattr(utils, "monotonic", lambda: now[0])
+
+    def pass_the_deadline(_statement: str = "") -> None:
+        now[0] += 100
+
+    with egress_deadline(10):
+        if when == "before the leg":
+            pass_the_deadline()
+        else:
+            quokkas.set_trace_callback(pass_the_deadline)
+        with pytest.raises(KeywordSearchExpired, match="did not finish in time; use a shorter query"):
+            _fts_search(quokkas, "quokkas", 10, source_type)
+        quokkas.set_trace_callback(None)
+        assert quokkas.execute("SELECT sum(length(content)) FROM chunks").fetchone()[0] == 14_000, "it goes on working"
+    assert len(_fts_search(quokkas, "quokkas", 10, source_type)) == 10
+
+
+def test_a_keyword_leg_outside_a_deadline_runs_without_a_handler(quokkas):
+    conn = MagicMock(wraps=quokkas)
+    assert len(_fts_search(conn, "quokkas", 10)) == 10
+    conn.set_progress_handler.assert_not_called()
+
+
+def test_a_broken_index_reads_as_itself_under_a_deadline(quokkas):
+    quokkas.execute("DROP TABLE chunks_fts")
+    with egress_deadline(10), pytest.raises(sqlite3.OperationalError, match="chunks_fts"):
+        _fts_search(quokkas, "quokkas", 10)
