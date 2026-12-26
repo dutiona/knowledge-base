@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import random
 import re
 import sqlite3
@@ -211,3 +212,11 @@ def quotes(conn: sqlite3.Connection, text: str) -> list[str]:
             found.append(phrase)
     return found
 
+
+def recorded_on(conn: sqlite3.Connection) -> dict[str, str]:
+    """The platform a run is recorded on: another one may order near-equal distances differently."""
+    return {
+        "machine": platform.machine(),
+        "sqlite": sqlite3.sqlite_version,
+        "sqlite_vec": conn.execute("SELECT vec_version()").fetchone()[0],
+    }
