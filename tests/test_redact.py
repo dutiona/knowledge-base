@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from knowledge_base.redact import TOKEN_SHAPE, redact, redact_json, scrub
+from knowledge_base.redact import TOKEN_SHAPE, redact, redact_json, scrub, scrub_quoted
 
 FIXTURE = Path(__file__).parent / "fixtures" / "redaction-cases.jsonl"
 FIXTURE_SHA256 = "319ff3ed78b94384ac5cb6d94e0675652d5b4e627fe0b75fdcabb7cb0a871f25"
@@ -310,6 +310,11 @@ scrub("warm")  # the regex module builds its caches lazily; one warm-up keeps th
 def test_redaction_is_linear_on_hostile_input(make):
     """The ids are #664's contract: ``[url-authority]`` was the shape that failed on a shared runner."""
     _assert_linear(scrub, make)
+
+
+def test_quoted_text_is_read_in_linear_time():
+    """A log line is a caller's text: a run of backslashes once cost its square, 8.5 s for 20,000 (#742)."""
+    _assert_linear(scrub_quoted, lambda n: "\\" * n + " not found", small=2**14)
 
 
 def test_the_linearity_check_rejects_a_quadratic_shape():

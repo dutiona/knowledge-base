@@ -155,7 +155,7 @@ def _is_ws(c: str) -> bool:
     return _WS.match(c) is not None
 
 
-# The placeholders this engine emits: the prefixes' rules and the fixed ones, as memory-engine's.
+# The placeholders this engine emits or emitted: the prefixes' rules and the fixed ones, as memory-engine's.
 _PLACEHOLDERS = tuple(
     f"[REDACTED:{rule}]"
     for rule in dict.fromkeys(
@@ -433,7 +433,8 @@ def scrub(text: str) -> str:
     raise KnowledgeBaseError("redaction did not settle; nothing was stored")
 
 
-_ESCAPE = regex.compile(r"\\+(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[abfnrtv0'\"/])")
+# A run of backslashes is read from its first only: from each of them, a long run would cost its square.
+_ESCAPE = regex.compile(r"(?<!\\)\\+(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[abfnrtv0'\"/])")
 
 
 def scrub_quoted(text: str) -> str:
