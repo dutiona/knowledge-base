@@ -369,8 +369,8 @@ def migrate(conn: sqlite3.Connection, *, backup_dir: Path | None = None) -> dict
     Assumes a **stamped** DB (the CLI bootstraps a fresh DB via ``init_schema``
     first). Reads the live version; for each pending target runs its registry
     entry in an explicit transaction (``isolation_level=None`` + ``BEGIN
-    IMMEDIATE`` — Python's sqlite3 otherwise implicit-commits before DDL,
-    defeating atomicity), stamping the version **inside** the same transaction.
+    IMMEDIATE``: Python's sqlite3 opens none before DDL, so each statement would
+    commit alone), stamping the version **inside** the same transaction.
     On any per-step failure: rollback → re-enable FK → re-raise → close → restore
     the backup → re-raise.
     """
