@@ -215,9 +215,9 @@ def main(argv: list[str] | None = None) -> None:
 
     server = HTTPServer((args.host, args.port), OmniParserHandler)
 
-    # The handler interrupts serve_forever on its own thread, where server.shutdown() would wait for itself.
-    def _shutdown(signum: int, _frame: object) -> None:
-        logger.info("Received signal %d, shutting down", signum)
+    # The handler interrupts serve_forever on its own thread, where server.shutdown() would wait for itself. It only
+    # raises: it may interrupt a log line, and that call would swallow the error of a nested write, the stop with it.
+    def _shutdown(_signum: int, _frame: object) -> None:
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, _shutdown)
