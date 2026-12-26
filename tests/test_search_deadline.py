@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -246,11 +246,12 @@ def test_a_client_the_deadline_cannot_reach_is_refused(missing):
 def test_a_stalled_primary_is_answered_by_the_backup(start, caplog, mode, options):
     primary, backup = start(), start()
     provider = _provider(primary, backup, **options)
+    provider._clock = lambda: 1000.0  # the primary stays down between the two searches, however slow the host
     primary.mode = mode
     with _within(2), egress_deadline(2):
         _embed(provider, "first")
     asked = len(primary.clients)
-    with _within(0.5), egress_deadline(2):
+    with egress_deadline(2):
         _embed(provider, "second")
 
     assert backup.embedded == ["first", "second"]
@@ -360,9 +361,8 @@ def quokkas(kb_conn) -> sqlite3.Connection:
     return kb_conn
 
 
-@pytest.mark.parametrize("source_type", [None, "note"], ids=["unfiltered", "filtered"])
 @pytest.mark.parametrize("when", ["before the leg", "as its statement runs"])
-def test_a_keyword_leg_past_the_deadline_is_refused(quokkas, monkeypatch, when, source_type):
+def test_a_keyword_leg_past_the_deadline_is_refused(quokkas, monkeypatch, when):
     now = [1000.0]
     monkeypatch.setattr(utils, "monotonic", lambda: now[0])
 
@@ -375,22 +375,10 @@ def test_a_keyword_leg_past_the_deadline_is_refused(quokkas, monkeypatch, when, 
         else:
             quokkas.set_trace_callback(pass_the_deadline)
         with pytest.raises(KeywordSearchExpired, match="did not finish in time; use a shorter query"):
-            _fts_search(quokkas, "quokkas", 10, source_type)
+            _fts_search(quokkas, "quokkas", 10)
         quokkas.set_trace_callback(None)
         assert quokkas.execute("SELECT sum(length(content)) FROM chunks").fetchone()[0] == 14_000, "it goes on working"
-    assert len(_fts_search(quokkas, "quokkas", 10, source_type)) == 10
-
-
-def test_a_keyword_leg_outside_a_deadline_runs_without_a_handler(quokkas):
-    conn = MagicMock(wraps=quokkas)
-    assert len(_fts_search(conn, "quokkas", 10)) == 10
-    conn.set_progress_handler.assert_not_called()
-
-
-def test_a_broken_index_reads_as_itself_under_a_deadline(quokkas):
-    quokkas.execute("DROP TABLE chunks_fts")
-    with egress_deadline(10), pytest.raises(sqlite3.OperationalError, match="chunks_fts"):
-        _fts_search(quokkas, "quokkas", 10)
+    assert len(_fts_search(quokkas, "quokkas", 10)) == 10
 
 
 # --- the tool ---

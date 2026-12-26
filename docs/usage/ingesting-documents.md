@@ -444,17 +444,15 @@ trial costs the same once per step; a pooled connection to a host that vanished,
 answers, holds an ingestion up to the 120 s read timeout once. Gateways in front of one embedder must route `/tokenize`,
 answer 502, 503 or 504 promptly when their upstream is gone, and never answer 400, 413 or 422 for their own failures.
 
-A search has a deadline (`KNOWLEDGE_BASE_SEARCH_DEADLINE`, see
-[Search deadline](searching.md#search-deadline)), and gives the URL it asks an equal share of the time left: with
-three URLs and 10 s, the first gets 3.3 s, its queue included. A URL that has not answered by then failed, for the
-searches only: they keep their own record of which URL is down, so an expired search never makes an ingestion start a
-document again. A URL that an ingestion keeps busy for a whole share counts as down for them too, for 1 s at first, and
-they use the next URL meanwhile.
+A search has a [deadline](searching.md#search-deadline), and a URL that has not answered within its share of it, the wait
+in its queue included, failed for the searches only. They keep their own record of which URL is down, so an expired search
+never makes an ingestion start a document again. A URL that an ingestion keeps busy for a whole share counts as down for
+them too, for 1 s at first, and they use the next URL meanwhile.
 
 Only state changes are logged, as a WARN: `an embedder URL failed; it is tried after the others until it answers
 again` and `an embedder URL answers again`, naming the URL by its position (`entry 1 of 2`) and `host:port`, then
-`searches` when the record is theirs, with the status or the exception class and never the URL. `config` records the first URL: moving it is a `rebind` with the
-server stopped, while changing the fallbacks behind it needs only a restart. An older KB image given only
+`searches` when the record is theirs, with the status or the exception class and never the URL. `config` records the
+first URL: moving it is a `rebind` with the server stopped, while changing the fallbacks behind it needs only a restart. An older KB image given only
 `KNOWLEDGE_BASE_EMBED_URLS` finds no URL and exits 78; given both variables it silently uses `KNOWLEDGE_BASE_EMBED_URL`,
 so never leave both.
 

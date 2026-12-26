@@ -467,10 +467,7 @@ def fetch_limits() -> FetchLimits:
 
 
 def search_deadline() -> int:
-    """Seconds one search may take, its keyword leg and every wait for the embedder included (#675).
-
-    With three URLs, 10 s gives each 3.3 s, above the slowest healthy search measured (2.2 s, behind 8 ingests).
-    """
+    """Seconds one search may take, its keyword leg and every wait for the embedder included (#675)."""
     return _count(SEARCH_DEADLINE_VAR, 10, minimum=1)
 
 

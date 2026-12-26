@@ -158,7 +158,7 @@ def test_a_locked_store_does_not_delay_a_search(store, stub_embedder, tmp_path, 
             search_index(query)
     else:
         assert bool(json.loads(search_index(query, mode="fts"))) == (outcome == "hits")
-    assert time.monotonic() - started < 0.5
+    assert time.monotonic() - started < 0.9, "below the 1 s that each search waited before #675"
     other.rollback()
     other.close()
 

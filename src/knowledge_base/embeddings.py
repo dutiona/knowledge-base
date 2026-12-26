@@ -491,9 +491,8 @@ def _rank(exc: Exception) -> int | None:
         return 3 if exc.response.status_code in (401, 403) else 2
     if isinstance(exc, httpx.ConnectError):
         return 0
-    if isinstance(
-        exc, httpx.TransportError | DeadlineExceeded
-    ):  # timeouts (a connect timeout too), resets, broken bodies
+    # Timeouts (a connect timeout too), resets, broken bodies.
+    if isinstance(exc, httpx.TransportError | DeadlineExceeded):
         return 1
     if isinstance(exc, httpx.DecodingError | ValueError | KeyError | TypeError | IndexError):
         return 2
