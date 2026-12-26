@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, urlunparse
@@ -303,6 +304,7 @@ def _extract_html_images(
     base_url: str | None = None,
     *,
     extra_html_sources: list[tuple[str, str]] | None = None,
+    failed: list[str] | None = None,
 ) -> int:
     """Extract inline ``<img>`` tags from HTML, describe via vision, store as figure chunks.
 
@@ -318,6 +320,9 @@ def _extract_html_images(
     (e.g. rendered DOM HTML from Playwright).  Images from these sources are
     merged with the primary HTML candidates and URL-deduplicated — images
     already found in the primary HTML are not re-downloaded.
+
+    An image whose download, decoding or description fails keeps the figure stored
+    for it, and its URL is added to *failed*; the others are replaced (#702).
 
     Returns the number of figure chunks added.  Returns 0 if vision is not
     configured or no qualifying images are found.
@@ -372,6 +377,7 @@ def _extract_html_images(
 
     # --- Download, convert, describe ---
     collected: list[tuple[str, dict]] = []  # (description, metadata_dict)
+    failed_urls: set[str] = set()  # as the metadata stores them
 
     # Every request and redirect hop is floored and pinned by the client (#572), and each download keeps the
     # page's fetch limits (#588).
@@ -383,6 +389,7 @@ def _extract_html_images(
                 logger.warning(
                     "Image download failed: %s: %s", without_userinfo(image_url), _USERINFO.sub(r"\1", str(e))
                 )
+                failed_urls.add(without_userinfo(image_url))
                 continue
 
             # Open with Pillow, check dimensions, convert to PNG
@@ -397,6 +404,7 @@ def _extract_html_images(
                 b64 = base64.b64encode(buf.getvalue()).decode("ascii")
             except Exception:
                 logger.warning("Image decode failed: %s", without_userinfo(image_url), exc_info=True)
+                failed_urls.add(without_userinfo(image_url))
                 continue
 
             # Vision call
@@ -410,6 +418,7 @@ def _extract_html_images(
                 figures = _vision_call(b64, prompt, **vision_config)
             except Exception:
                 logger.warning("Vision call failed for image %s", without_userinfo(image_url), exc_info=True)
+                failed_urls.add(without_userinfo(image_url))
                 continue
 
             for fig in figures:
@@ -427,8 +436,8 @@ def _extract_html_images(
                 }
                 collected.append((desc, meta))
 
-    if not collected:
-        return 0
+    if failed is not None:
+        failed.extend(failed_urls)
 
     # --- Compute embeddings (last fallible step) ---
     texts = [desc for desc, _ in collected]
@@ -443,6 +452,7 @@ def _extract_html_images(
             (_WEB_IMAGE_CHUNK_INDEX_START + idx, desc, json.dumps(meta), emb_vec, cuts.get(idx))
             for idx, ((desc, meta), emb_vec) in enumerate(zip(collected, embeddings, strict=True))
         ],
+        keep=lambda row: json.loads(row["metadata"]).get("image_url") in failed_urls,
     )
     return added
 
@@ -650,24 +660,23 @@ def _render_with_browser(
     final_url_path = tmpdir / "final_url.txt"
     final_url = final_url_path.read_text(encoding="utf-8").strip() if final_url_path.exists() else None
     # Per-element captures (Phase 3, #132)
-    element_captures: list[dict] = []
+    element_captures: list[dict] | None = []
     elements_json_path = tmpdir / "elements.json"
     if elements_json_path.exists():
         try:
             raw = json.loads(elements_json_path.read_text(encoding="utf-8"))
-            for entry in raw:
-                png_path = tmpdir / entry["file"]
-                if png_path.exists():
-                    element_captures.append(
-                        {
-                            "path": png_path,
-                            "tag": entry["tag"],
-                            "width": entry.get("width", 0),
-                            "height": entry.get("height", 0),
-                        }
-                    )
+            element_captures = [
+                {
+                    "path": tmpdir / entry["file"],
+                    "tag": entry["tag"],
+                    "width": entry.get("width", 0),
+                    "height": entry.get("height", 0),
+                }
+                for entry in raw
+            ]
         except (json.JSONDecodeError, KeyError, TypeError):
             logger.warning("Failed to parse elements.json for %s", without_userinfo(url))
+            element_captures = None  # unknown, which is not none: the stored ones stay
 
     return {
         "html": html,
@@ -687,6 +696,7 @@ def _extract_web_figures(
     conn: sqlite3.Connection,
     source_url: str,
     screenshot_path: Path,
+    failed: list[str] | None = None,
 ) -> int:
     """Extract figures from a browser-rendered web page screenshot.
 
@@ -696,7 +706,9 @@ def _extract_web_figures(
     Stores as figure chunks with ``source_type='figure'`` and metadata
     indicating web origin.  Returns number of figures added.
 
-    Returns 0 if vision is not configured or on any failure.
+    Returns 0 if vision is not configured or on any failure.  A failed vision
+    call keeps the stored figures and adds the page's URL to *failed*; an answer
+    without a figure removes them (#275).
     """
     import base64
 
@@ -730,15 +742,14 @@ def _extract_web_figures(
         figures = _vision_call(b64, prompt, **vision_config)
     except Exception:
         logger.warning("Vision call failed for web screenshot %s", source_url, exc_info=True)
-        return 0
-
-    if not figures:
+        if failed is not None:
+            failed.append(source_url)
         return 0
 
     # Optional: OmniParser enrichment (uses server mode when available, #334)
     omniparser_path = _get_omniparser_config(conn)
     omni_elements: list[dict] | None = None
-    if omniparser_path:
+    if omniparser_path and figures:
         server = _resolve_omniparser_server_url(conn, omniparser_path)
         omni_result = _run_omniparser(screenshot_path, omniparser_path, server=server)
         if omni_result and omni_result.get("elements"):
@@ -757,9 +768,6 @@ def _extract_web_figures(
             desc = enriched.get("description", desc)
         texts.append(scrub(desc))
         valid_figures.append(fig)
-
-    if not texts:
-        return 0
 
     embeddings, cuts = _embed_with_config(conn, texts)
 
@@ -799,6 +807,7 @@ def _extract_element_captures(
     conn: sqlite3.Connection,
     source_url: str,
     captures: list[dict],
+    failed: list[str] | None = None,
 ) -> int:
     """Extract figures from per-element browser captures.
 
@@ -806,14 +815,14 @@ def _extract_element_captures(
     Sends each PNG to the vision model and stores as a figure chunk with
     ``chunk_index >= _WEB_ELEMENT_CAPTURE_CHUNK_INDEX_START``.
 
+    A capture without its PNG, or whose description fails, keeps the figure stored at
+    its place on the page and is added to *failed*; the others are replaced (#702).
+
     Returns number of figure chunks added.
     """
     import base64
 
     from .vision import _get_vision_config, _vision_call
-
-    if not captures:
-        return 0
 
     try:
         vision_config = _get_vision_config(conn)
@@ -824,10 +833,12 @@ def _extract_element_captures(
 
     # --- Phase 1: Collect descriptions (fallible: vision calls) ---
     collected: list[tuple[str, dict, int]] = []  # (desc, metadata_dict, capture_idx)
+    failed_at: set[int] = set()  # chunk indices
     for idx, capture in enumerate(captures):
         png_path: Path = capture["path"]
         tag: str = capture["tag"]
-        if not png_path.exists():
+        if not png_path.exists():  # its screenshot failed
+            failed_at.add(_WEB_ELEMENT_CAPTURE_CHUNK_INDEX_START + idx)
             continue
 
         b64 = base64.b64encode(png_path.read_bytes()).decode("ascii")
@@ -846,6 +857,7 @@ def _extract_element_captures(
                 png_path.name,
                 exc_info=True,
             )
+            failed_at.add(_WEB_ELEMENT_CAPTURE_CHUNK_INDEX_START + idx)
             continue
 
         if not figures:
@@ -871,8 +883,8 @@ def _extract_element_captures(
         }
         collected.append((desc, meta, idx))
 
-    if not collected:
-        return 0
+    if failed is not None:
+        failed.extend(f"{source_url} element {index}" for index in failed_at)
 
     # --- Phase 2: Batch embed (fallible: embedding calls) ---
     texts = [desc for desc, _, _ in collected]
@@ -888,25 +900,33 @@ def _extract_element_captures(
             (_WEB_ELEMENT_CAPTURE_CHUNK_INDEX_START + cap_idx, desc, json.dumps(meta), emb_vec, cuts.get(pos))
             for pos, ((desc, meta, cap_idx), emb_vec) in enumerate(zip(collected, embeddings, strict=True))
         ],
+        keep=lambda row: row["chunk_index"] in failed_at,
     )
     return figures_added
 
 
 def _replace_figures(
-    conn: sqlite3.Connection, source_url: str, index_range: tuple[int, int | None], figures: list[Figure]
+    conn: sqlite3.Connection,
+    source_url: str,
+    index_range: tuple[int, int | None],
+    figures: list[Figure],
+    keep: Callable[[sqlite3.Row], bool] = lambda _row: False,
 ) -> tuple[int, int]:
     """Replace *source_url*'s figures whose index is in *index_range* by *figures* (:func:`replace_figures`).
+
+    Those *keep* accepts, by their ``chunk_index`` and ``metadata``, stay; an index only orders the figures, so a new
+    one may repeat a kept one's.
 
     Each writer owns its own index range, so the screenshot, inline-image and element-capture figures of a page are
     replaced independently.
     """
     lo, hi = index_range
     old = conn.execute(
-        "SELECT id FROM passages WHERE source_uri = ? AND source_type = 'figure'"
+        "SELECT id, chunk_index, metadata FROM passages WHERE source_uri = ? AND source_type = 'figure'"
         " AND chunk_index >= ? AND (? IS NULL OR chunk_index < ?)",
         (source_url, lo, hi, hi),
     )
-    return replace_figures(conn, source_url, [r["id"] for r in old], figures)
+    return replace_figures(conn, source_url, [r["id"] for r in old if not keep(r)], figures)
 
 
 # ---------------------------------------------------------------------------
@@ -1045,6 +1065,7 @@ def ingest_url(
 
     browser_rendered = False
     figures_extracted = 0
+    failed: list[str] = []  # the images without a new description
     rendered_html_for_phase2: str | None = None
     rendered_base_url: str = str(fetched.url)
 
@@ -1088,7 +1109,7 @@ def ingest_url(
                     screenshot = render_result.get("screenshot_path")
                     if screenshot and screenshot.exists():
                         try:
-                            figures_extracted = _extract_web_figures(conn, source_uri, screenshot)
+                            figures_extracted = _extract_web_figures(conn, source_uri, screenshot, failed)
                         except Exception:
                             logger.warning(
                                 "Figure extraction failed for %s",
@@ -1099,9 +1120,9 @@ def ingest_url(
 
                     # Extract per-element captures (Phase 3, #132)
                     element_captures = render_result.get("element_captures")
-                    if element_captures:
+                    if element_captures is not None:
                         try:
-                            figures_extracted += _extract_element_captures(conn, source_uri, element_captures)
+                            figures_extracted += _extract_element_captures(conn, source_uri, element_captures, failed)
                         except Exception:
                             logger.warning(
                                 "Element capture extraction failed for %s",
@@ -1127,6 +1148,7 @@ def ingest_url(
             source_url=source_uri,
             base_url=str(fetched.url),
             extra_html_sources=extra_sources,
+            failed=failed,
         )
         figures_extracted += inline_figures
     except Exception:
@@ -1138,6 +1160,7 @@ def ingest_url(
         "source_type": "web",
         "browser_rendered": browser_rendered,
         "figures_extracted": figures_extracted,
+        "figures_failed": len(failed),
     }
 
     if not text.strip():
