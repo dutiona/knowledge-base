@@ -208,6 +208,25 @@ Each result contains:
 | `score`       | Fused score, folder-boosted; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
 | `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`                       |
 
+## Search Deadline
+
+`search_index` answers or fails within `KNOWLEDGE_BASE_SEARCH_DEADLINE` seconds (default `10`). The keyword leg, the wait
+for the embedder's other callers, the `/tokenize` count, the embedding and the failover share that one budget. When it is
+spent the call is a tool error, never a silent keyword search, and a failed search in the query log:
+
+- `the embedding service did not answer within 10 s; retry later, or search with mode='fts'`
+- `the keyword search did not finish in time; use a shorter query`. Hundreds of words, a pasted page say, take the keyword
+  leg many seconds on a large store, and would again.
+
+With [several embedder URLs](ingesting-documents.md#several-embedder-urls), each URL gets an equal share of the time left,
+so a stalled one costs its share and the next one answers. A budget much under 10 s gives up on an embedder that is only
+busy: behind eight running ingestions, a healthy search took 2.2 s.
+
+The budget does not bound the system resolver's own time on a name lookup; the local work after the query's vector is
+there (the vector search, `rerank`) or an `onnx` embedder; or the wait for one of the HTTP server's 40 tool threads, before
+the call starts. Behind an environment proxy (`HTTPS_PROXY`), each wait keeps its own 120 s timeout instead. The comparison
+tools, which run many searches, have no deadline, and neither has ingestion.
+
 ## Query Log and Verdicts
 
 Every `search_index` call that searches leaves one row in the `query_log` table, so that the set of questions retrieval is measured on
@@ -230,8 +249,8 @@ replaces the last. A failed search takes no verdict: search again first. The age
 
 **What is stored.** The query, its secrets redacted, and what the search did with it
 ([columns](../reference/schema.md#query_log)). It stays in the database, so also in the database's backups; nothing sends it anywhere. A refused call (an invalid argument,
-an unknown space) is not logged. Logging never changes an answer: if the row cannot be written within a second, the search
-is served all the same and the server logs a warning.
+an unknown space) is not logged. Logging never changes an answer: if the row cannot be written within 50 ms, because
+another write holds the database, the search is served all the same and the server logs a warning.
 
 **How to read a row.** For a `missed` one, first find the chunk that answers: `judged_content_hash` names it, or look for it.
 

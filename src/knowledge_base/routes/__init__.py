@@ -14,6 +14,8 @@ from fastmcp.exceptions import ToolError
 
 from .. import _conn
 from ..exceptions import KnowledgeBaseError
+from ..settings import search_deadline
+from ..utils import DeadlineExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +25,13 @@ F = TypeVar("F", bound=Callable[..., object])
 RACE = "another ingest stored some of the same passages meanwhile"
 
 
-def embedder_failure(exc: httpx.HTTPError) -> tuple[str, bool]:
+def embedder_failure(exc: httpx.HTTPError | DeadlineExceeded) -> tuple[str, bool]:
     """What an embedder failure says to a caller, and whether a retry can help.
 
-    Never httpx's own text: it names the embedder's endpoint, which no caller may learn.
+    Never httpx's own text: it names the embedder's endpoint, which no caller may learn. Only a search has a deadline.
     """
+    if isinstance(exc, DeadlineExceeded):
+        return f"the embedding service did not answer within {search_deadline()} s", True
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         if 400 <= status < 500 and status != 429:

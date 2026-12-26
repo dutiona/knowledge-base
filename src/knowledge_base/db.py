@@ -844,6 +844,22 @@ def _rebuild_vec_table(conn: sqlite3.Connection, name: str) -> None:
     conn.execute("DROP TABLE temp._purge_rows")
 
 
+#: How long each of a search's log writes waits for the store's write lock: long enough for most commits of another
+#: thread, too short for the caller to notice (#675).
+_LOG_LOCK_WAIT_MS = 50
+
+
+@contextmanager
+def brief_lock_wait(conn: sqlite3.Connection) -> Iterator[None]:
+    """Let a write in the block wait :data:`_LOG_LOCK_WAIT_MS` for the lock, not the connection's busy timeout."""
+    timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout = {_LOG_LOCK_WAIT_MS}")
+    try:
+        yield
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout)}")
+
+
 @contextmanager
 def held_exclusively(conn: sqlite3.Connection) -> Iterator[None]:
     """Hold the database alone for the block; refuse at once if any other connection has it open.

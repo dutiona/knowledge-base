@@ -17,7 +17,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from urllib.parse import urlparse
 from typing import TYPE_CHECKING, NamedTuple, Protocol, cast, runtime_checkable
@@ -30,7 +30,15 @@ import httpx
 from .exceptions import ValidationError
 from .redact import link_extents
 from .settings import VARIABLES, declared_embed_hosts
-from .utils import _resolve_api_key, _sanitize_url, validate_base_url
+from .utils import (
+    DeadlineExceeded,
+    _resolve_api_key,
+    _sanitize_url,
+    bound_by_deadline,
+    deadline_left,
+    egress_deadline,
+    validate_base_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -191,11 +199,8 @@ class OllamaProvider:
         results = []
         for i in range(0, len(texts), 32):
             batch = texts[i : i + 32]
-            resp = httpx.post(
-                f"{self._base_url}/api/embed",
-                json={"model": model, "input": batch},
-                timeout=120,
-            )
+            with bound_by_deadline(httpx.Client(timeout=120)) as client:
+                resp = client.post(f"{self._base_url}/api/embed", json={"model": model, "input": batch})
             resp.raise_for_status()
             data = resp.json()
             embeddings = data["embeddings"]
@@ -299,7 +304,8 @@ class _Turns:
     """One holder at a time, the others served in arrival order (#614).
 
     ``threading.Lock`` does not define which waiter proceeds on release; the queue makes it arrival order by
-    construction, so a waiter is never served after a later one, whatever the scheduler does.
+    construction, so a waiter is never served after a later one, whatever the scheduler does. A waiter under an
+    ``egress_deadline`` leaves the queue when it passes (#675).
     """
 
     def __init__(self) -> None:
@@ -312,7 +318,8 @@ class _Turns:
         try:
             with self._cv:
                 self._queue.append(me)
-                self._cv.wait_for(lambda: self._queue[0] is me)
+                if not self._cv.wait_for(lambda: self._queue[0] is me, timeout=deadline_left()):
+                    raise DeadlineExceeded
             yield
         finally:  # whatever raised, and wherever: the token leaves the queue, so it cannot block the next waiter
             with self._cv:
@@ -468,9 +475,10 @@ def _rank(exc: Exception) -> int | None:
     """How much a failure asks of a retry, for the error a list returns when every URL fails; None: KB-local.
 
     3: a rejected key (needs an operator). 2: an answer with no usable vector. 1: no answer (the input may have
-    arrived). 0: no connection. A KB-local error (the floor, a missing key source, an input nothing fits) is the same
-    at every URL: it never fails over. ``_TokenizeMissing`` is a ``ValidationError`` that does fail over, so it is
-    tested first; ``ConnectError`` is tested before the wider ``TransportError``.
+    arrived), a spent share of a search's deadline included. 0: no connection. A KB-local error (the floor, a missing
+    key source, an input nothing fits) is the same at every URL: it never fails over. ``_TokenizeMissing`` is a
+    ``ValidationError`` that does fail over, so it is tested first; ``ConnectError`` is tested before the wider
+    ``TransportError``.
     """
     if isinstance(exc, _TokenizeMissing):
         return 2
@@ -483,7 +491,8 @@ def _rank(exc: Exception) -> int | None:
         return 3 if exc.response.status_code in (401, 403) else 2
     if isinstance(exc, httpx.ConnectError):
         return 0
-    if isinstance(exc, httpx.TransportError):  # timeouts (a connect timeout too), resets, broken bodies
+    # Timeouts (a connect timeout too), resets, broken bodies.
+    if isinstance(exc, httpx.TransportError | DeadlineExceeded):
         return 1
     if isinstance(exc, httpx.DecodingError | ValueError | KeyError | TypeError | IndexError):
         return 2
@@ -531,6 +540,9 @@ class OpenAICompatProvider:
         self._urls = tuple(u.rstrip("/").removesuffix("/v1") for u in (base_url, *fallbacks))
         # Only a list has state: one URL is today's plain call, with no logs (#669).
         self._health = _Health([_label(u) for u in self._urls]) if fallbacks else None
+        # A search gives a URL up after its share of the deadline, however healthy an ingest finds that URL. Sharing the
+        # record would make a running ingest drop its vectors and start again on the next URL (#675).
+        self._search_health = _Health([f"{_label(u)}, searches" for u in self._urls]) if fallbacks else None
         self._clock = time.monotonic
         self._api_key = api_key  # raw spec; never logged
         self._allow_loopback = allow_loopback
@@ -542,7 +554,7 @@ class OpenAICompatProvider:
         # otherwise pay a new connection, and its TLS handshake, per input.
         # A list gives up connecting after _CONNECT_TIMEOUT, so a black-holed URL fails over (#669); reads stay 120 s.
         timeout = httpx.Timeout(120, connect=_CONNECT_TIMEOUT) if fallbacks else httpx.Timeout(120)
-        self._http = httpx.Client(timeout=timeout, follow_redirects=False)
+        self._http = bound_by_deadline(httpx.Client(timeout=timeout, follow_redirects=False))
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
@@ -561,14 +573,28 @@ class OpenAICompatProvider:
         the turn is released, the next call in the queue could run first and still find the URL up. Only the embeddings
         requests take the turn: the ``/tokenize`` counts of ``max_input_tokens`` do not, so a hung URL still costs a
         queued call its count there, once per call.
+
+        Under an ``egress_deadline``, a search's, each URL gets an equal share of the time left, in the queue and on
+        the wire alike, and a spent share is that URL's failure, in the searches' own health (#675).
         """
-        health = self._health
+        left = deadline_left()
+        health = self._health if left is None else self._search_health
         if health is None:
             return op(0, None, lambda _: None)
         tried = [False] * len(self._urls)
         gave_up: set[int] = set()
         worst: tuple[int, Exception] | None = None
-        while (attempt := health.next(tried, self._clock())) is not None:
+        while True:
+            try:
+                left = deadline_left()
+            except DeadlineExceeded:
+                if worst is None:
+                    raise
+                break
+            attempt: _Attempt | None = health.next(tried, self._clock())  # after that check: it claims a trial
+            if attempt is None:
+                break
+            share = nullcontext() if left is None else egress_deadline(left / tried.count(False))
             i = attempt.index
             tried[i] = True
             may_give_up = attempt.kind is _Kind.NORMAL and i not in gave_up
@@ -580,7 +606,8 @@ class OpenAICompatProvider:
                     self._record_failure(health, attempt, exc)
 
             try:
-                result = op(i, (lambda i=i: health.is_down(i)) if may_give_up else None, record)
+                with share:
+                    result = op(i, (lambda i=i: health.is_down(i)) if may_give_up else None, record)
             except _GaveUp:
                 gave_up.add(i)
                 tried[i] = False  # ordered after the URLs that are up, it is asked again at the end
