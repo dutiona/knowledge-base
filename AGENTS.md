@@ -106,4 +106,4 @@ For deeper context, read these files (only when working on the relevant area):
 - `docs/reference/schema.md` — ER diagram, all tables and columns
 - `docs/reference/mcp-tools.md` — full tool reference
 - `docs/design/project-management.md` — label taxonomy, Projects, migration
-- `ROADMAP.md` — issue dependency graph, current phase
+- `ROADMAP.md` — the order of the work, a mirror of #471
