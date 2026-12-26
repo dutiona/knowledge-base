@@ -74,7 +74,7 @@ class Embedder:
         texts = body.get("input", [body.get("content", "")])
         vectors = [[float(len(text)), 1.0] + [0.0] * (TEST_EMBED_DIM - 2) for text in texts]
         if request.path == "/tokenize":
-            answer: dict = {"tokens": [0] * 100}
+            answer: dict = {"tokens": [0]}
         else:
             self.embedded += texts
             answer = {"data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}
@@ -242,7 +242,7 @@ def test_a_client_the_deadline_cannot_reach_is_refused(missing):
 # --- each URL's share of the deadline ---
 
 
-@pytest.mark.parametrize("options", [{}, {"max_input_tokens": 1000}], ids=["uncounted", "counted"])
+@pytest.mark.parametrize("options", [{}, {"max_input_tokens": 8}], ids=["uncounted", "counted"])
 @pytest.mark.parametrize("mode", ["stall", "drip"])
 def test_a_stalled_primary_is_answered_by_the_backup(start, caplog, mode, options):
     primary, backup = start(), start()
@@ -256,6 +256,7 @@ def test_a_stalled_primary_is_answered_by_the_backup(start, caplog, mode, option
         _embed(provider, "second")
 
     assert backup.embedded == ["first", "second"]
+    assert len(backup.clients) == (4 if options else 2)
     assert len(primary.clients) == asked, "the next search goes straight to the backup"
     (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert warning.endswith(f"(entry 1 of 2, {primary.url.removeprefix('http://')}, searches): DeadlineExceeded")

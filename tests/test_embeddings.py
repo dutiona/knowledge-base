@@ -792,12 +792,22 @@ class TestBoundedProvider:
 
         long = "w " * 20
         with caplog.at_level(logging.INFO, logger="knowledge_base.embeddings"):
-            self._provider(8).embed(["fits here", long], model="m", expected_dim=8)
+            self._provider(20).embed(["fits here", long], model="m", expected_dim=8)
         sent = [text for r in server if r.url.path == "/v1/embeddings" for text in json.loads(r.content)["input"]]
         assert sent[0] == "fits here"
         assert long.startswith(sent[1])
-        assert _words(sent[1]) <= 8
-        assert "of 21 tokens is truncated to 8 tokens" in caplog.text
+        assert _words(sent[1]) <= 20
+        assert "of 21 tokens is truncated to 20 tokens" in caplog.text
+        assert "fits here" not in [json.loads(r.content).get("content") for r in server]  # not even counted (#707)
+
+    @pytest.mark.parametrize(
+        ("text", "counted"),
+        [("w" * 92, False), ("w" * 93, True), ("\ufdfa" * 2 + "w" * 26, False), ("\ufdfa" * 2 + "w" * 27, True)],
+    )
+    def test_only_a_text_that_may_pass_the_limit_is_counted(self, server, text, counted):
+        """One token an ASCII byte, 11 any other (U+FDFA under NFKC), 8 for what the server adds: 100 at most (#707)."""
+        self._provider(100).embed([text], model="m", expected_dim=8)
+        assert [r.url.path for r in server] == ["/tokenize"] * counted + ["/v1/embeddings"]
 
     def test_without_a_limit_nothing_is_counted(self, server):
         self._provider(None).embed(["w " * 20], model="m", expected_dim=8)

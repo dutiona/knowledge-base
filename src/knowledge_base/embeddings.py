@@ -221,6 +221,17 @@ def _nothing_fits(limit: int) -> ValidationError:
     return ValidationError(f"{_LIMIT_VAR}: not even one character of an embedding input fits in {limit} tokens")
 
 
+def _most_tokens(text: str) -> int:
+    """The most tokens the server can count in *text*: within the limit, it need not be asked (#707).
+
+    A tokenizer gives at most one token per byte it reads, and it may read more than KB sends: Unicode normalization
+    makes a character up to 11 times longer (U+FDFA under NFKC), though never an ASCII one. The last 8 are for what
+    the server adds, 3 at most in the seven tokenizers measured: its special tokens and a leading space.
+    """
+    ascii_bytes = len(text.encode("ascii", "ignore"))
+    return ascii_bytes + 11 * (len(text.encode()) - ascii_bytes) + 8
+
+
 def _fit(text: str, limit: int, count: Callable[[str], int]) -> int:
     """The length of a prefix of *text* that counts at most *limit*: all of it when it fits, 0 when nothing does.
 
@@ -476,15 +487,20 @@ def _rank(exc: Exception) -> int | None:
 
     3: a rejected key (needs an operator). 2: an answer with no usable vector. 1: no answer (the input may have
     arrived), a spent share of a search's deadline included. 0: no connection. A KB-local error (the floor, a missing
-    key source, an input nothing fits) is the same at every URL: it never fails over. ``_TokenizeMissing`` is a
-    ``ValidationError`` that does fail over, so it is tested first; ``ConnectError`` is tested before the wider
-    ``TransportError``.
+    key source, an input nothing fits or UTF-8 cannot encode) is the same at every URL: it never fails over.
+    ``_TokenizeMissing`` is a ``ValidationError`` that does fail over, so it is tested first; ``ConnectError`` is
+    tested before the wider ``TransportError``.
     """
     if isinstance(exc, _TokenizeMissing):
         return 2
     if isinstance(
         exc,
-        ValidationError | httpx.LocalProtocolError | httpx.UnsupportedProtocol | httpx.ProxyError | httpx.InvalidURL,
+        ValidationError
+        | UnicodeEncodeError
+        | httpx.LocalProtocolError
+        | httpx.UnsupportedProtocol
+        | httpx.ProxyError
+        | httpx.InvalidURL,
     ):
         return None
     if isinstance(exc, httpx.HTTPStatusError):
@@ -572,7 +588,7 @@ class OpenAICompatProvider:
         For that, a failure is recorded by *op* itself (its ``record``) while it still holds the turn: recorded after
         the turn is released, the next call in the queue could run first and still find the URL up. Only the embeddings
         requests take the turn: the ``/tokenize`` counts of ``max_input_tokens`` do not, so a hung URL still costs a
-        queued call its count there, once per call.
+        queued call that must count its count there, once per call.
 
         Under an ``egress_deadline``, a search's, each URL gets an equal share of the time left, in the queue and on
         the wire alike, and a spent share is that URL's failure, in the searches' own health (#675).
@@ -684,8 +700,7 @@ class OpenAICompatProvider:
         count = self.token_counter(i)
         bounded, cuts = [], {}
         for pos, text in enumerate(texts):
-            tokens = count(text)
-            if tokens > limit:
+            if _most_tokens(text) > limit and (tokens := count(text)) > limit:
                 cut = _fit(text, limit, count)
                 if not cut:
                     raise _nothing_fits(limit)
