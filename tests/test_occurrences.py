@@ -223,6 +223,20 @@ def test_an_identical_figure_keeps_its_id(store, kind):
     assert gone in before and after[kept] == before[kept]
 
 
+def test_a_figure_stays_with_its_first_writer(store):
+    """The screenshot and the inline images of a page can say the same: clearing one range leaves the other's figure."""
+
+    def write(lo: int, *texts: str) -> None:
+        figures: list[Figure] = [(lo + i, text, "{}", VECTOR, None) for i, text in enumerate(texts)]
+        _replace_figures(store, PAGE, (lo, lo + 1000), figures)
+
+    write(1000, "a bar chart", "a bar chart")
+    write(2000, "a bar chart")
+    assert _holders(store, "a bar chart") == [(PAGE, "figure", 1000)]
+    write(2000)
+    assert _holders(store, "a bar chart") == [(PAGE, "figure", 1000)]
+
+
 # --- re-ingest replaces only what changed -----------------------------------------
 
 

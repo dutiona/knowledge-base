@@ -250,11 +250,15 @@ def replace_figures(
 ) -> tuple[int, int]:
     """Make *source_uri* hold *figures* in place of its figure chunks *old_ids*, in one transaction (#597).
 
-    A figure whose text is already stored is not stored again, so one extracted again unchanged keeps its id. Commits;
-    any failure rolls back, so the old figures stay and the thread's connection carries nothing to the next commit.
+    A figure whose text is already stored is not stored again, so one extracted again unchanged keeps its id. One the
+    document holds outside *old_ids*, from another writer or another page, stays there, so replacing these figures never
+    takes it away. Commits; any failure rolls back, so the old figures stay and the thread's connection carries nothing
+    to the next commit.
 
     Returns the number of figures held and the number let go.
     """
+    already = "SELECT 1 FROM chunk_occurrences WHERE source_uri = ? AND chunk_id = ?"
+    replaced = set(old_ids)
     held: set[int] = set()
     n_vectors = 0
     vec_table = get_vec_table_name(conn)  # for every insert, and for one chunk_count bump (#392)
@@ -271,8 +275,11 @@ def replace_figures(
             text_hash = _content_hash(text)
             stored = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (text_hash,)).fetchone()
             if stored:
-                _hold(conn, stored["id"], **document)
-                held.add(stored["id"])
+                chunk_id = stored["id"]
+                if chunk_id in replaced or not conn.execute(already, (source_uri, chunk_id)).fetchone():
+                    _hold(conn, chunk_id, **document)
+                    replaced.discard(chunk_id)
+                held.add(chunk_id)
                 continue
             held.add(
                 _insert_chunk(

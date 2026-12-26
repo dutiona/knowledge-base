@@ -264,7 +264,7 @@ position and metadata. So:
 - `status` counts the passage under each source type it is held as, so the types can add up to more than the total.
 
 A document holds a passage once, where its latest ingest found it. A figure whose words equal a passage of its own
-document is held as text.
+document is held as text, and one found on two pages stays with the first.
 
 Before schema v7, only the first document of a passage was recorded. The migration cannot recover the others: to record
 them, ingest each document again. `ingest` of an unchanged file embeds nothing and adds what is missing.
