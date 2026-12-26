@@ -175,7 +175,7 @@ _PLACEHOLDERS = tuple(
 
 
 def _links(text: str) -> _Spans:
-    """``scheme://`` plus link characters: no rule but url-credential redacts inside one.
+    """``scheme://`` plus link characters: inside one, only url-credential, the machine token and a private key redact.
 
     The userinfo is no reference, so it is left out and stays subject to every rule. Only a match
     that starts in a link's body is exempt: one that starts before it, in the scheme or glued to it
@@ -191,7 +191,7 @@ def _links(text: str) -> _Spans:
             start += 1
         # A placeholder right before ``://`` replaced a token glued to the scheme: it keeps the
         # link, so a later pass leaves the link's content alone. Only a placeholder of a rule this
-        # engine emits does; any other bracketed text opens no link.
+        # engine emits or emitted does; any other bracketed text opens no link.
         if start == sep:
             start = next((sep - len(p) for p in _PLACEHOLDERS if text.endswith(p, 0, sep)), sep)
         run = _LINK_RUN.match(text, sep + 3)
