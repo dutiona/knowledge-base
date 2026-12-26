@@ -44,7 +44,7 @@ clean tree (an earlier `uv sync` may already have rewritten a drifted `uv.lock`)
 results in the PR. `.github/workflows/ci.yml` no longer runs, so CI is not relied on and a CI
 status is never evidence.
 
-The golden gate replays 24 judged questions on a pinned snapshot of the corpus store, offline: no model, no network,
+The golden gate replays 44 judged questions on a pinned snapshot of the corpus store, offline: no model, no network,
 a few seconds. A rank that moves is recorded again and explained in the PR, question by question
 (`docs/reference/retrieval-baseline.md` says how). A machine without the snapshot fails this step, and the PR says so
 instead of passing it (`tests/memarchbench/fixtures/README.md` says where the snapshot is placed).

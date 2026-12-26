@@ -76,12 +76,18 @@ tests skip on a machine that does not hold the snapshot; with it they fail there
 
 - **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that rises, an
   unjudged one that moves, and a missed question whose answer is now found all leave it green.
-- **24 questions of one kind.** Each names the terms of the paper it expects, which favours the keyword leg and says
-  nothing of a paraphrase, of an answer spread over two papers, of a table, or of a question the corpus cannot answer.
-  A difference of one or two questions between two versions is within what 24 questions can tell apart by chance.
+- **Two small sets.** The first 24 questions name the terms of the paper they expect, which favours the keyword leg.
+  The 20 hard ones that are scored have 4 of each kind (a paraphrase, two papers, two passages of one paper, a table, a
+  section's own words), which says nothing of a kind taken alone. A difference of one or two questions between two
+  versions is within what sets of this size can tell apart by chance.
+- **The hard set is one that search mostly misses, on purpose.** Its questions were kept although two of the four checks
+  set for them in advance failed (`tests/memarchbench/fixtures/README.md` says which, and why). For three of them no leg
+  has a judged passage in its first 20: the gate says nothing of those until one enters.
+- **The questions the corpus cannot answer are not replayed.** They wait for a rule of abstention to test.
   Do not read Coverage against the 60% and 80% thresholds of #250: that decision needs questions of every kind, judged
   by the owner.
-- **Recall equals Coverage here**: every question has one part. The two differ once a question needs two passages.
+- **Recall equals Coverage in the first table**, whose questions have one part. In the second, a question in two parts
+  with one of them found counts for half in Recall and for nothing in Coverage.
 - **A grade depends on what else was in the pool**: a near-answer beside a better passage was graded 1. Coverage is a
   lower bound (`tests/memarchbench/fixtures/README.md`).
 - **The order depends on the number of results asked for**: each leg contributes three times that number of
