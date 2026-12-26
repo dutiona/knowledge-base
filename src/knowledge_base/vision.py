@@ -49,8 +49,9 @@ __all__ = [
 
 _CAPTION_RE = re.compile(r"(?:Figure|Fig\.|Table)\s+\d+", re.IGNORECASE)
 
-# A caption's own line, Markdown emphasis aside: elsewhere in a line, the text only mentions the figure (#342).
-_CAPTION_LINE_RE = re.compile(rf"[\W_]*{_CAPTION_RE.pattern}", re.IGNORECASE)
+# A caption's own line, Markdown emphasis aside. Elsewhere in a line, or with a lowercase word right after the number
+# ("Figure 2 shows"), the text only speaks of the figure (#342). Possessive, so that 5.2 is never read as 5.
+_CAPTION_LINE_RE = re.compile(r"[\W_]*(?:Figure|Fig\.|Table)\s+\d++(?:\.\d+)*+(?!\s+(?-i:[a-z]))", re.IGNORECASE)
 
 # Figure chunk_index encoding: 1_000_000 + page_num * FIGS_PER_PAGE + fig_idx
 _FIGURE_BASE = 1_000_000
@@ -1385,8 +1386,8 @@ def _extract_captions(
     """Extract caption strings associated with images from ingest chunks.
 
     Scans PDF chunks for image references (``![](img.png)``) and takes the
-    nearest line that starts as a caption does (Figure/Fig./Table N), the one
-    below before the one above.
+    nearest line that is a caption (``_CAPTION_LINE_RE``), the one below before
+    the one above.
 
     Also scans all chunks for standalone caption patterns keyed by page,
     enabling caption lookup for vector-drawn figures that pymupdf4llm
