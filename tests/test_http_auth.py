@@ -152,8 +152,12 @@ def test_a_stop_answers_the_call_in_flight(kb_http, monkeypatch):
     call.start()
     assert entered.wait(10)
     stopper = threading.Thread(target=kb_http.stop)
+    listener = kb_http._server.servers[0]
     stopper.start()
-    time.sleep(0.5)
+    deadline = time.monotonic() + 10
+    while listener.is_serving():
+        assert time.monotonic() < deadline, "the server never began to stop"
+        time.sleep(0.01)
     release.set()
     call.join(10)
     stopper.join(10)

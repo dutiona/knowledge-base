@@ -9,6 +9,7 @@ data-dir redirect (#391) and the embedding declaration (#569).
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import socket
 import sqlite3
@@ -29,8 +30,14 @@ from knowledge_base.utils import content_hash as hash_of
 from tests.declared_env import DECLARATION
 
 
+@pytest.fixture(scope="session")
+def _blank_stores() -> dict[tuple, bytes]:
+    """The file of a blank store per declaration, for ``kb_conn``: building one costs eight times a copy (#680)."""
+    return {}
+
+
 @pytest.fixture
-def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
+def kb_conn(tmp_path, _blank_stores) -> Iterator[sqlite3.Connection]:
     """A fresh, schema-initialized SQLite connection backed by a temp-dir DB.
 
     Every test gets an isolated database file under its own ``tmp_path`` — the
@@ -38,8 +45,16 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
     with ``patch("knowledge_base.routes.<mod>._get_conn", return_value=kb_conn)``
     to exercise an MCP tool wrapper against a real database.
     """
-    conn = get_connection(tmp_path / "test.db")
-    init_schema(conn)
+    db = tmp_path / "test.db"
+    declared = tuple(sorted(item for item in os.environ.items() if item[0].startswith("KNOWLEDGE_BASE_EMBED_")))
+    if declared not in _blank_stores:
+        conn = get_connection(tmp_path / "blank.db")
+        init_schema(conn)
+        conn.close()
+        _blank_stores[declared] = (tmp_path / "blank.db").read_bytes()
+        (tmp_path / "blank.db").unlink()
+    db.write_bytes(_blank_stores[declared])
+    conn = get_connection(db)
     try:
         yield conn
     finally:

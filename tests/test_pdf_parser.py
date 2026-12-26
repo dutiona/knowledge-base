@@ -207,6 +207,7 @@ def test_a_parser_crash_names_the_file_and_the_cause(fake_parser, tmp_path):
 def test_a_child_whose_memory_cannot_be_read_is_killed(fake_parser, tmp_path, monkeypatch):
     fake_parser(HANGS)
     monkeypatch.setattr(pdf_parser, "_memory_mb", lambda _pid: None)
+    monkeypatch.setattr(pdf_parser, "_EXIT_GRACE_S", 0.2)
     with pytest.raises(PdfParseError, match="cannot be bounded"):
         parse_pdf(make_pdf(tmp_path / "blind.pdf"))
 

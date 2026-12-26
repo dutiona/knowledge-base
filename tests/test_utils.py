@@ -432,7 +432,7 @@ def test_pinned_hosts_never_share_a_connection(pinned_to_loopback):
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     port = server.server_address[1]
     try:
         with egress_client(floor=True, timeout=5) as client:
