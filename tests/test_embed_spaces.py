@@ -28,7 +28,7 @@ from knowledge_base.embed_swap import (
     promote_space,
 )
 from knowledge_base.ingest import ingest_text
-from tests.conftest import add_chunk, fake_embedding_provider
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -441,7 +441,9 @@ def test_backfill_matryoshka_space(mock_get_prov, tmp_path):
 
 
 @pytest.mark.parametrize("base_dim", [None, 2 * TEST_EMBED_DIM])
-def test_ingest_embeds_at_the_base_dimension_and_stores_the_truncated_vector(kb_conn, monkeypatch, base_dim):
+def test_ingest_embeds_at_the_base_dimension_and_stores_the_truncated_vector(
+    kb_conn, monkeypatch, stub_document_embedder, base_dim
+):
     """A text whose vector has zero norm is stored without one (#386)."""
     asked = []
 
@@ -452,10 +454,9 @@ def test_ingest_embeds_at_the_base_dimension_and_stores_the_truncated_vector(kb_
     kb_conn.execute("UPDATE embed_spaces SET matryoshka_base_dim = ?", (base_dim,))
     kb_conn.commit()
     monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MATRYOSHKA_BASE_DIM", str(base_dim or ""))
-    with fake_embedding_provider() as embedder:
-        embedder.answer = _answer
-        for text in ("some words", "nothing"):
-            ingest_text(kb_conn, text, source_uri=f"content:///{text}", source_type="markdown")
+    stub_document_embedder.answer = _answer
+    for text in ("some words", "nothing"):
+        ingest_text(kb_conn, text, source_uri=f"content:///{text}", source_type="markdown")
 
     assert set(asked) == {base_dim or TEST_EMBED_DIM}
     ((stored, text),) = kb_conn.execute(

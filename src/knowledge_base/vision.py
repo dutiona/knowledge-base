@@ -1424,11 +1424,9 @@ def _extract_captions(
             if img_name in by_image:
                 continue  # first occurrence wins
 
-            offsets = [o for distance in range(1, _CAPTION_SEARCH_LINES + 1) for o in (distance, -distance)]
-            for nearby_idx in (line_idx + o for o in offsets if 0 <= line_idx + o < len(lines)):
-                candidate = lines[nearby_idx].strip()
-                if _CAPTION_LINE_RE.match(candidate):
-                    by_image[img_name] = candidate
+            for i in (line_idx + side * d for d in range(1, _CAPTION_SEARCH_LINES + 1) for side in (1, -1)):
+                if 0 <= i < len(lines) and _CAPTION_LINE_RE.match(lines[i]):
+                    by_image[img_name] = lines[i].strip()
                     break
 
         # Collect page-indexed captions (for vector-page fallback).
