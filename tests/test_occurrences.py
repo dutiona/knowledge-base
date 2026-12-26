@@ -99,6 +99,18 @@ def test_a_figure_never_takes_a_text_row(store, figure_first):
     assert _holders(store, SHARED) == [(PAGE, "web", 0)]
 
 
+def _remove_page_while_embedding(embedder: StubEmbedder, db: Path) -> None:
+    """Another call removes PAGE's document while the next one embeds."""
+
+    def answer(texts, **_kwargs) -> list:
+        other = get_connection(db)
+        remove_document(other, PAGE)
+        other.close()
+        return [VECTOR for _ in texts]
+
+    embedder.answer = answer
+
+
 @pytest.mark.parametrize("surface", ["text", "file", "command"])
 def test_a_passage_deleted_while_the_rest_embeds_stores_nothing(
     store, stub_document_embedder, tmp_path, monkeypatch, capsys, surface
@@ -110,13 +122,7 @@ def test_a_passage_deleted_while_the_rest_embeds_stores_nothing(
     ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
     path, _uri = _file(tmp_path, "a.md", f"{SHARED}\n\n{OWN}")
 
-    def _deleted_meanwhile(texts, **_kwargs):
-        other = get_connection(db)
-        remove_document(other, PAGE)
-        other.close()
-        return [VECTOR for _ in texts]
-
-    stub_document_embedder.answer = _deleted_meanwhile
+    _remove_page_while_embedding(stub_document_embedder, db)
     if surface == "command":
         with pytest.raises(SystemExit):
             indexer.main(["--db", str(db), "ingest", str(path)])
@@ -130,6 +136,24 @@ def test_a_passage_deleted_while_the_rest_embeds_stores_nothing(
 
     assert not store.in_transaction
     assert store.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+
+
+def test_a_reingest_that_loses_a_passage_keeps_the_stored_document(
+    store, stub_document_embedder, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("knowledge_base.ingest._chunk_text", lambda text: text.split("\n\n"))
+    path, uri = _file(tmp_path, "a.md", OWN)
+    ingest_file(store, path)
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    path.write_text(f"{SHARED}\n\nA new passage.")
+
+    _remove_page_while_embedding(stub_document_embedder, tmp_path / "test.db")
+    with pytest.raises(KnowledgeBaseError, match=RETRY):
+        reingest_file(store, path)
+
+    assert not store.in_transaction
+    assert [r["content"] for r in store.execute("SELECT content FROM chunks")] == [OWN]
+    assert _holders(store, OWN) == [(uri, "markdown", 0)]
 
 
 def test_a_file_of_shared_passages_joins_its_folders_summary(store, tmp_path):

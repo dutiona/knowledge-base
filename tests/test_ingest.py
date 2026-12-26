@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -3612,6 +3613,24 @@ class TestElementCapture:
                 "height": 300,
             },
         ]
+
+    @pytest.mark.parametrize("manifest", ["[{", '[{"tag": "canvas"}]', "null"])
+    def test_an_unreadable_manifest_is_not_an_empty_one(self, manifest):
+        """None keeps the stored element figures, where an empty list would remove them (#410)."""
+
+        def _fake_subprocess_run(cmd, **_kwargs):
+            (Path(cmd[3]) / "page.html").write_text("<html></html>")
+            (Path(cmd[3]) / "elements.json").write_text(manifest)
+
+        with (
+            patch("knowledge_base.web._find_venv_python", return_value=Path("/usr/bin/python3")),
+            patch("knowledge_base.web.subprocess.run", side_effect=_fake_subprocess_run),
+        ):
+            result = _render_with_browser("https://example.com", {"venv": "/fake", "mode": "local"})
+
+        assert result is not None
+        shutil.rmtree(result["tmpdir"])
+        assert result["element_captures"] is None
 
     @pytest.mark.usefixtures("stub_document_embedder")
     @patch("knowledge_base.vision._vision_call")
