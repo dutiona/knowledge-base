@@ -1,7 +1,6 @@
-"""Folder-level semantic embeddings for search context boosting.
+"""Folder-level semantic embeddings.
 
-Computes and stores per-folder summaries with embedding vectors.
-Used at search time to boost results from semantically relevant directories.
+Computes and stores per-folder summaries with embedding vectors. No search reads them.
 """
 
 from __future__ import annotations

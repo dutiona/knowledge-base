@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import posixpath
 import sqlite3
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
@@ -60,15 +59,6 @@ __all__ = [
 
 # Default parameters for Reciprocal Rank Fusion merge
 RRF_K = 60
-
-# Folder-boost defaults: multiply scores for chunks in semantically relevant folders
-FOLDER_BOOST_FACTOR = 1.15
-FOLDER_BOOST_TOP_N = 5
-
-# Folder boost: include folders whose distance is within this multiple of the
-# best folder's distance; fall back to this minimum distance when best is zero.
-FOLDER_BOOST_DISTANCE_THRESHOLD_MULTIPLIER = 2
-FOLDER_BOOST_MIN_DISTANCE = 1e-6
 
 # Each leg fetches this multiple of the deeper of top_k and the rerank pool: headroom for fusion. MAX_TOP_K times it
 # must stay within sqlite-vec's 4096-row KNN limit.
@@ -208,64 +198,6 @@ def _rrf_merge(
     return sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
 
-def _folder_boost(
-    conn: sqlite3.Connection,
-    space_name: str,
-    query_embedding: list[float],
-    chunk_ids: list[int],
-    scores: dict[int, float],
-    boost_factor: float = FOLDER_BOOST_FACTOR,
-    top_folders: int = FOLDER_BOOST_TOP_N,
-) -> dict[int, float]:
-    """Apply a score multiplier to chunks from semantically relevant folders.
-
-    Compares query_embedding, embedded for *space_name*, against folder_summaries_vec embeddings.
-    A chunk held by a document whose parent folder is a top-scoring folder
-    gets its RRF score multiplied by boost_factor, once. Nothing is boosted
-    unless *space_name* is the active space, whose model embedded the folder summaries.
-
-    Returns a new scores dict with boosted values.
-    """
-    if not chunk_ids:
-        return scores
-
-    # Check if folder_summaries_vec has any rows
-    has_folders = conn.execute("SELECT 1 FROM folder_summaries_vec LIMIT 1").fetchone()
-    if not has_folders:
-        return scores
-
-    # One statement, so one snapshot: a promotion swaps the active space and rebuilds folder_summaries_vec in one
-    # transaction. CROSS JOIN keeps embed_spaces the outer loop, so the KNN never runs, and never meets another
-    # dimension, unless the query's space is the active one.
-    folder_rows = conn.execute(
-        "SELECT f.folder_path, f.distance FROM embed_spaces s CROSS JOIN folder_summaries_vec f"
-        " WHERE s.status = 'active' AND s.name = ? AND f.embedding MATCH ? AND f.k = ? ORDER BY f.distance",
-        (space_name, _serialize_f32(query_embedding), top_folders),
-    ).fetchall()
-    if not folder_rows:
-        return scores
-
-    # Use the top folder's distance as threshold — boost folders within 2x of best
-    best_distance = folder_rows[0]["distance"]
-    threshold = (
-        best_distance * FOLDER_BOOST_DISTANCE_THRESHOLD_MULTIPLIER if best_distance > 0 else FOLDER_BOOST_MIN_DISTANCE
-    )
-    boosted_folders = set()
-    for row in folder_rows:
-        if row["distance"] <= threshold:
-            boosted_folders.add(row["folder_path"])
-
-    if not boosted_folders:
-        return scores
-
-    # Look up the documents holding each candidate chunk (batched for safety)
-    held = _batched_select(
-        conn, "SELECT chunk_id, source_uri FROM chunk_occurrences WHERE chunk_id IN ({ph})", chunk_ids
-    )
-    in_boosted = {row["chunk_id"] for row in held if posixpath.dirname(row["source_uri"]) in boosted_folders}
-    return {chunk_id: score * boost_factor if chunk_id in in_boosted else score for chunk_id, score in scores.items()}
-
-
 def _fetch_chunk_contents(conn: sqlite3.Connection, chunk_ids: list[int]) -> dict[int, str]:
     """Fetch content for chunk IDs. Returns {chunk_id: content} dict."""
     rows = _batched_select(conn, "SELECT id, content FROM chunks WHERE id IN ({ph})", chunk_ids)
@@ -287,17 +219,16 @@ def search(
     query_embedding: list[float] | None = None,
     query_embedding_identity: Mapping[str, object] | None = None,
     among: Collection[int] | None = None,
-    folder_boost: bool = True,
 ) -> list[SearchResult]:
     """
     Hybrid search over indexed chunks.
 
     Stages: each leg returns at most ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
     eligible ``(chunk_id, raw score)`` pairs, best first. A chunk is eligible for a leg when it passes the filters
-    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space. Fusion and the
-    folder boost keep every candidate; the reranker scores the first ``rerank_top_n``; ``top_k`` is cut last, from the
-    chunks of the ranked pool that still exist. Fewer than ``top_k`` hits come back only when fewer eligible chunks are
-    retrievable, or when chunks deleted during the query exhaust the pool itself.
+    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space. Fusion keeps every
+    candidate; the reranker scores the first ``rerank_top_n``; ``top_k`` is cut last, from the chunks of the ranked pool
+    that still exist. Fewer than ``top_k`` hits come back only when fewer eligible chunks are retrievable, or when
+    chunks deleted during the query exhaust the pool itself.
 
     Args:
         conn: Open SQLite connection to the knowledge-base DB.
@@ -316,7 +247,7 @@ def search(
             None (default) returns all chunks regardless of strategy.
         space_name: Search against a specific embedding space instead of the
             active one. The space's own model/dim/provider are used for query
-            embedding. Folder boost is disabled for non-active spaces.
+            embedding.
         rerank: When True, apply cross-encoder reranking to the top
             candidates before final selection.
         rerank_top_n: Number of fused candidates to feed into the reranker,
@@ -328,8 +259,6 @@ def search(
         query_embedding_identity: The ADR-0015 identity of the embedder that
             made it, which must be the queried space's.
         among: When given, the only chunk ids eligible, in both legs.
-        folder_boost: False leaves the folder boost out, which only the active
-            space ever gets.
 
     Returns:
         Up to ``top_k`` SearchResult hits. Without reranking, ordered by
@@ -424,12 +353,8 @@ def search(
     else:
         return []
 
-    # --- Folder boost (#126), over every fused candidate ---
     score_map = dict(merged)
-    if folder_boost and queried is not None and query_embedding is not None:
-        score_map = _folder_boost(conn, queried["name"], query_embedding, [cid for cid, _ in merged], score_map)
-
-    ranked = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
+    ranked = merged
 
     # --- Cross-encoder reranking (#106) ---
     reranked_ids: set[int] = set()

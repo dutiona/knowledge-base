@@ -44,7 +44,8 @@ had expected papers and no passage. Their passages were graded on 2026-12-26:
 
 1. **The pool.** `python -m tests.memarchbench pool <id>` prints the passages to grade: the first 10 of every run, the
    passages the question already names and their neighbours in the document, shuffled, each under its hash. The output
-   holds paper text: it stays out of the repository.
+   holds paper text: it stays out of the repository. The pools graded on 2026-12-26 came from the seven runs of #719,
+   four of which are gone.
 2. **Two graders, blind.** Claude (Sonnet) and a model of another maker (Gemini 4 Hydrogen, medium, through agy) each
    graded the same pool, neither seeing the other's grades. The second received the question and passages of public
    documents, nothing else.

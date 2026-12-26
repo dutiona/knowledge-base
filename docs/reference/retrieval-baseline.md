@@ -24,13 +24,6 @@ Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, rec
 | hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.618 | 0.393 |
 
 Answers in the first 20 of the keyword or the vector leg: 19 of 24.
-
-| Folder boost, on against off | Lost with the boost | Gained with the boost | nDCG@10, on minus off |
-| --- | ---: | ---: | --- |
-| vec, the corpus as it is | 0 | 0 | +0.000 [+0.000, +0.000] |
-| vec, half of the file documents outside the folders | 0 | 1 | -0.018 [-0.064, +0.016] |
-| hybrid, the corpus as it is | 0 | 0 | +0.000 [+0.000, +0.000] |
-| hybrid, half of the file documents outside the folders | 2 | 0 | -0.029 [-0.064, -0.001] |
 <!-- golden:end -->
 
 ## What the numbers mean
