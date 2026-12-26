@@ -156,7 +156,7 @@ Four triggers × maintenance strategy. RAG-scoped triggers: **ingest** (new chun
 | Whitened space, anisotropy/CSLS cache              | dirty-flag                          | dirty-flag            | rebuild                             | **full-rebuild** (W meaningless at new model)          |
 | kNN similarity-edges                               | incremental (top-k INSERTs)         | delete its edges      | optional full rebuild               | **wholesale delete+rebuild** (cosine changes globally) |
 | LID, FRC, Euler-χ, RMT-k\*                         | **real-time-incremental**           | incremental decrement | bulk recompute stragglers           | full-rebuild (reset to NULL)                           |
-| Laplacian eigenbasis, diffusion, spectral clusters | dirty-flag (drift OK until reindex) | dirty-flag            | **dirty-flag → amortize in sweep**  | delete (epoch mismatch)                                |
+| Laplacian eigenbasis, diffusion, spectral clusters | dirty-flag (refused until rebuilt)  | dirty-flag            | **dirty-flag → amortize in sweep**  | delete (epoch mismatch)                                |
 | Dictionary atoms, cluster labels                   | online incremental                  | flag for refit        | recompute                           | full-rebuild (atoms meaningless at new dim)            |
 | GW couplings, PH diagrams, Mapper, barycenters     | dirty-flag                          | dirty-flag            | **dirty-flag → amortize** (offline) | full-rebuild                                           |
 
