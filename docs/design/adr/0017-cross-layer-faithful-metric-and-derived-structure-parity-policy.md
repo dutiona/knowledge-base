@@ -2,15 +2,15 @@
 
 **Status:** Accepted (2026-06-26)
 **Date:** 2026-06-26
-**Scope:** Cross-layer — **Knowledge** layer and **Memory** layer
+**Scope:** Cross-layer — **Memory** layer and **Knowledge** layer
 
 > **Redundant shared document.** This ADR is authored **identically** in both
 > repositories and defines a **single shared policy** with which both layers maintain
 > **complete parity**:
 >
-> - Knowledge layer: <https://github.com/dutiona/knowledge-base>
->   (`docs/design/adr/0017-cross-layer-faithful-metric-and-derived-structure-parity-policy.md`)
 > - Memory layer: <https://github.com/dutiona/memory-engine>
+>   (`docs/design/adr/0017-cross-layer-faithful-metric-and-derived-structure-parity-policy.md`)
+> - Knowledge layer: <https://github.com/dutiona/knowledge-base>
 >   (`docs/design/adr/0017-cross-layer-faithful-metric-and-derived-structure-parity-policy.md`)
 >
 > A change to this policy MUST be applied to **both** copies in lockstep. Neither copy is

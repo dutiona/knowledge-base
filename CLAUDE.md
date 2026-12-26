@@ -37,6 +37,7 @@ uv run pytest tests/ -q -m "not slow"
 uv sync --all-groups                   # the type-check resolves the optional groups' imports
 uv run basedpyright src/ tests/
 uv run --group docs sphinx-build -W -E -q -b html docs docs/_build  # zero warnings: an orphan page or a broken link fails it
+sh utils/scripts/check-shared-adrs.sh  # ADR-0015 and ADR-0017 match memory-engine's copies (#730); for a pair of changes, pass the other branch's commit
 # Heavy (up to 32 GiB, 16 CPUs), only when an image input changed: builds HEAD's archive, so commit first
 git diff --quiet origin/master...HEAD -- Containerfile .containerignore pyproject.toml uv.lock .python-version || (
     git archive --format=tar HEAD | podman build --pull=newer --layers=false --memory=32g \
