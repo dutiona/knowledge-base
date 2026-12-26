@@ -28,6 +28,9 @@ __all__ = [
 # Uses \w to support Unicode letters (e.g. "naïve", "Gödel").
 _TOKEN_RE = re.compile(r"[\w][\w\-\.]*[\w]|[\w]", re.UNICODE)
 
+# What FTS5's unicode61 tokenizer keeps of a term: its runs of letters and digits.
+_WORD_RE = re.compile(r"[^\W_]+")
+
 
 def extract_keywords(query: str, *, max_keywords: int = 5) -> list[str]:
     """Extract intent keywords from a search query.
@@ -106,10 +109,16 @@ def compile_fts_query(query: str) -> str:
     or grouping is reachable from user text. A NUL is the one character a quoted FTS5 string cannot hold
     (``"x\\x00y"`` raises ``unterminated string``), so it is treated as whitespace.
 
+    A repeated word is matched once: BM25 would score it again at each occurrence, so the cost of a pasted page grew
+    with its length for the same results (#706). Case and punctuation do not tell two words apart, as in the index.
+
     Args:
         query: Natural language search query.
 
     Returns:
         The tokens OR-joined by :func:`build_fts_query`, or an empty string for a blank query.
     """
-    return build_fts_query(query.replace("\x00", " ").split())
+    first: dict[tuple[str, ...], str] = {}
+    for token in query.replace("\x00", " ").split():
+        first.setdefault(tuple(_WORD_RE.findall(token.casefold())), token)
+    return build_fts_query(list(first.values()))

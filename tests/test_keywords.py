@@ -145,6 +145,15 @@ def test_compile_fts_query_escapes_an_unbalanced_quote():
     assert compile_fts_query('"unbalanced quote') == '"""unbalanced" OR "quote"'
 
 
+def test_compile_fts_query_matches_a_repeated_word_once():
+    """BM25 would score it once per occurrence, whatever its case and the punctuation around it (#706)."""
+    assert compile_fts_query("The model, the MODEL and (model)") == '"The" OR "model," OR "and"'
+
+
+def test_compile_fts_query_keeps_words_that_share_a_part():
+    assert compile_fts_query("GPT-4 GPT-3.5 GPT") == '"GPT-4" OR "GPT-3.5" OR "GPT"'
+
+
 def test_compile_fts_query_has_no_nul():
     assert "\x00" not in compile_fts_query("a\x00b")
 
