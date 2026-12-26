@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from knowledge_base.db import delete_chunks_cascade, get_connection, init_schema, insert_chunk_vec
+from knowledge_base.db import get_connection, init_schema, insert_chunk_vec, release_chunks
 from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import ValidationError
 from knowledge_base.ingest import ingest_file
@@ -754,7 +754,8 @@ def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_stor
 
     def _deleting_rerank(query, candidates, **_kwargs):
         other = get_connection(tmp_path / "test.db")
-        delete_chunks_cascade(other, [ids[0]])
+        (uri,) = other.execute("SELECT source_uri FROM passages WHERE id = ?", (ids[0],)).fetchone()
+        release_chunks(other, uri, [ids[0]])
         other.commit()
         other.close()
         return [1.0] * len(candidates)

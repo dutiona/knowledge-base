@@ -770,7 +770,7 @@ def test_reingest_nonexistent_source(tmp_path):
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_reingest_idempotent_content(tmp_path):
-    """Reingest same content = delete old + insert new (same result)."""
+    """Reingest same content = nothing deleted, nothing added (#611)."""
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -780,8 +780,7 @@ def test_reingest_idempotent_content(tmp_path):
     r1 = ingest_file(conn, md)
 
     r2 = reingest_file(conn, md)
-    assert r2["chunks_deleted"] == r1["chunks_added"]
-    assert r2["chunks_added"] == r1["chunks_added"]
+    assert (r2["chunks_deleted"], r2["chunks_added"]) == (0, 0)
 
     total = conn.execute("SELECT COUNT(*) as c FROM chunks").fetchone()["c"]
     assert total == r1["chunks_added"]
@@ -3193,6 +3192,7 @@ def test_reingest_pdf_uses_markdown(tmp_path):
 
     with _parsed(_SIMPLE_PAGES):
         ingest_file(conn, pdf, source_type="pdf")
+    with _parsed([(1, "## Abstract\n" + "Another edition of the paper. " * 20)]):
         result = reingest_file(conn, pdf)
 
     assert result["chunks_added"] >= 1
@@ -3975,12 +3975,10 @@ def test_reingest_intra_document_duplicate_chunks(tmp_path, monkeypatch):
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_reingest_rolls_back_on_midway_failure(tmp_path, monkeypatch):
-    """A failure after the old chunks are deleted must roll back, not truncate (#554 review).
+    """A failure after the new chunks are stored must roll back, not leave half a document (#554 review).
 
-    reingest_file deletes the source's chunks first, then re-inserts. On a persistent
-    thread-local connection with no autocommit, a mid-reingest exception used to leave a
-    dirty transaction that the next successful write would commit as a truncated document.
-    The delete+reinsert is now wrapped so any failure rolls back to the pre-reingest state.
+    On a persistent thread-local connection with no autocommit, a mid-reingest exception used to leave a
+    dirty transaction that the next successful write would commit.
     """
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
@@ -3992,16 +3990,18 @@ def test_reingest_rolls_back_on_midway_failure(tmp_path, monkeypatch):
     ingest_file(conn, f)
     assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 2
 
-    # Force a failure during the re-insert, after delete_chunks_cascade has run.
+    # Force a failure once "gamma body" is stored, before "beta body" is let go.
+    monkeypatch.setattr("knowledge_base.ingest._chunk_text", lambda text: ["alpha body", "gamma body"])
+
     def _boom(*_args, **_kwargs):
         raise RuntimeError("simulated mid-reingest failure")
 
-    monkeypatch.setattr("knowledge_base.ingest._insert_chunks", _boom)
+    monkeypatch.setattr("knowledge_base.ingest.release_chunks", _boom)
 
     with pytest.raises(RuntimeError, match="simulated mid-reingest failure"):
         reingest_file(conn, f)
 
-    # The delete rolled back: the original chunks and vec rows survive intact.
+    # The insert rolled back: the original chunks and vec rows survive intact.
     rows = [r["content"] for r in conn.execute("SELECT content FROM chunks ORDER BY chunk_index")]
     assert rows == ["alpha body", "beta body"]
     assert conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == 2
@@ -4191,6 +4191,7 @@ def test_reingest_links_a_chunk_another_document_holds(kb_conn, tmp_path, sessio
     kb_conn.execute("INSERT INTO methods (name, paper_id, chunk_id) VALUES ('shared_attention', ?, ?)", (pid, own_id))
     kb_conn.commit()
 
+    b.write_text(_SHARED_FN + "\n\ndef own_helper():\n    return 43\n")
     reingest_file(kb_conn, b, session_id=session)
 
     assert set(_sessions(kb_conn, b)) == {"s-1", "s-2", session} - {None}

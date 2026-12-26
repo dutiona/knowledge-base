@@ -15,7 +15,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from knowledge_base.db import delete_chunks_cascade
+from knowledge_base.db import release_chunks
 from tests.conftest import add_chunk
 
 LIMIT = 64
@@ -112,9 +112,14 @@ def _folder_truncations(conn: sqlite3.Connection) -> list[tuple]:
     ]
 
 
+def _empty_folder(conn: sqlite3.Connection) -> None:
+    for chunk_id, uri in conn.execute("SELECT id, source_uri FROM passages").fetchall():
+        release_chunks(conn, uri, [chunk_id])
+
+
 def _folder_of(conn: sqlite3.Connection, n_files: int, words: int) -> None:
     """*n_files* documents in /docs/f whose first chunks hold *words* two-character words each."""
-    delete_chunks_cascade(conn, [r[0] for r in conn.execute("SELECT id FROM chunks")])
+    _empty_folder(conn)
     for i in range(n_files):
         add_chunk(conn, "ab " * words, source_uri=f"/docs/f/file{i}.md", content_hash=f"h{words}-{i}")
     conn.commit()
@@ -147,7 +152,7 @@ def test_a_dropped_folder_summary_takes_its_truncation_record(conn, bounded_embe
 
     _folder_of(conn, 3, 100)
     assert update_folder_summary(conn, "/docs/f") is True
-    delete_chunks_cascade(conn, [r[0] for r in conn.execute("SELECT id FROM chunks")])
+    _empty_folder(conn)
     conn.commit()
     assert update_folder_summary(conn, "/docs/f") is False
     assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
@@ -622,3 +627,22 @@ def test_a_web_figure_stored_cut_records_its_truncation(
         writer(conn, tmp_path, fake_dns, http_requests)
 
     _assert_figure_cut_recorded(conn, bounded_embedder, caplog)
+
+
+def test_reingest_splits_a_chunk_stored_cut(conn, tmp_path, bounded_embedder):
+    """A chunk stored cut (here by a backfill, #620) is split by re-ingesting its document, though its text is known."""
+    from knowledge_base.ingest import reingest_file
+
+    doc = tmp_path / "long.md"
+    doc.write_text(SECTION)
+    uri = doc.resolve().as_posix()
+    cut = add_chunk(conn, SECTION, source_uri=uri)
+    conn.execute("INSERT INTO embed_truncations VALUES (?, ?, 193, 64)", (cut, _active_space(conn)))
+    conn.commit()
+
+    result = reingest_file(conn, doc)
+
+    pieces = [r["content"] for r in _stored(conn, uri)]
+    assert (result["chunks_deleted"], result["chunks_added"]) == (1, len(pieces))
+    assert len(pieces) > 1 and " ".join(pieces).split() == WORDS
+    assert _truncations(conn) == [] and bounded_embedder.refused == 0

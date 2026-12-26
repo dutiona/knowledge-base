@@ -23,10 +23,8 @@ from .chunking import (
     chunk_text as _chunk_text,
 )
 from .db import (
-    _batched_execute,
     _batched_select,
     bump_chunk_count,
-    delete_chunks_cascade,
     get_vec_table_name,
     insert_chunk_vec,
     release_chunks,
@@ -125,19 +123,19 @@ def _embed_with_config(conn: sqlite3.Connection, texts: list[str]) -> tuple[list
     return space_embedder(conn, require_active_space(conn))(texts)
 
 
-def _bounded_chunks(conn: sqlite3.Connection, texts: list[str]) -> list[list[str]]:
+def _bounded_chunks(conn: sqlite3.Connection, texts: list[str], resplit: bool = False) -> list[list[str]]:
     """Each chunk as the consecutive pieces that fit the active space's ``max_input_tokens`` (#604).
 
     A chunk already stored whole is kept whole without being counted, so dedup skips it and an unchanged
-    re-ingest sends the embedder nothing.
+    re-ingest sends the embedder nothing. With *resplit*, one a space stores cut (#620) is counted again.
     """
     cfg = declared_provider_config(conn, require_active_space(conn))
     if cfg.max_input_tokens is None:
         return [[text] for text in texts]
-    stored = [
-        conn.execute("SELECT 1 FROM chunks WHERE content_hash = ?", (_content_hash(text),)).fetchone() is not None
-        for text in texts
-    ]
+    known_whole = "SELECT 1 FROM chunks WHERE content_hash = ?"
+    if resplit:
+        known_whole += " AND id NOT IN (SELECT chunk_id FROM embed_truncations)"
+    stored = [conn.execute(known_whole, (_content_hash(text),)).fetchone() is not None for text in texts]
     split = iter(split_inputs([text for text, known in zip(texts, stored, strict=True) if not known], cfg))
     return [[text] if known else next(split) for text, known in zip(texts, stored, strict=True)]
 
@@ -382,7 +380,7 @@ def _extract_markdown_text(path: Path) -> str:
 _Item = tuple[int, str, str, str]
 
 
-def _text_chunks(conn: sqlite3.Connection, clean: str) -> list[str]:
+def _text_chunks(conn: sqlite3.Connection, clean: str, resplit: bool = False) -> list[str]:
     """Already-redacted *clean* text as it is stored: windows, each split to the input limit, each piece a fixpoint.
 
     A window can start mid-word, which a rule reads as a boundary, and the input-limit split cuts anywhere, so each
@@ -391,14 +389,16 @@ def _text_chunks(conn: sqlite3.Connection, clean: str) -> list[str]:
     windows = [scrub(c) for c in _chunk_text(clean)]
     if not windows:
         return []
-    return [scrub(piece) for pieces in _bounded_chunks(conn, windows) for piece in pieces]
+    return [scrub(piece) for pieces in _bounded_chunks(conn, windows, resplit) for piece in pieces]
 
 
-def _file_chunks(conn: sqlite3.Connection, path: Path, source_type: str) -> tuple[list[_Item], str]:
+def _file_chunks(
+    conn: sqlite3.Connection, path: Path, source_type: str, resplit: bool = False
+) -> tuple[list[_Item], str]:
     """The chunks of the file at *path*, in document order, and the chunk strategy they were cut with.
 
     A PDF is cut by its pages and sections and a Python file by its AST, each chunk keeping its own metadata; every
-    other file is cut as ``ingest_text`` cuts text.
+    other file is cut as ``ingest_text`` cuts text. *resplit* is ``_bounded_chunks``'s.
     """
     strategy = _get_chunk_strategy(conn)
     effective_strategy = "semantic" if source_type == "pdf" and strategy == "semantic" else "mechanical"
@@ -420,7 +420,7 @@ def _file_chunks(conn: sqlite3.Connection, path: Path, source_type: str) -> tupl
         ast_chunks = [
             {**ac, "text": piece, "name": f"{ac['name']}[{k}]" if len(pieces) > 1 else ac["name"]}
             for ac, pieces in zip(
-                ast_chunks, _bounded_chunks(conn, [scrub(ac["text"]) for ac in ast_chunks]), strict=True
+                ast_chunks, _bounded_chunks(conn, [scrub(ac["text"]) for ac in ast_chunks], resplit), strict=True
             )
             for k, piece in enumerate(pieces)
         ]
@@ -447,7 +447,7 @@ def _file_chunks(conn: sqlite3.Connection, path: Path, source_type: str) -> tupl
         # A piece keeps its parent's pages and lists the images whose reference starts in it. They are read from
         # the whole parent, because a cut can fall inside a reference's caption.
         split: list[tuple[str, list[int], list[str]]] = []
-        pieces_of = _bounded_chunks(conn, [chunk_text for chunk_text, _ in md_chunks])
+        pieces_of = _bounded_chunks(conn, [chunk_text for chunk_text, _ in md_chunks], resplit)
         for (chunk_text, pages), pieces in zip(md_chunks, pieces_of, strict=True):
             refs = [(m.start(), Path(m.group(2)).name) for m in _IMAGE_REF_RE.finditer(chunk_text)]
             start = 0
@@ -466,7 +466,7 @@ def _file_chunks(conn: sqlite3.Connection, path: Path, source_type: str) -> tupl
                 chunk_meta["images"] = images
             items.append((i, chunk_text, _content_hash(chunk_text), json.dumps(chunk_meta)))
     else:
-        items = [(i, c, _content_hash(c), "{}") for i, c in enumerate(_text_chunks(conn, text))]
+        items = [(i, c, _content_hash(c), "{}") for i, c in enumerate(_text_chunks(conn, text, resplit))]
 
     # A cut can start a chunk mid-word, which a rule reads as a boundary: every stored chunk is a fixpoint (#592).
     return [
@@ -481,14 +481,14 @@ def _insert_chunks(
     source_uri: str,
     source_type: str,
     chunk_strategy: str,
-) -> tuple[int, int, list[tuple[int, int]]]:
+) -> tuple[int, int, dict[int, str]]:
     """Make *source_uri* hold the *items*, every new one embedded before the first write; commits nothing.
 
     A chunk repeated within the items is held once, at its first index (#553); one already stored under any document
     is skipped, not stored again: the document only holds it too.
 
-    Returns ``(chunks_added, chunks_skipped, stored)``: ``stored`` holds the ``(chunk_index, id)`` of each chunk
-    already stored, in document order.
+    Returns ``(chunks_added, chunks_skipped, held)``: ``held`` maps the id of each chunk the items make the document
+    hold to its text, in document order.
     """
     stored: list[tuple[_Item, int]] = []
     new_items: list[_Item] = []
@@ -524,8 +524,9 @@ def _insert_chunks(
     # One vec table for every insert and the single batched chunk_count bump, which counts the vectors inserted (#392).
     vec_table = get_vec_table_name(conn)
     n_inserted = 0
+    placed = [(item[0], chunk_id, item[1]) for item, chunk_id in stored]
     for i, ((idx, chunk_text, chunk_hash, meta_json), emb_vec) in enumerate(zip(new_items, embeddings, strict=True)):
-        _insert_chunk(
+        chunk_id = _insert_chunk(
             conn,
             content_hash=chunk_hash,
             content=chunk_text,
@@ -540,11 +541,12 @@ def _insert_chunks(
             cut=cuts.get(i),
             ingested_at=ingested_at,
         )
+        placed.append((idx, chunk_id, chunk_text))
         if emb_vec is not None:
             n_inserted += 1
     if n_inserted:
         bump_chunk_count(conn, vec_table, n_inserted)
-    return (len(new_items), skipped, [(item[0], chunk_id) for item, chunk_id in stored])
+    return (len(new_items), skipped, {chunk_id: text for _index, chunk_id, text in sorted(placed)})
 
 
 #: The error a lost race becomes: while this document embedded, another call stored one of its passages or deleted one.
@@ -557,6 +559,15 @@ def _record_session(conn: sqlite3.Connection, source_uri: str, session_id: str |
         conn.execute(
             "INSERT OR IGNORE INTO document_sessions (source_uri, session_id) VALUES (?, ?)", (source_uri, session_id)
         )
+
+
+#: The rows a re-ingest links again: their table, their name and the column naming their chunk.
+_LINKS = (
+    ("papers", "title", "abstract_chunk_id"),
+    ("methods", "name", "chunk_id"),
+    ("datasets", "name", "chunk_id"),
+    ("metrics", "name", "chunk_id"),
+)
 
 
 def _store_document(
@@ -669,127 +680,76 @@ def reingest_file(
     source_type: str | None = None,
     session_id: str | None = None,
 ) -> dict:
-    """Delete all chunks for a source_uri, then re-ingest the file.
+    """Replace what an ingested file's document holds by the file's current passages, in one transaction.
 
-    Cleans up FK references in papers, relationships, and conclusions
-    before deleting chunks.
+    A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
+    are let go (``release_chunks``), and the papers and named entities left without a link are linked to the new ones.
+    Extracted figures stay while the file's bytes are the ones its registered paper recorded. Every new passage is
+    embedded before the first write; any failure changes nothing.
     """
     path = path.resolve()
     source_uri = path.as_posix()
+    held_sql = "SELECT chunk_id, source_type FROM chunk_occurrences WHERE source_uri = ?"
 
     # Check that this source_uri was previously ingested
-    existing = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (source_uri,)).fetchall()
+    known = conn.execute(held_sql, (source_uri,)).fetchone() is not None
     if not path.exists():
-        if existing:
+        if known:
             raise NotFoundError(
                 f"{source_uri} no longer exists: remove its document with knowledge-base-ingest remove {source_uri} "
                 "(server stopped)"
             )
         raise NotFoundError(f"Path does not exist: {source_uri}")
-    if not existing:
+    if not known:
         raise NotFoundError(f"No chunks found for source_uri: {source_uri}")
 
-    old_ids = [r["id"] for r in existing]
+    from .papers import compute_file_hash
 
-    # Wrap the destructive delete+reinsert so a mid-reingest failure never
-    # leaves a dirty transaction on the reused thread-local connection that a
-    # later write would commit as a truncated document (#554 review).
+    if source_type is None:
+        source_type = _detect_source_type(path)
+    file_hash = compute_file_hash(path)
+    recorded = conn.execute("SELECT content_hash FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
+    keep_figures = recorded is not None and recorded["content_hash"] == file_hash
+
     try:
-        # The papers and named entities pointing at the old chunks, re-linked to the new ones below;
-        # delete_chunks_cascade releases every reference to the old chunks.
-        affected_paper_ids = [
-            r["id"] for r in _batched_select(conn, "SELECT id FROM papers WHERE abstract_chunk_id IN ({ph})", old_ids)
-        ]
-        affected_entities: dict[str, list[dict]] = {
-            table: [
-                {"id": r["id"], "name": r["name"], "old_chunk_id": r["chunk_id"]}
-                for r in _batched_select(
-                    conn,
-                    f"SELECT id, name, chunk_id FROM {table} WHERE chunk_id IN ({{ph}})",  # noqa: S608  # table is a hardcoded literal identifier, not user input
-                    old_ids,
-                )
-            ]
-            for table in ("methods", "datasets", "metrics")
-        }
-
-        # --- Delete old chunks (references, vectors in every space, rows) ---
-        delete_chunks_cascade(conn, old_ids)
-
-        # --- Re-ingest ---
-        if source_type is None:
-            source_type = _detect_source_type(path)
-
-        # Its own rows are gone, so the probe finds only chunks another document holds (#592: redaction and
-        # the redact --rewrite merge make that sharing common); link them instead of inserting them again.
-        items, strategy = _file_chunks(conn, path, source_type)
-        added, _, shared = _insert_chunks(
-            conn,
-            items,
-            source_uri=source_uri,
-            source_type=source_type,
-            chunk_strategy=strategy,
+        items, strategy = _file_chunks(conn, path, source_type, resplit=True)
+        added, _, document = _insert_chunks(
+            conn, items, source_uri=source_uri, source_type=source_type, chunk_strategy=strategy
         )
         if items:
             _record_session(conn, source_uri, session_id)
-        # The document's chunks in document order: its new rows and the shared ones together.
-        own = conn.execute("SELECT chunk_index, id, content FROM chunks WHERE source_uri = ?", (source_uri,)).fetchall()
-        shared_content = {
-            r["id"]: r["content"]
-            for r in _batched_select(conn, "SELECT id, content FROM chunks WHERE id IN ({ph})", [c for _, c in shared])
+        gone = [
+            r["chunk_id"]
+            for r in conn.execute(held_sql, (source_uri,)).fetchall()
+            if r["chunk_id"] not in document and not (keep_figures and r["source_type"] == "figure")
+        ]
+        links = {
+            table: _batched_select(conn, f"SELECT id, {name} AS name FROM {table} WHERE {column} IN ({{ph}})", gone)  # noqa: S608  # hardcoded names
+            for table, name, column in _LINKS
         }
-        document = sorted(
-            [(r["chunk_index"], r["id"], r["content"]) for r in own]
-            + [(idx, cid, shared_content[cid]) for idx, cid in shared]
-        )
-
-        # --- Re-link papers whose abstract_chunk_id was nullified ---
-        if affected_paper_ids and document:
-            _batched_execute(
-                conn,
-                "UPDATE papers SET abstract_chunk_id = ? WHERE id IN ({ph})",
-                affected_paper_ids,
-                extra_params=[document[0][1]],
-            )
-
-        # --- Re-link methods/datasets/metrics by name search ---
-        if document:
-            for table, affected in affected_entities.items():
-                for entity in affected:
-                    # Compile the word-boundary pattern once per entity, then reuse
-                    # it across every candidate chunk (avoids per-chunk recompilation).
-                    name_pattern = re.compile(r"\b" + re.escape(entity["name"]) + r"\b")
-                    for _idx, chunk_id, content in document:
-                        if name_pattern.search(content):
-                            conn.execute(
-                                f"UPDATE {table} SET chunk_id = ? WHERE id = ?",  # noqa: S608  # table is a hardcoded literal identifier, not user input
-                                (chunk_id, entity["id"]),
-                            )
-                            break
-
-        # Update paper_paths content_hash if entry exists
-        if path.exists():
-            from .papers import compute_file_hash
-
-            new_hash = compute_file_hash(path)
-            conn.execute(
-                "UPDATE paper_paths SET content_hash = ? WHERE path = ?",
-                (new_hash, source_uri),
-            )
-
+        deleted = release_chunks(conn, source_uri, gone)
+        for table, _name, column in _LINKS:
+            for row in links[table]:
+                if table == "papers":
+                    target = next(iter(document), None)  # an abstract is its document's first chunk
+                else:
+                    named = re.compile(r"\b" + re.escape(row["name"]) + r"\b")
+                    target = next((chunk_id for chunk_id, text in document.items() if named.search(text)), None)
+                conn.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE id = ? AND {column} IS NULL",  # noqa: S608  # hardcoded names
+                    (target, row["id"]),
+                )
+        conn.execute("UPDATE paper_paths SET content_hash = ? WHERE path = ?", (file_hash, source_uri))
         conn.commit()
     except sqlite3.IntegrityError as e:
         conn.rollback()
         raise KnowledgeBaseError(_RACE) from e
-    except Exception:
+    except BaseException:
         conn.rollback()
         raise
     _update_folder_summary_safe(conn, path.parent.as_posix())
 
-    return {
-        "file": source_uri,
-        "chunks_deleted": len(old_ids),
-        "chunks_added": added,
-    }
+    return {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
 
 
 def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:

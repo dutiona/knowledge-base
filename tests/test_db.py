@@ -14,7 +14,6 @@ from knowledge_base.db import (
     bump_chunk_count,
     co_occurrence_pairs,
     delete_chunk_vecs,
-    delete_chunks_cascade,
     escape_like,
     get_active_space,
     get_connection,
@@ -23,6 +22,7 @@ from knowledge_base.db import (
     bind_embed_config,
     insert_chunk_vec,
     open_declared_db,
+    release_chunks,
 )
 from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError
@@ -848,10 +848,10 @@ def test_char_delete_chunk_vecs_explicit_nonactive_table(tmp_path):
     assert _char_active_count(conn) == active_start
 
 
-# --- #379 delete_chunks_cascade ---
+# --- #379 release_chunks ---
 
 
-def test_char_delete_chunks_cascade_empty_returns_zero(tmp_path):
+def test_char_release_chunks_empty_returns_zero(tmp_path):
     conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
 
@@ -860,7 +860,7 @@ def test_char_delete_chunks_cascade_empty_returns_zero(tmp_path):
     conn.commit()
     before = _char_active_count(conn)
 
-    assert delete_chunks_cascade(conn, []) == 0
+    assert release_chunks(conn, "/test/paper.pdf", []) == 0
 
     # Nothing mutated.
     assert _char_active_count(conn) == before
@@ -868,7 +868,7 @@ def test_char_delete_chunks_cascade_empty_returns_zero(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == 1
 
 
-def test_char_delete_chunks_cascade_removes_chunk_vec_and_fts(tmp_path):
+def test_char_release_chunks_removes_chunk_vec_and_fts(tmp_path):
     conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
 
@@ -880,7 +880,7 @@ def test_char_delete_chunks_cascade_removes_chunk_vec_and_fts(tmp_path):
     pre = conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'attention'").fetchall()
     assert len(pre) == 1
 
-    n = delete_chunks_cascade(conn, [cid])
+    n = release_chunks(conn, "/test/paper.pdf", [cid])
     conn.commit()
 
     assert n == 1
@@ -907,7 +907,7 @@ def test_a_deleted_chunk_leaves_every_space(tmp_path):
     conn.commit()
     active_before = _char_active_count(conn)
 
-    delete_chunks_cascade(conn, [cid])
+    release_chunks(conn, "/test/paper.pdf", [cid])
     conn.commit()
 
     for tbl in ("chunks_vec", table):
@@ -916,7 +916,7 @@ def test_a_deleted_chunk_leaves_every_space(tmp_path):
     assert _char_space_count(conn, "other") == 1
 
 
-def test_char_delete_chunks_cascade_return_counts_input_not_actual(tmp_path):
+def test_char_release_chunks_return_counts_input_not_actual(tmp_path):
     conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
 
@@ -926,7 +926,7 @@ def test_char_delete_chunks_cascade_return_counts_input_not_actual(tmp_path):
 
     bogus = real + 9999  # an id that does not exist
 
-    n = delete_chunks_cascade(conn, [real, bogus])
+    n = release_chunks(conn, "/test/paper.pdf", [real, bogus])
     conn.commit()
 
     # SURPRISE: return value is len(input) == 2, even though only ONE row
@@ -1819,7 +1819,7 @@ def _vector_rows(conn: sqlite3.Connection, ids: list[int]) -> int:
     )
 
 
-@pytest.mark.parametrize("path", ["cascade", "remove", "reingest", "re-embed"])
+@pytest.mark.parametrize("path", ["remove", "reingest", "re-embed"])
 def test_a_connection_older_than_a_new_space_still_deletes(kb_conn, tmp_path, stub_document_embedder, path):
     """SQLite before 3.54.1 fails a DELETE on chunks that is a connection's first statement after another
     connection's DDL (#633); every path through an older connection must still delete."""
@@ -1843,10 +1843,7 @@ def test_a_connection_older_than_a_new_space_still_deletes(kb_conn, tmp_path, st
     other.close()
 
     result = None
-    if path == "cascade":
-        delete_chunks_cascade(kb_conn, url_ids)
-        kb_conn.commit()
-    elif path == "remove":
+    if path == "remove":
         remove_document(kb_conn, url)
     elif path == "reingest":
         doc.write_text("# Notes\n\n" + "the second version of these notes " * 40)
@@ -1857,7 +1854,7 @@ def test_a_connection_older_than_a_new_space_still_deletes(kb_conn, tmp_path, st
 
     fresh = get_connection(tmp_path / "test.db")
     try:
-        if path in ("cascade", "remove"):
+        if path == "remove":
             assert fresh.execute("SELECT COUNT(*) FROM chunks WHERE source_uri = ?", (url,)).fetchone()[0] == 0
             assert _vector_rows(fresh, url_ids) == 0
         elif path == "reingest":
@@ -1923,7 +1920,7 @@ def test_a_space_created_before_the_cascade_writes_loses_the_chunks_vectors_too(
         return real(conn, *args, **kwargs)
 
     monkeypatch.setattr(db_mod, "_batched_execute", _space_appears_first)
-    delete_chunks_cascade(kb_conn, [chunk])
+    release_chunks(kb_conn, "/d.md", [chunk])
     kb_conn.commit()
     assert kb_conn.execute(f"SELECT COUNT(*) FROM [{created[0]}]").fetchone()[0] == 0  # noqa: S608
 

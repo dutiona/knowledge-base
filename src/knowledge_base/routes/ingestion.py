@@ -65,9 +65,10 @@ def reingest(
     source_type: str | None = None,
     session_id: str | None = None,
 ) -> str:
-    """Force re-ingest of a previously ingested file. Deletes old chunks and inserts new ones.
+    """Re-ingest a previously ingested file: replace the passages that changed.
 
-    Cleans up FK references in papers, relationships, and conclusions.
+    A passage the file still has keeps its id, so conclusions keep their evidence; one it lost leaves,
+    unless another document holds it. Figures extracted from a PDF stay only while the file is unchanged.
 
     Args:
         path: Absolute path to the file to re-ingest.

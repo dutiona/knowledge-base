@@ -787,7 +787,9 @@ def _cleanup_conclusion_refs(conn: sqlite3.Connection, chunk_ids: list[int]) -> 
 
 
 def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int:
-    """Delete chunks with every reference to them and their vectors in every embedding space; commits nothing.
+    """Delete chunks that no document holds, with every reference to them and every vector; commits nothing.
+
+    ``release_chunks`` is its caller: SQLite refuses to delete a chunk some document still holds.
 
     The one deletion path and the one place that knows what refers to a chunk: papers' abstracts, relationship
     evidence and named entities let go of it, its entity mentions go; then its vectors, in every space's table so no
@@ -820,7 +822,6 @@ def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int
         "SELECT e.table_name FROM embed_spaces e JOIN sqlite_master m ON m.name = e.table_name"
     ).fetchall():
         delete_chunk_vecs(conn, chunk_ids, table_name=table)
-    _batched_execute(conn, "DELETE FROM chunk_occurrences WHERE chunk_id IN ({ph})", chunk_ids)
     _batched_execute(conn, "DELETE FROM chunks WHERE id IN ({ph})", chunk_ids)
     _cleanup_conclusion_refs(conn, chunk_ids)
     return len(chunk_ids)

@@ -9,12 +9,12 @@ from unittest.mock import patch
 import pytest
 
 from knowledge_base.db import (
-    delete_chunks_cascade,
     get_active_space,
     get_connection,
     get_vec_table_name,
     init_schema,
     insert_chunk_vec,
+    release_chunks,
     space_table_name,
 )
 from knowledge_base.embed_swap import (
@@ -592,7 +592,7 @@ def test_backfill_writes_nothing_for_a_chunk_changed_while_it_embeds(tmp_path):
     other = get_connection(tmp_path / "test.db")
 
     def _concurrent_writer():
-        delete_chunks_cascade(other, [gone])
+        release_chunks(other, "/test/paper.pdf", [gone])
         other.execute("UPDATE chunks SET content = 'two, rewritten', content_hash = 'new' WHERE id = ?", (rewritten,))
         other.commit()
 
@@ -616,7 +616,7 @@ def test_a_refusal_ends_with_its_chunk_its_content_or_its_space(tmp_path, monkey
         backfill_space(conn, "s")
     refusals = lambda: conn.execute("SELECT COUNT(*) FROM embed_refusals").fetchone()[0]  # noqa: E731
     assert refusals() == 1
-    delete_chunks_cascade(conn, [deleted])
+    release_chunks(conn, "/test/paper.pdf", [deleted])
     conn.commit()
     assert refusals() == 0
 

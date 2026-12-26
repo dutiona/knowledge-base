@@ -279,6 +279,7 @@ def test_source_uris_keep_their_identity(
         stored = json.loads(ingest_text(f"notes/{GITHUB_TOKEN}.md", "other notes"))["source_uri"]
     uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM chunks")}
     assert uris == {url, doc.resolve().as_posix(), stored}
+    doc.write_text("ordinary notes, revised")
     assert ingest.reingest_file(kb_conn, doc, source_type="markdown")["chunks_added"] == 1
 
 

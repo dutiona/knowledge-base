@@ -352,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--session-id", dest="session_id", default=None)
 
     # -- reingest -------------------------------------------------------------
-    p_reingest = sub.add_parser("reingest", help="Force re-ingest of a file.")
+    p_reingest = sub.add_parser("reingest", help="Re-ingest a file: replace the passages that changed.")
     p_reingest.add_argument("path", help="File to re-ingest.")
     p_reingest.add_argument("--source-type", dest="source_type", default=None)
     p_reingest.add_argument("--session-id", dest="session_id", default=None)
