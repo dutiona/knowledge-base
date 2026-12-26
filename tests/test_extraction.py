@@ -407,11 +407,73 @@ def test_clear_previous_extraction_idempotent(tmp_path):
     """Running extraction twice produces same result, not duplicates."""
     conn = _setup(tmp_path)
     p = register_paper(conn, "Test")["paper_id"]
-    record_method(conn, "OldMethod", p, "should be removed")
+    record_method(conn, "OldMethod", p, "should be removed", source="llm_extraction")
     assert len(get_methods(conn, p)) == 1
 
     _clear_previous_extraction(conn, p)
     assert len(get_methods(conn, p)) == 0
+
+
+def _single_pass_run(conn, paper_id, methods, metrics=()):
+    text = " ".join([*methods, "WMT", *(str(m["value"]) for m in metrics)])
+    found = {
+        "methods": [{"name": n, "description": d} for n, d in methods.items()],
+        "datasets": [{"name": "WMT", "description": "found"}],
+        "metrics": list(metrics),
+    }
+    with patch("knowledge_base.extraction._llm_call", return_value=json.dumps(found)):
+        _extract_single_pass(conn, paper_id, [{"id": None, "content": text}])
+
+
+def _map_reduce_run(conn, paper_id, methods, metrics=()):
+    found = {
+        "methods": [{"name": n, "description": d} for n, d in methods.items()],
+        "datasets": [{"name": "WMT", "description": "found"}],
+        "metrics": list(metrics),
+    }
+    _store_resolved(conn, paper_id, [found], {"groups": []})
+
+
+@pytest.mark.parametrize("extract", [_single_pass_run, _map_reduce_run])
+def test_an_extraction_run_again_keeps_what_the_user_recorded(tmp_path, extract):
+    """Only what an extraction stored is replaced (#321)."""
+    conn = _setup(tmp_path)
+    p = register_paper(conn, "Test")["paper_id"]
+    extract(conn, p, {"Gone": "found", "Edited": "found", "Again": "found"}, [{"metric": "F1", "value": 0.5}])
+    record_method(conn, "Edited", p, "the user's words")
+    record_method(conn, "Added", p, "the user's own")
+    record_dataset(conn, "Own set", p, "the user's own")
+    record_metric(conn, "BLEU", 28.4, p)
+
+    extract(conn, p, {"Edited": "found again", "Again": "found again"}, [{"metric": "F1", "value": 0.6}])
+
+    assert {m["name"]: (m["description"], m["source"]) for m in get_methods(conn, p)} == {
+        "Edited": ("the user's words", "user"),
+        "Added": ("the user's own", "user"),
+        "Again": ("found again", "llm_extraction"),
+    }
+    assert {d["name"]: d["source"] for d in get_datasets(conn, p)} == {"Own set": "user", "WMT": "llm_extraction"}
+    assert {(m["name"], m["value"], m["source"]) for m in get_metrics(conn, p)} == {
+        ("BLEU", 28.4, "user"),
+        ("F1", 0.6, "llm_extraction"),
+    }
+    assert {e["canonical_name"] for e in get_entities(conn, p)} == {"Edited", "Again", "WMT"}
+
+
+@pytest.mark.parametrize("extract", [_single_pass_run, _map_reduce_run])
+def test_a_metric_the_user_recorded_keeps_its_extracted_method_and_dataset(tmp_path, extract):
+    """The metric refers to rows of an earlier extraction, which the next one may not find again (#321)."""
+    conn = _setup(tmp_path)
+    p = register_paper(conn, "Test")["paper_id"]
+    extract(conn, p, {"Gone": "found"})
+    other = register_paper(conn, "Other")["paper_id"]
+    method, dataset = get_methods(conn, p)[0]["id"], get_datasets(conn, p)[0]["id"]
+    record_metric(conn, "BLEU", 28.4, other, method_id=method, dataset_id=dataset)
+
+    extract(conn, p, {"New": "found"})
+
+    (metric,) = get_metrics(conn, other)
+    assert (metric["method_name"], metric["dataset_name"]) == ("Gone", "WMT")
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -897,7 +959,7 @@ def test_store_resolved_rollback_on_error(tmp_path):
     p = register_paper(conn, "Test Paper", source_uri=str(md.resolve()))["paper_id"]
 
     # Pre-populate a method so we can verify rollback restores clean state
-    record_method(conn, "PreExisting", p, "should survive")
+    record_method(conn, "PreExisting", p, "should survive", source="llm_extraction")
 
     map_results = [
         {
@@ -945,7 +1007,7 @@ def test_extract_single_pass_rollback_on_error(tmp_path):
         ingest_file(conn, md)
     p = register_paper(conn, "Test Paper", source_uri=str(md.resolve()))["paper_id"]
 
-    record_method(conn, "PreExisting", p, "should survive")
+    record_method(conn, "PreExisting", p, "should survive", source="llm_extraction")
 
     chunks = [{"id": 1, "content": "NewMethod has an Acc of 0.95"}]
 
