@@ -69,10 +69,11 @@ def _detect_and_log_inner(
         # Low-confidence detection only meaningful for hybrid mode.
         # Single-mode searches (fts/vec) inherently score ~0.016 (one leg),
         # which would cause false positives against the 0.025 threshold.
-        if mode != "hybrid":
+        # A reranked score is the cross-encoder's, which the threshold does not measure (#547).
+        top = results[0]
+        if mode != "hybrid" or top.match_type == "reranked":
             return
         threshold = get_threshold(conn)
-        top = results[0]
         if top.score >= threshold:
             return  # good result, nothing to log
         error_type = "low_confidence"

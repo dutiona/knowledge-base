@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import struct
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,7 +27,9 @@ from knowledge_base.embed_swap import (
     list_spaces,
     promote_space,
 )
+from knowledge_base.ingest import ingest_text
 from tests.conftest import add_chunk
+from tests.declared_env import TEST_EMBED_DIM
 
 
 def _declare(monkeypatch, model: str, dim: int) -> None:
@@ -432,11 +435,36 @@ def test_backfill_matryoshka_space(mock_get_prov, tmp_path):
     assert result["chunks_processed"] == 1
 
     # Verify stored vector is 4-dim (not 8-dim)
-    import struct
-
     row = conn.execute("SELECT embedding FROM chunks_vec_mat").fetchone()
     vec = struct.unpack(f"{4}f", row["embedding"])
     assert len(vec) == 4
+
+
+@pytest.mark.parametrize("base_dim", [None, 2 * TEST_EMBED_DIM])
+def test_ingest_embeds_at_the_base_dimension_and_stores_the_truncated_vector(
+    kb_conn, monkeypatch, stub_document_embedder, base_dim
+):
+    """A text whose vector has zero norm is stored without one (#386)."""
+    asked = []
+
+    def _answer(texts, model, expected_dim=0):
+        asked.append(expected_dim)
+        return [None if "nothing" in text else [1.0] * expected_dim for text in texts]
+
+    kb_conn.execute("UPDATE embed_spaces SET matryoshka_base_dim = ?", (base_dim,))
+    kb_conn.commit()
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MATRYOSHKA_BASE_DIM", str(base_dim or ""))
+    stub_document_embedder.answer = _answer
+    for text in ("some words", "nothing"):
+        ingest_text(kb_conn, text, source_uri=f"content:///{text}", source_type="markdown")
+
+    assert set(asked) == {base_dim or TEST_EMBED_DIM}
+    ((stored, text),) = kb_conn.execute(
+        "SELECT v.embedding, c.content FROM chunks_vec v JOIN chunks c ON c.id = v.rowid"
+    )
+    vector = struct.unpack(f"{TEST_EMBED_DIM}f", stored)
+    assert text == "some words"
+    assert vector == pytest.approx([1.0 if base_dim is None else TEST_EMBED_DIM**-0.5] * TEST_EMBED_DIM)
 
 
 # ---------------------------------------------------------------------------

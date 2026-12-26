@@ -8,7 +8,7 @@ Two error types are tracked:
 
 | Error type       | Trigger                                                                     |
 | ---------------- | --------------------------------------------------------------------------- |
-| `low_confidence` | Top result's RRF score is below the configured threshold (hybrid mode only) |
+| `low_confidence` | Top result's RRF score is below the configured threshold (hybrid mode only, and not for a reranked result, whose score is on another scale) |
 | `no_results`     | Query returned zero candidates (any mode)                                   |
 
 Detection is non-blocking -- it never slows down or disrupts the search response.
