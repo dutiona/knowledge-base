@@ -226,6 +226,8 @@ def _llm_call_with(cfg: dict, prompt: str, client: httpx.Client | None) -> str:
             # `thinking` field under format=json, leaving `response` empty (#552).
             "think": False,
         }
+        if cfg.get("think_refused"):
+            payload.pop("think")
         resp = post(
             f"{cfg['base_url']}/api/generate",
             json=payload,
@@ -237,6 +239,8 @@ def _llm_call_with(cfg: dict, prompt: str, client: httpx.Client | None) -> str:
             # retry once without it (non-thinking models never needed it).
             # Gated on the error text so a legitimate 400 (bad model, prompt
             # rejection, proxy error) propagates instead of being re-POSTed.
+            # Noted in cfg, which a run's calls share, so only its first ones pay the refusal (#558).
+            cfg["think_refused"] = True
             payload.pop("think")
             resp = post(
                 f"{cfg['base_url']}/api/generate",
