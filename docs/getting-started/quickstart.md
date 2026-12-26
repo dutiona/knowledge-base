@@ -16,10 +16,11 @@ Expected response:
 
 ```json
 {
+  "file": "/home/user/papers/attention-is-all-you-need.pdf",
   "chunks_added": 42,
   "chunks_skipped": 0,
-  "source_type": "pdf",
-  "source_uri": "/home/user/papers/attention-is-all-you-need.pdf"
+  "passages": 42,
+  "damaged_passages": 0
 }
 ```
 

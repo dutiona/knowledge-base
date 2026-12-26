@@ -228,9 +228,14 @@ def cmd_rebase_paths(args: argparse.Namespace) -> None:
 
 def cmd_status(args: argparse.Namespace) -> None:
     from .embed_swap import get_embed_config
+    from .ingest import damaged_documents
 
     _require_current_store(args.db)
     conn = get_connection(args.db)  # read-only report: no declaration needed
+
+    if args.damaged:
+        _print(damaged_documents(conn), quiet=args.quiet)
+        return
 
     chunks = conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
     sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM chunk_occurrences").fetchone()["n"]
@@ -426,7 +431,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # -- status ---------------------------------------------------------------
-    sub.add_parser("status", help="Show index statistics.")
+    p_status = sub.add_parser("status", help="Show index statistics.")
+    p_status.add_argument(
+        "--damaged",
+        action="store_true",
+        help="List the PDFs whose stored text holds replacement or control characters, worst first.",
+    )
 
     # -- migrate --------------------------------------------------------------
     p_migrate = sub.add_parser("migrate", help="Apply pending schema migrations (backs up the DB first).")

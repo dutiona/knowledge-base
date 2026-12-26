@@ -14,6 +14,7 @@ from knowledge_base.chunking import chunk_python_ast as _chunk_python_ast
 from knowledge_base.chunking import chunk_text as _chunk_text
 from knowledge_base.db import _cleanup_conclusion_refs, get_connection, init_schema
 from knowledge_base.ingest import (
+    _damage,
     ingest_directory,
     ingest_file,
     pdf_image_dir,
@@ -4303,3 +4304,47 @@ def test_a_failed_file_ingest_leaves_no_rows(kb_conn, stub_document_embedder, tm
     assert _rows(kb_conn, f.resolve().as_posix()) == []
     assert kb_conn.execute("SELECT COUNT(*) FROM document_sessions").fetchone()[0] == 0
     assert kb_conn.execute(f"SELECT COUNT(*) FROM [{get_vec_table_name(kb_conn)}]").fetchone()[0] == 0  # noqa: S608
+
+
+# ---------------------------------------------------------------------------
+# The damage of a PDF's text (#750)
+# ---------------------------------------------------------------------------
+
+_DAMAGED = "## Methods\n" + "We erode f\ufffdx\ufffd with a disk. " * 25 + "\n"
+_CLEAN = "## Results\n" + "The opening keeps the large grains. " * 25 + "\n"
+
+
+@pytest.mark.parametrize("text", ["f\ufffdx", "f\x01x\x02", "a\x85b", "a\x00b", "a\x7fb"])
+def test_a_replacement_or_control_character_is_damage(text):
+    assert _damage([text, "clean"]) == {"passages": 2, "damaged_passages": 1}
+
+
+@pytest.mark.parametrize("text", ["a\tb\r\nc", "théorème ﬁnal", "数学形態学", "∑ α ≤ β ⊕ 𝔼", "👩‍🔬", "a\u00a0b\u00adc"])
+def test_legitimate_text_is_not_damage(text):
+    assert _damage([text]) == {"passages": 1, "damaged_passages": 0}
+
+
+def test_ingest_counts_the_damaged_passages_of_a_pdf(kb_conn, stub_document_embedder, tmp_path):
+    """A repeated passage counts once, as in the store, and a passage already stored still counts."""
+    paper, copy, notes = tmp_path / "paper.pdf", tmp_path / "copy.pdf", tmp_path / "notes.md"
+    paper.write_bytes(b"%PDF-1.4 fake")
+    copy.write_bytes(b"%PDF-1.4 fake")
+    notes.write_text(_DAMAGED, encoding="utf-8")
+    with _parsed([(1, _DAMAGED), (2, _CLEAN), (3, _DAMAGED)]):
+        first, second = ingest_file(kb_conn, paper), ingest_file(kb_conn, copy)
+
+    assert (first["chunks_added"], first["chunks_skipped"]) == (2, 1)
+    assert (first["passages"], first["damaged_passages"]) == (2, 1)
+    assert (second["chunks_added"], second["passages"], second["damaged_passages"]) == (0, 2, 1)
+    assert not {"passages", "damaged_passages"} & set(ingest_file(kb_conn, notes))
+
+
+def test_reingest_counts_the_damage_of_the_current_text(kb_conn, stub_document_embedder, tmp_path):
+    paper = tmp_path / "paper.pdf"
+    paper.write_bytes(b"%PDF-1.4 fake")
+    with _parsed([(1, _DAMAGED), (2, _CLEAN)]):
+        ingest_file(kb_conn, paper)
+    with _parsed([(1, _CLEAN)]):
+        result = reingest_file(kb_conn, paper)
+
+    assert (result["chunks_deleted"], result["passages"], result["damaged_passages"]) == (1, 1, 0)

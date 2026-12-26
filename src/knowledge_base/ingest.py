@@ -9,8 +9,10 @@ import os
 import re
 import shutil
 import sqlite3
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
+from itertools import groupby
 from pathlib import Path
 
 from .chunking import (
@@ -54,6 +56,7 @@ def _update_folder_summary_safe(conn: sqlite3.Connection, folder: str) -> None:
 __all__ = [
     "CHUNK_OVERLAP",
     "CHUNK_SIZE",
+    "damaged_documents",
     "ingest_directory",
     "ingest_file",
     "ingest_text",
@@ -580,6 +583,16 @@ _LINKS = (
 )
 
 
+#: What a wrong character table in a PDF gives: U+FFFD, or a control character that is no tab or line break.
+_DAMAGED_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]")
+
+
+def _damage(texts: Iterable[str]) -> dict[str, int]:
+    """How many passages *texts* holds, and how many of them hold a damaged character (#750)."""
+    damaged = [_DAMAGED_CHARACTER.search(text) is not None for text in texts]
+    return {"passages": len(damaged), "damaged_passages": sum(damaged)}
+
+
 def _store_document(
     conn: sqlite3.Connection,
     items: list[_Item],
@@ -588,13 +601,14 @@ def _store_document(
     source_type: str,
     chunk_strategy: str,
     session_id: str | None = None,
-) -> tuple[int, int]:
+) -> tuple[int, int, dict[int, str]]:
     """Store a new document's *items* in one transaction: the one owner of every insert-only document (#597).
 
+    Returns what ``_insert_chunks`` does.
     Commits once; any failure rolls back, so the thread's reused connection never carries half a document (#554).
     """
     try:
-        added, skipped, _ = _insert_chunks(
+        stored = _insert_chunks(
             conn,
             items,
             source_uri=source_uri,
@@ -609,7 +623,7 @@ def _store_document(
     except BaseException:
         conn.rollback()
         raise
-    return added, skipped
+    return stored
 
 
 def ingest_file(
@@ -625,16 +639,17 @@ def ingest_file(
     no longer has stays until :func:`reingest_file`. When every passage was skipped, ``duplicate_of_paper_id`` names
     the paper registered with the same bytes, if there is one.
 
-    Returns ``file``, ``chunks_added`` and ``chunks_skipped``. Raises ``PdfParseError`` or ``NotTextError`` when the
-    file cannot be read as its type; nothing is then stored. *_skip_folder_summary* leaves the summary to the caller,
-    which updates it once for many files.
+    Returns ``file``, ``chunks_added`` and ``chunks_skipped``, and for a PDF ``passages`` and ``damaged_passages``: the
+    file's distinct text passages, and those of them that hold a damaged character. Raises ``PdfParseError`` or
+    ``NotTextError`` when the file cannot be read as its type; nothing is then stored. *_skip_folder_summary* leaves the
+    summary to the caller, which updates it once for many files.
     """
     path = path.resolve()
     if source_type is None:
         source_type = _detect_source_type(path)
 
     items, strategy = _file_chunks(conn, path, source_type)
-    added, skipped = _store_document(
+    added, skipped, document = _store_document(
         conn, items, source_uri=path.as_posix(), source_type=source_type, chunk_strategy=strategy, session_id=session_id
     )
 
@@ -643,6 +658,8 @@ def ingest_file(
         "chunks_added": added,
         "chunks_skipped": skipped,
     }
+    if source_type == "pdf":
+        result |= _damage(document.values())
 
     if added == 0 and skipped > 0:
         from .papers import compute_file_hash
@@ -686,7 +703,7 @@ def ingest_text(
     if not chunks:
         return {"chunks_added": 0, "chunks_skipped": 0}
     meta_json = json.dumps(metadata or {})
-    added, skipped = _store_document(
+    added, skipped, _ = _store_document(
         conn,
         [(i, c, _content_hash(c), meta_json) for i, c in enumerate(chunks)],
         source_uri=source_uri,
@@ -708,8 +725,9 @@ def reingest_file(
     A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
     are let go (``release_chunks``), and the papers and named entities left without a link are linked to the new ones.
     Extracted figures stay while the file's bytes are the ones its registered paper recorded. Every new passage is
-    embedded before the first write; any failure changes nothing. Raises ``NotFoundError`` for a file that is gone or
-    was never ingested, and what ``ingest_file`` raises.
+    embedded before the first write; any failure changes nothing. A PDF's result counts its passages as
+    ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never ingested, and what
+    ``ingest_file`` raises.
     """
     path = path.resolve()
     source_uri = path.as_posix()
@@ -776,7 +794,21 @@ def reingest_file(
         raise
     _update_folder_summary_safe(conn, path.parent.as_posix())
 
-    return {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
+    result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
+    if source_type == "pdf":
+        result |= _damage(document.values())
+    return result
+
+
+def damaged_documents(conn: sqlite3.Connection) -> list[dict]:
+    """The PDFs that hold a damaged passage, the largest share of damaged ones first (#750); reads all their text."""
+    rows = conn.execute("SELECT source_uri, content FROM passages WHERE source_type = 'pdf' ORDER BY source_uri")
+    documents = [
+        {"file": source_uri, **_damage(row["content"] for row in held)}
+        for source_uri, held in groupby(rows, key=lambda row: row["source_uri"])
+    ]
+    damaged = [document for document in documents if document["damaged_passages"]]
+    return sorted(damaged, key=lambda document: document["damaged_passages"] / document["passages"], reverse=True)
 
 
 def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:

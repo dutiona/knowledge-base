@@ -48,8 +48,11 @@ Ingest a file or directory into the research index.
 **Returns (file):**
 
 ```json
-{ "file": "/path/to/file.pdf", "chunks_added": 12, "chunks_skipped": 0 }
+{ "file": "/path/to/file.pdf", "chunks_added": 12, "chunks_skipped": 0, "passages": 12, "damaged_passages": 1 }
 ```
+
+`passages` and `damaged_passages` are there for a PDF only: see
+[Damaged PDF Text](../usage/ingesting-documents.md#damaged-pdf-text).
 
 **Returns (directory):**
 
@@ -60,7 +63,7 @@ Ingest a file or directory into the research index.
   "chunks_added": 42,
   "chunks_skipped": 0,
   "details": [
-    { "file": "/path/to/file.pdf", "chunks_added": 12, "chunks_skipped": 0 }
+    { "file": "/path/to/file.pdf", "chunks_added": 12, "chunks_skipped": 0, "passages": 12, "damaged_passages": 1 }
   ]
 }
 ```
@@ -86,10 +89,10 @@ stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-doc
 **Returns:**
 
 ```json
-{ "file": "/path/to/file.pdf", "chunks_deleted": 8, "chunks_added": 12 }
+{ "file": "/path/to/file.pdf", "chunks_deleted": 8, "chunks_added": 12, "passages": 20, "damaged_passages": 1 }
 ```
 
-An unchanged file reports 0 and 0.
+An unchanged file reports 0 deleted and 0 added. `passages` and `damaged_passages` are `ingest`'s, for a PDF only.
 
 ### ingest_url
 
