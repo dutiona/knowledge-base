@@ -169,7 +169,7 @@ def test_a_v3_database_migrates_to_v4(tmp_path):
     assert _v4_shape(conn) == fresh
 
 
-def test_a_text_change_drops_a_truncation_record_and_a_metadata_rewrite_keeps_it(kb_conn):
+def test_a_text_change_drops_a_truncation_record_and_the_same_text_keeps_it(kb_conn):
     chunk = add_chunk(kb_conn, "long", source_uri="/docs/a.md")
     space = kb_conn.execute("SELECT name FROM embed_spaces").fetchone()[0]
     kb_conn.execute(
@@ -178,7 +178,7 @@ def test_a_text_change_drops_a_truncation_record_and_a_metadata_rewrite_keeps_it
     )
     records = "SELECT COUNT(*) FROM embed_truncations WHERE chunk_id = ?"
 
-    kb_conn.execute("UPDATE chunks SET content = coalesce(NULL, content), metadata = '{}' WHERE id = ?", (chunk,))
+    kb_conn.execute("UPDATE chunks SET content = content WHERE id = ?", (chunk,))
     assert kb_conn.execute(records, (chunk,)).fetchone()[0] == 1
 
     kb_conn.execute("UPDATE chunks SET content = 'other' WHERE id = ?", (chunk,))

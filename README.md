@@ -207,6 +207,44 @@ earlier backfill counted but could not embed is backfilled once more before it c
 the unit and run `knowledge-base-ingest migrate` once; it backs the database up first and adds `embed_truncations`.
 Until then the server exits 78 naming that command. Cuts stored before v4 are not recorded; a `re-embed` records them.
 
+**Upgrading to schema v7** (#611, the documents that hold each chunk): stop the unit and run
+`knowledge-base-ingest migrate` once; it backs the database up first, records the document of each chunk in
+`chunk_occurrences` and its sessions in `document_sessions`, and drops those columns from `chunks`. Until then the server
+exits 78 naming that command. No chunk id changes and nothing is embedded again. A passage that an older build found in
+several documents still names only the first: ingest the others again to
+[record them](docs/usage/ingesting-documents.md#passages-shared-by-documents). Each folder summary is rebuilt at its
+folder's next ingest.
+
+To roll back, stop the unit, run this on the database, then start the previous build on the same file (for a build on v5,
+also run the v6 statement below):
+
+```sql
+BEGIN IMMEDIATE;
+DROP VIEW passages;
+ALTER TABLE chunks ADD COLUMN source_type TEXT NOT NULL DEFAULT 'note'
+  CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'));
+ALTER TABLE chunks ADD COLUMN source_uri TEXT NOT NULL DEFAULT '';
+ALTER TABLE chunks ADD COLUMN chunk_index INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chunks ADD COLUMN session_id TEXT;
+ALTER TABLE chunks ADD COLUMN chunk_strategy TEXT NOT NULL DEFAULT 'mechanical';
+ALTER TABLE chunks ADD COLUMN metadata TEXT DEFAULT '{}';
+UPDATE chunks SET (source_type, source_uri, chunk_index, chunk_strategy, metadata) = (SELECT source_type, source_uri,
+  chunk_index, chunk_strategy, metadata FROM chunk_occurrences WHERE chunk_id = chunks.id ORDER BY id LIMIT 1);
+CREATE TABLE chunk_sessions (chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE, session_id TEXT NOT NULL,
+  UNIQUE(chunk_id, session_id));
+INSERT INTO chunk_sessions SELECT DISTINCT o.chunk_id, d.session_id
+  FROM chunk_occurrences o JOIN document_sessions d USING (source_uri);
+CREATE INDEX idx_chunk_sessions_session ON chunk_sessions(session_id);
+CREATE INDEX idx_chunks_session_id ON chunks(session_id);
+DROP TABLE chunk_occurrences;
+DROP TABLE document_sessions;
+UPDATE config SET value = '6' WHERE key = 'schema_version' AND value = '7';
+COMMIT;
+```
+
+Documents, logged searches and verdicts all stay, but every passage keeps only the first document that held it. The other
+way back is the backup `migrate` wrote, which loses everything written since.
+
 **Upgrading to schema v6** (#533, the [query log](docs/usage/searching.md#query-log-and-verdicts)): stop the unit and run
 `knowledge-base-ingest migrate` once; it backs the database up first and adds `query_log`. Until then the server exits 78
 naming that command. To roll back, stop the unit, run this on the database (it must change exactly one row), and start the

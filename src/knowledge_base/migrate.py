@@ -109,8 +109,7 @@ def add_v4_embed_truncations(conn: sqlite3.Connection) -> None:
     """v4 (#620): the chunks each space stored cut to fit ``max_input_tokens``, with their counts; commits nothing.
 
     A record is written with its vector, so a resumed backfill still reports what an interrupted one stored. It leaves
-    with its chunk or its space (foreign keys), and with its text, but only when the text really changes:
-    ``redact --rewrite`` sets ``content`` to itself for a metadata-only change and keeps the vector.
+    with its chunk or its space (foreign keys), and with its text, but only when the text really changes.
     """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS embed_truncations ("
@@ -208,6 +207,10 @@ def add_v7_chunk_occurrences(conn: sqlite3.Connection) -> None:
         " o.source_type, o.chunk_index, o.chunk_strategy, o.metadata, o.ingested_at"
         " FROM chunk_occurrences o JOIN chunks c ON c.id = o.chunk_id"
     )
+    conn.execute("DROP TABLE chunk_sessions")
+    conn.execute("DROP INDEX idx_chunks_session_id")
+    for column in ("source_uri", "source_type", "chunk_index", "chunk_strategy", "metadata", "session_id"):
+        conn.execute(f"ALTER TABLE chunks DROP COLUMN {column}")
 
 
 _MIGRATIONS: dict[int, Migration] = {

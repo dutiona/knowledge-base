@@ -136,10 +136,6 @@ def relocate_paper(
             "UPDATE paper_paths SET path = ?, content_hash = ? WHERE id = ?",
             (new_path, content_hash, current["id"]),
         )
-        conn.execute(
-            "UPDATE chunks SET source_uri = ? WHERE source_uri = ?",
-            (new_path, old_path),
-        )
         rename_document(conn, old_path, new_path)
         conn.commit()
     except Exception:

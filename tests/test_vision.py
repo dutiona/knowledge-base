@@ -243,7 +243,7 @@ def test_migration_preserves_existing_data(tmp_path):
     init_schema(conn)
 
     # Verify old data is preserved
-    rows = conn.execute("SELECT content_hash, source_type FROM chunks ORDER BY id").fetchall()
+    rows = conn.execute("SELECT content_hash, source_type FROM passages ORDER BY id").fetchall()
     assert len(rows) == 2
     assert rows[0]["content_hash"] == "old_hash_1"
     assert rows[0]["source_type"] == "pdf"
@@ -251,14 +251,8 @@ def test_migration_preserves_existing_data(tmp_path):
     assert rows[1]["source_type"] == "note"
 
     # Verify 'figure' inserts now work
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('fig_hash', 'Figure 1: architecture', 'figure', '/tmp/paper.pdf#fig1', 0)"
-    )
+    add_chunk(conn, "Figure 1: architecture", source_uri="/tmp/paper.pdf#fig1", source_type="figure")
     conn.commit()
-
-    fig_row = conn.execute("SELECT source_type FROM chunks WHERE content_hash = 'fig_hash'").fetchone()
-    assert fig_row["source_type"] == "figure"
 
     # Verify FTS still works after migration
     fts_rows = conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'architecture'").fetchall()
@@ -2539,7 +2533,7 @@ def test_collect_extracted_images_deduplicates(vision_conn, tmp_path):
 
 
 def test_collect_extracted_images_handles_malformed_metadata(vision_conn, tmp_path):
-    """Chunks with non-JSON or NULL metadata are skipped without raising."""
+    """Chunks with non-JSON metadata are skipped without raising."""
     conn = vision_conn
     source_uri = str(tmp_path / "paper.pdf")
     image_dir = tmp_path / "figures" / "paper_abc" / "extracted"
@@ -2548,10 +2542,7 @@ def test_collect_extracted_images_handles_malformed_metadata(vision_conn, tmp_pa
 
     # Non-JSON string metadata -> json.JSONDecodeError, skipped.
     bad = add_chunk(conn, "garbage", source_uri=source_uri, source_type="pdf")
-    conn.execute("UPDATE chunks SET metadata = 'not valid json {{' WHERE id = ?", (bad,))
-    # NULL metadata -> falsy, treated as empty dict, skipped.
-    null = add_chunk(conn, "no meta", source_uri=source_uri, source_type="pdf", chunk_index=1)
-    conn.execute("UPDATE chunks SET metadata = NULL WHERE id = ?", (null,))
+    conn.execute("UPDATE chunk_occurrences SET metadata = 'not valid json {{' WHERE chunk_id = ?", (bad,))
     # A well-formed chunk so we can confirm the good row still surfaces.
     add_chunk(
         conn,

@@ -215,11 +215,7 @@ def _insert_chunk(
     bump once after the loop (#392). It defaults to ``True`` so single/incidental
     callers keep the per-row bookkeeping.
     """
-    cursor = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy, metadata)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy, redact_metadata(metadata)),
-    )
+    cursor = conn.execute("INSERT INTO chunks (content_hash, content) VALUES (?, ?)", (content_hash, content))
     chunk_id = cursor.lastrowid
     assert chunk_id is not None  # noqa: S101  # internal invariant: a successful INSERT into a rowid table always sets lastrowid
 

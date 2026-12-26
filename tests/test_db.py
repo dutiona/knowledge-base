@@ -27,7 +27,7 @@ from knowledge_base.db import (
 from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.settings import load_embed_settings
-from tests.conftest import add_chunk
+from tests.conftest import add_chunk, roll_back_v7
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL, TEST_EMBED_PROVIDER
 
 
@@ -92,55 +92,11 @@ def test_content_hash_dedup(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('dedup_hash', 'same content', 'note', '/tmp/a.md', 0)"
-    )
+    add_chunk(conn, "same content", source_uri="/tmp/a.md")
     conn.commit()
 
-    # Duplicate should fail
-    try:
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-            "VALUES ('dedup_hash', 'same content', 'note', '/tmp/b.md', 0)"
-        )
-        assert False, "Should have raised IntegrityError"
-    except sqlite3.IntegrityError:
-        pass
-
-
-def test_session_id_column_exists(tmp_path):
-    """session_id column is nullable and present on chunks table."""
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    # Insert without session_id (NULL) — backwards compatible
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('no_sess', 'no session content', 'note', '/tmp/a.md', 0)"
-    )
-    # Insert with session_id
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "
-        "VALUES ('with_sess', 'session content', 'note', '/tmp/b.md', 0, 'sess-001')"
-    )
-    conn.commit()
-
-    rows = conn.execute("SELECT content_hash, session_id FROM chunks ORDER BY content_hash").fetchall()
-    assert rows[0]["session_id"] is None
-    assert rows[1]["session_id"] == "sess-001"
-
-
-def test_session_id_index_exists(tmp_path):
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    indexes = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_chunks_session_id'"
-    ).fetchall()
-    assert len(indexes) == 1
+    with pytest.raises(sqlite3.IntegrityError, match=r"UNIQUE constraint failed: chunks\.content_hash"):
+        add_chunk(conn, "same content", source_uri="/tmp/b.md")
 
 
 def test_co_occurrence_pairs_basic(tmp_path):
@@ -200,22 +156,6 @@ def test_co_occurrence_ignores_null_sessions(tmp_path):
     assert pairs == []
 
 
-def test_chunk_strategy_column_exists(tmp_path):
-    """Fresh DB has chunk_strategy column with default 'mechanical'."""
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('cs_test', 'strategy test', 'pdf', '/tmp/paper.pdf', 0)"
-    )
-    conn.commit()
-
-    row = conn.execute("SELECT chunk_strategy FROM chunks WHERE content_hash = 'cs_test'").fetchone()
-    assert row["chunk_strategy"] == "mechanical"
-
-
 def test_chunk_strategy_config_default(tmp_path):
     """Config table has chunk_strategy = 'mechanical' after init."""
     db_path = tmp_path / "test.db"
@@ -261,7 +201,7 @@ def test_chunk_strategy_migration(tmp_path):
     init_schema(conn)
 
     # Verify chunk_strategy column exists with default
-    row = conn.execute("SELECT chunk_strategy FROM chunks WHERE content_hash = 'old'").fetchone()
+    row = conn.execute("SELECT chunk_strategy FROM passages WHERE content_hash = 'old'").fetchone()
     assert row["chunk_strategy"] == "mechanical"
 
     # Config key also set
@@ -300,49 +240,13 @@ def test_migrate_session_id_on_existing_db(tmp_path):
     # Run init_schema which triggers migration
     init_schema(conn)
 
-    # Verify session_id column exists and old data preserved
-    row = conn.execute("SELECT session_id FROM chunks WHERE content_hash = 'old'").fetchone()
-    assert row["session_id"] is None
-
-    # Can now insert with session_id
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "
-        "VALUES ('new', 'new content', 'note', '/tmp/new.md', 0, 'sess-1')"
-    )
-    conn.commit()
-
-
-def test_chunk_sessions_table_exists(tmp_path):
-    """chunk_sessions join table is created by init_schema."""
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    # Table exists
-    row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='chunk_sessions'").fetchone()
-    assert row is not None
-
-    # Has correct columns
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(chunk_sessions)").fetchall()}
-    assert cols == {"chunk_id", "session_id"}
-
-    # UNIQUE constraint works
-    chunk_id = add_chunk(conn, "c1", source_uri="/tmp/a.md", source_type="note")
-    conn.execute(
-        "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'sess-1')",
-        (chunk_id,),
-    )
-    # Duplicate should be silently ignored
-    conn.execute(
-        "INSERT OR IGNORE INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'sess-1')",
-        (chunk_id,),
-    )
-    count = conn.execute("SELECT COUNT(*) FROM chunk_sessions WHERE chunk_id = ?", (chunk_id,)).fetchone()[0]
-    assert count == 1
+    # The old chunk is preserved, in no session
+    assert conn.execute("SELECT source_uri FROM passages WHERE content_hash = 'old'").fetchone()[0] == "/tmp/old.md"
+    assert conn.execute("SELECT COUNT(*) FROM document_sessions").fetchone()[0] == 0
 
 
 def test_migrate_chunk_sessions_backfill(tmp_path):
-    """Migration backfills chunk_sessions from existing chunks.session_id."""
+    """A legacy chunk's session_id becomes a session of its document."""
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
 
@@ -382,15 +286,8 @@ def test_migrate_chunk_sessions_backfill(tmp_path):
     # Run init_schema (triggers migration)
     init_schema(conn)
 
-    # Verify backfill: chunks with session_id should have entries
-    rows = conn.execute("SELECT chunk_id, session_id FROM chunk_sessions ORDER BY chunk_id").fetchall()
-    assert len(rows) == 2
-    assert rows[0]["session_id"] == "sess-A"
-    assert rows[1]["session_id"] == "sess-A"
-
-    # Verify NULL session_id chunk was NOT backfilled
-    null_rows = conn.execute("SELECT * FROM chunk_sessions WHERE chunk_id = 3").fetchall()
-    assert len(null_rows) == 0
+    rows = conn.execute("SELECT source_uri, session_id FROM document_sessions ORDER BY source_uri").fetchall()
+    assert [tuple(r) for r in rows] == [("/tmp/a.md", "sess-A"), ("/tmp/b.md", "sess-A")]
 
 
 def test_migrate_normalize_source_uri(tmp_path):
@@ -398,6 +295,7 @@ def test_migrate_normalize_source_uri(tmp_path):
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
+    roll_back_v7(conn)  # the step runs before v7 moves the column it rewrites
 
     # Insert rows with Windows-style backslash paths
     conn.execute(
@@ -1015,30 +913,20 @@ def test_char_migrate_source_type_figure_preserves_rows_and_accepts_figure(tmp_p
 
     init_schema(conn)
 
-    # 'figure' is now an accepted source_type (CHECK was widened by the rebuild).
-    row = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'chunks'").fetchone()
-    assert "'figure'" in row[0]
-
     # Every pre-existing row survived, with column values intact.
-    r1 = conn.execute("SELECT * FROM chunks WHERE content_hash = 'old1'").fetchone()
+    r1 = conn.execute("SELECT * FROM passages WHERE content_hash = 'old1'").fetchone()
     assert r1["source_type"] == "pdf"
     assert r1["source_uri"] == "/p/a.pdf"
     assert r1["chunk_index"] == 3
-    assert r1["session_id"] == "sess-X"
+    assert conn.execute("SELECT source_uri, session_id FROM document_sessions").fetchall()[0][1] == "sess-X"
     assert r1["metadata"] == '{"k":1}'
     # chunk_strategy column was added by the rebuild with its default.
     assert r1["chunk_strategy"] == "mechanical"
     assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 2
 
     # A 'figure' row inserts cleanly post-migration.
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('fig1', 'figure caption', 'figure', '/p/fig.png', 0)"
-    )
+    add_chunk(conn, "figure caption", source_uri="/p/fig.png", source_type="figure")
     conn.commit()
-    assert (
-        conn.execute("SELECT source_type FROM chunks WHERE content_hash = 'fig1'").fetchone()["source_type"] == "figure"
-    )
 
     # The re-created INSERT trigger still mirrors content into the FTS index.
     hit = conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'caption'").fetchall()
@@ -1078,10 +966,10 @@ def test_char_migrate_source_type_figure_minimal_old_schema_no_optional_cols(tmp
 
     init_schema(conn)
 
-    r = conn.execute("SELECT * FROM chunks WHERE content_hash = 'veryold'").fetchone()
+    r = conn.execute("SELECT * FROM passages WHERE content_hash = 'veryold'").fetchone()
     assert r["source_type"] == "code"
     assert r["chunk_index"] == 11
-    assert r["session_id"] is None
+    assert conn.execute("SELECT COUNT(*) FROM document_sessions").fetchone()[0] == 0
     assert r["chunk_strategy"] == "mechanical"
 
 

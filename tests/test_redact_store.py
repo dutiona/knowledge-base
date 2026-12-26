@@ -151,7 +151,6 @@ QUERY_VALUE = "Xk9Lp2Rt5Yv8Bn1Cx4Df6Qw7Zz0Aa"
 def _raw_chunk(conn, content: str, *, uri: str = "/d/doc.md", metadata: str = "{}", index: int = 0) -> int:
     """A chunk as stored before #592: no redaction on the way in."""
     chunk_id = add_chunk(conn, content, source_uri=uri, chunk_index=index)
-    conn.execute("UPDATE chunks SET metadata = ? WHERE id = ?", (metadata, chunk_id))
     conn.execute("UPDATE chunk_occurrences SET metadata = ? WHERE chunk_id = ?", (metadata, chunk_id))
     return chunk_id
 
@@ -756,3 +755,4 @@ def test_two_uris_that_differ_by_userinfo_become_one_document(kb_conn, tmp_path,
     assert [tuple(r) for r in held] == [(clean, "a passage both revisions hold"), (clean, "a passage of the later one")]
     assert [tuple(r) for r in conn.execute("SELECT * FROM document_sessions")] == [(clean, "s1"), (clean, "s2")]
     conn.close()
+    assert not _windows(b"example-pass", 11) & _windows(_file_bytes(db), 11)

@@ -9,12 +9,14 @@ data-dir redirect (#391) and the embedding declaration (#569).
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -48,12 +50,10 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
 
 
 def roll_back_v7(conn: sqlite3.Connection) -> None:
-    """Take a v7 store back to v6."""
-    conn.execute("DROP VIEW IF EXISTS passages")
-    conn.execute("DROP TABLE IF EXISTS chunk_occurrences")
-    conn.execute("DROP TABLE IF EXISTS document_sessions")
-    conn.execute("UPDATE config SET value = '6' WHERE key = 'schema_version' AND value = '7'")
-    conn.commit()
+    """Take a v7 store back to v6 with the very SQL the README gives an operator."""
+    readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8")
+    (way_back,) = [block for block in re.findall(r"```sql\n(.*?)```", readme, re.S) if "DROP VIEW passages" in block]
+    conn.executescript(way_back)
 
 
 def add_chunk(

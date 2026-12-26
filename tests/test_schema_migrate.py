@@ -240,6 +240,7 @@ def test_normalize_source_uri_migration_still_works(tmp_path):
     db = tmp_path / "k.db"
     conn = get_connection(db)
     init_schema(conn)
+    roll_back_v7(conn)  # the step runs before v7 moves the column it rewrites
     conn.execute(
         "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
         r" VALUES ('h2', 'c', 'note', 'C:\a\b.md', 0)"
@@ -284,6 +285,10 @@ def _shape(conn: sqlite3.Connection) -> list[tuple]:
     return [(t, name, sql if name in v7 else None) for t, name, sql in objects] + [tuple(c) for c in columns]
 
 
+def _columns(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT name FROM pragma_table_info('chunks')")}
+
+
 def test_every_origin_converges_to_one_v7_shape(tmp_path):
     fresh = get_connection(tmp_path / "fresh.db")
     init_schema(fresh)
@@ -297,6 +302,7 @@ def test_every_origin_converges_to_one_v7_shape(tmp_path):
 
     assert {"chunk_occurrences", "document_sessions", "passages"} <= {name for _type, name, *_ in _shape(fresh)}
     assert _shape(fresh) == _shape(unversioned) == _shape(old)
+    assert _columns(fresh) == {"id", "content_hash", "content", "created_at"}
     assert [m.get_schema_version(conn) for conn in (fresh, unversioned, old)] == [7, 7, 7]
 
 
@@ -343,3 +349,38 @@ def test_v7_keeps_ids_vectors_full_text_and_sessions(tmp_path):
     assert [tuple(r) for r in sessions] == [("/d/a.pdf", "s1"), ("/d/b.md", "s1"), ("/d/b.md", "s2")]
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_the_way_back_keeps_ids_first_holders_and_the_query_log(tmp_path):
+    """The README's SQL gives back the v6 store, first holders only; `migrate` then takes it to v7 again."""
+    conn = _v6_store(tmp_path / "k.db")
+    per_chunk = (
+        "SELECT id, content_hash, content, source_type, source_uri, chunk_index, chunk_strategy,"
+        " coalesce(metadata, '{}'), created_at FROM chunks ORDER BY id"
+    )
+    before = [tuple(r) for r in conn.execute(per_chunk)]
+    m.migrate(conn, backup_dir=tmp_path / "backups")
+    conn = get_connection(tmp_path / "k.db")
+    conn.execute(
+        "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index)"
+        " VALUES (10, '/d/z.md', 'note', 9)"
+    )
+    later = add_chunk(conn, "stored after the upgrade", source_uri="/d/new.md")
+    conn.execute("INSERT INTO document_sessions VALUES ('/d/new.md', 's3')")
+    conn.execute("INSERT INTO query_log (query, top_k, mode, keyword_prefilter) VALUES ('opening', 10, 'fts', 0)")
+    conn.commit()
+
+    roll_back_v7(conn)
+
+    assert m.get_schema_version(conn) == 6
+    assert [tuple(r) for r in conn.execute(per_chunk)][:3] == before
+    assert conn.execute("SELECT source_uri FROM chunks WHERE id = ?", (later,)).fetchone()[0] == "/d/new.md"
+    sessions = conn.execute("SELECT chunk_id, session_id FROM chunk_sessions ORDER BY 1, 2").fetchall()
+    assert [tuple(r) for r in sessions] == [(10, "s1"), (20, "s1"), (30, "s1"), (30, "s2"), (later, "s3")]
+    assert [r[0] for r in conn.execute("SELECT query FROM query_log")] == ["opening"]
+    assert len(conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'passage OR upgrade'").fetchall()) == 4
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [7]
+    assert conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0] == 4
