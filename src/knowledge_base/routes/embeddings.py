@@ -164,14 +164,17 @@ def compare_spaces_tool(
 ) -> str:
     """Compare search results for a query across two embedding spaces.
 
-    Returns side-by-side results with overlap metrics and rank correlation.
+    Both spaces rank the chunks they both hold, without the folder boost. Returns side-by-side results with overlap
+    metrics, rank correlation and coverage (chunks each space has no vector for). ``uninformative`` is true, and the
+    overlap null, when nothing was compared.
 
     Args:
         query: Search query to compare.
         space_a: Name of the first embedding space.
         space_b: Name of the second embedding space.
         top_k: Number of results per space (default 10).
-        mode: Search mode - 'vec' (default for comparison), 'hybrid', or 'fts'.
+        mode: Search mode - 'vec' (default for comparison), 'hybrid', or 'fts'
+            (reads no embedding, so always uninformative).
     """
     conn = _get_conn()
     try:
@@ -191,7 +194,8 @@ def batch_compare_spaces_tool(
 ) -> str:
     """Batch-compare two embedding spaces with multiple queries.
 
-    Returns aggregated overlap, Jaccard, and rank correlation metrics.
+    Both spaces rank the chunks they both hold, without the folder boost. Returns aggregated overlap, Jaccard and rank
+    correlation metrics, and coverage. ``uninformative`` is true when nothing was compared.
 
     Args:
         space_a: Name of the first embedding space.
@@ -284,7 +288,9 @@ def benchmark_spaces_tool(
                     "jaccard": comparison["jaccard"],
                     "rank_correlation": comparison["rank_correlation"],
                 },
-                "warnings": comparison.get("warnings", []),
+                "uninformative": comparison["uninformative"],
+                "coverage": comparison["coverage"],
+                "warnings": comparison["warnings"],
             }
         )
 

@@ -947,11 +947,16 @@ Compare search results for a query across two embedding spaces. Returns side-by-
     "jaccard": 0.5385,
     "rank_correlation": 0.8214
   },
+  "uninformative": false,
+  "coverage": { "chunks": 1200, "compared": 1200, "missing_a": 0, "missing_b": 0 },
   "warnings": []
 }
 ```
 
-Emits a cross-strategy warning when the two spaces hold chunks of different strategies.
+Both spaces rank the chunks they both hold, without the folder boost. `coverage` counts the chunks of the store, those
+compared, and those each space has no vector for; a warning says when the two spaces hold different chunks.
+`uninformative` is `true`, and `overlap_at_k` and `jaccard` are `null`, when the spaces have no chunk in common or `mode`
+is `fts`, which reads no embedding.
 
 ### batch_compare_spaces_tool
 
@@ -981,9 +986,13 @@ Batch-compare two embedding spaces with multiple queries. Returns aggregated sta
     "max": 0.95,
     "valid_count": 4
   },
+  "uninformative": false,
+  "coverage": { "chunks": 1200, "compared": 1200, "missing_a": 0, "missing_b": 0 },
   "warnings": []
 }
 ```
+
+`uninformative`, `coverage` and `warnings` read as in `compare_spaces_tool`.
 
 ### benchmark_spaces_tool
 
@@ -1013,6 +1022,8 @@ Benchmark every non-deprecated space against a baseline: samples stored chunk te
       "chunk_count": 1200,
       "storage_ratio_vs_baseline": 0.5,
       "metrics": { "overlap_at_k": {}, "jaccard": {}, "rank_correlation": {} },
+      "uninformative": false,
+      "coverage": { "chunks": 1200, "compared": 1200, "missing_a": 0, "missing_b": 0 },
       "warnings": []
     }
   ]
