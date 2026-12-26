@@ -13,17 +13,30 @@ from pydantic import FailFast
 
 from .._conn import _get_conn
 from ..auth import calling_machine
-from ..db import co_occurrence_pairs, get_index_stats
+from ..db import co_occurrence_pairs, get_index_stats, space_query_instruction
 from ..embed_swap import get_embed_config, get_space
 from ..exceptions import KnowledgeBaseError
 from ..prediction_errors import detect_and_log, get_prediction_error_count
 from ..query_log import judge, log_search
 from ..search import KeywordSearchExpired, SearchTrace, search
-from ..settings import search_deadline
+from ..settings import IDENTITY_FIELDS, search_deadline
 from ..utils import DeadlineExceeded, egress_deadline
 from . import embedder_failure, tool
 
 mcp = FastMCP("search-routes")
+
+
+def _how_to_supply(space: dict) -> str:
+    """What a program needs to embed the query itself (#676); the JSON object ends the text, so it can be parsed."""
+    needs = {
+        "query_embedding_identity": {field: space[field] for field in IDENTITY_FIELDS},
+        "query_embedding_length": space["matryoshka_base_dim"] or space["dim"],
+        "query_instruction": space_query_instruction(space),
+    }
+    return (
+        "repeat the call with a query_embedding that a program running this space's own embedder computed (never make "
+        f"one up) for query_instruction followed by the query: {json.dumps(needs)}"
+    )
 
 
 @tool(mcp)
@@ -109,9 +122,8 @@ def search_index(
     except (httpx.HTTPError, DeadlineExceeded) as e:
         kind, retryable = embedder_failure(e)
         log(results=None, failure=kind)
-        raise ToolError(
-            f"{kind}; retry later, or search with mode='fts'" if retryable else f"{kind}; search with mode='fts'"
-        ) from e
+        assert trace.space is not None  # noqa: S101  # only the embedding raises these, in a resolved space
+        raise ToolError(f"{kind}; {'retry later, or ' if retryable else ''}{_how_to_supply(trace.space)}") from e
     except Exception as e:
         log(results=None, failure=type(e).__name__)
         raise

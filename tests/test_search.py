@@ -428,7 +428,7 @@ def test_an_embedder_failure_never_names_the_embedder(tmp_path, status, retry):
     init_schema(conn)
     with (
         patch("knowledge_base.routes.search._get_conn", return_value=conn),
-        patch("knowledge_base.routes.search.search", side_effect=embedder_error(status)),
+        patch("knowledge_base.search.embed_query", side_effect=embedder_error(status)),
         pytest.raises(ToolError) as raised,
     ):
         search_index("q")

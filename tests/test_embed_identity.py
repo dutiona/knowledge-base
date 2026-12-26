@@ -1012,3 +1012,38 @@ def test_a_supplied_vector_searches_a_named_space_only_with_that_spaces_identity
         found(_space_identity(conn))
     assert found(_space_identity(conn, space)) == ["some text"]
     assert http_requests == []
+
+
+@pytest.mark.parametrize(
+    ("change", "length", "instruction"),
+    [
+        ("query_instruction = NULL", TEST_EMBED_DIM, LITERAL),
+        ("query_instruction = ''", TEST_EMBED_DIM, ""),
+        ("matryoshka_base_dim = 2048", 2048, LITERAL),
+    ],
+    ids=["default instruction", "no instruction", "matryoshka"],
+)
+def test_an_outage_error_tells_a_program_all_it_needs(
+    change, length, instruction, tmp_path, monkeypatch, http_requests
+):
+    from knowledge_base.routes.search import search_index
+
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MODEL", QWEN)
+    if "matryoshka" in change:
+        monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_MATRYOSHKA_BASE_DIM", "2048")
+    http_requests.handlers["embedder.example.test"] = lambda _request: httpx.Response(503)
+    conn, _ = _drift_store(tmp_path, monkeypatch, named=False)
+    conn.execute(f"UPDATE embed_spaces SET {change}")  # noqa: S608  # literal cases
+    conn.commit()
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=conn):
+        with pytest.raises(ToolError, match="HTTP 503") as outage:
+            search_index("text")
+        text = str(outage.value)
+        needs = json.loads(text[text.index("{") :])
+        assert (needs["query_embedding_length"], needs["query_instruction"]) == (length, instruction)
+        vector = [1.0] + [0.0] * (needs["query_embedding_length"] - 1)
+        retried = search_index(
+            "text", query_embedding=vector, query_embedding_identity=needs["query_embedding_identity"]
+        )
+    assert [hit["content"] for hit in json.loads(retried)] == ["some text"]

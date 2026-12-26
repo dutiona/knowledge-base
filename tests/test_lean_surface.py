@@ -42,8 +42,9 @@ def test_search_fails_loudly_while_the_embedder_is_down(kb_http, stub_embedder):
     stub_embedder.down = 503
     result = _call(kb_http, "search_index", {"query": "attention"})
     assert result["isError"] is True
-    assert "HTTP 503" in _text(result)
+    assert "HTTP 503" in _text(result) and "retry later" in _text(result)
     assert not names_the_embedder(_text(result))
+    assert "fts" not in _text(result)  # a keyword search is the caller's own choice, never offered as a way out
 
     assert _call(kb_http, "search_index", {"query": "attention", "mode": "fts"})["isError"] is False
 
