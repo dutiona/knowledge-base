@@ -176,7 +176,10 @@ _deadline: ContextVar[float | None] = ContextVar("egress_deadline", default=None
 
 @contextmanager
 def egress_deadline(seconds: float) -> Iterator[None]:
-    """Bound every floored request made inside the block to *seconds* from now, at each socket operation (#588)."""
+    """Bound every floored or :func:`bound_by_deadline` request made inside the block to *seconds* from now (#588).
+
+    Each socket operation gets the time left when it starts.
+    """
     token = _deadline.set(monotonic() + seconds)
     try:
         yield
@@ -283,6 +286,18 @@ class _DeadlineBackend(httpcore.NetworkBackend):
 
     def sleep(self, seconds: float) -> None:
         self._backend.sleep(seconds)
+
+
+def bound_by_deadline(client: httpx.Client) -> httpx.Client:
+    """*client*, its direct connections bounded by the enclosing :func:`egress_deadline`; unchanged outside one (#675).
+
+    Only the pool's backend is replaced: a client built on another transport would drop the environment's proxies.
+    """
+    pool = getattr(client._transport, "_pool", None)
+    if not isinstance(pool, httpcore.ConnectionPool) or not hasattr(pool, "_network_backend"):
+        raise RuntimeError("httpx.Client no longer has a _pool with a _network_backend: no deadline can be installed")
+    pool._network_backend = _DeadlineBackend()
+    return client
 
 
 class _PinnedTransport(httpx.BaseTransport):

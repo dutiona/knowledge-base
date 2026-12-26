@@ -1,0 +1,225 @@
+"""One deadline over a whole search (#675).
+
+Over real loopback sockets: ``http_requests`` replaces exactly the layer the deadline bounds.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+import httpx
+import pytest
+
+from knowledge_base.embeddings import _TURNS, OllamaProvider, OpenAICompatProvider, _provider_cache, _Turns
+from knowledge_base.utils import DeadlineExceeded, bound_by_deadline, egress_deadline
+from tests.declared_env import TEST_EMBED_DIM
+
+#: How long a stalled request is held: far beyond every budget here, so a call that waits for it fails its test.
+_HOLD = 20
+
+
+class Embedder:
+    """An embedder on a loopback port that answers, stalls, or sends a byte every 50 ms, as ``mode`` says.
+
+    ``only`` limits a bad mode to the requests that hold that text, and ``gates`` hold one until their event.
+    A vector's first two components are the length of its text and 1, so a caller can tell its own answer.
+    """
+
+    def __init__(self) -> None:
+        self.mode = "answer"
+        self.only = ""
+        self.gates: dict[str, threading.Event] = {}
+        self.embedded: list[str] = []  # the inputs of the embedding requests, in arrival order
+        self.clients: list[int] = []  # the client port of every request
+        self.tunnels: list[str] = []  # the targets asked of it as a proxy
+        self._ended = threading.Event()
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def do_CONNECT(self) -> None:
+                outer.tunnels.append(self.path)
+                self.send_error(502)
+
+            def do_POST(self) -> None:
+                outer._serve(self)
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def _serve(self, request: BaseHTTPRequestHandler) -> None:
+        body = json.loads(request.rfile.read(int(request.headers["Content-Length"])))
+        self.clients.append(request.client_address[1])
+        texts = body.get("input", [body.get("content", "")])
+        vectors = [[float(len(text)), 1.0] + [0.0] * (TEST_EMBED_DIM - 2) for text in texts]
+        if request.path == "/tokenize":
+            answer: dict = {"tokens": [0] * 3}
+        else:
+            self.embedded += texts
+            answer = {"data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}
+            if request.path == "/api/embed":
+                answer = {"embeddings": vectors}
+        for text in texts:
+            if text in self.gates:
+                self.gates[text].wait(_HOLD)
+        mode = self.mode if any(self.only in text for text in texts) else "answer"
+        if mode == "stall":
+            self._ended.wait(_HOLD)
+            request.close_connection = True
+            return
+        raw = json.dumps(answer).encode()
+        request.send_response(200)
+        request.send_header("Content-Length", str(len(raw)))
+        request.end_headers()
+        if mode == "answer":
+            request.wfile.write(raw)
+            return
+        for byte in raw[: _HOLD * 20]:
+            if self._ended.wait(0.05):
+                break
+            request.wfile.write(bytes([byte]))
+        request.close_connection = True
+
+    def close(self) -> None:
+        self._ended.set()
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def start() -> Iterator[Callable[[], Embedder]]:
+    """Start an embedder; every one started ends with the test."""
+    started: list[Embedder] = []
+
+    def _start() -> Embedder:
+        started.append(Embedder())
+        return started[-1]
+
+    _provider_cache.clear()
+    _TURNS.clear()
+    yield _start
+    for embedder in started:
+        embedder.close()
+    _provider_cache.clear()
+    _TURNS.clear()
+
+
+def _provider(*embedders: Embedder, **options) -> OpenAICompatProvider:
+    first, *others = (e.url for e in embedders)
+    return OpenAICompatProvider(first, fallbacks=tuple(others), allow_loopback=True, **options)
+
+
+def _embed(provider, *texts: str) -> None:
+    """Embed *texts* and check that each got the answer to its own text."""
+    vectors = provider.embed(list(texts), "m", TEST_EMBED_DIM)
+    assert [round(v[0] / v[1]) for v in vectors] == [len(text) for text in texts]
+
+
+@contextmanager
+def _within(seconds: float) -> Iterator[None]:
+    started = time.monotonic()
+    yield
+    assert time.monotonic() - started < seconds
+
+
+def _until(condition: Callable[[], object]) -> None:
+    """Wait until *condition* holds; the test fails if it never does."""
+    end = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < end, "the condition never held"
+        time.sleep(0.005)
+
+
+# --- the embedder's sockets and queue ---
+
+
+@pytest.mark.parametrize("mode", ["stall", "drip"])
+@pytest.mark.parametrize("build", [_provider, lambda e: OllamaProvider(e.url)], ids=["openai_compat", "ollama"])
+def test_an_expired_call_closes_its_connection(start, build, mode):
+    """The answer it no longer waits for would otherwise reach the next call on that connection."""
+    embedder = start()
+    provider = build(embedder)
+    embedder.mode = mode
+    with _within(2), pytest.raises(DeadlineExceeded), egress_deadline(1):
+        provider.embed(["expired"], "m", TEST_EMBED_DIM)
+
+    embedder.mode = "answer"
+    _embed(provider, "a longer text")
+    assert embedder.clients[1] != embedder.clients[0]
+
+
+def test_a_queued_call_leaves_at_its_deadline():
+    turns = _Turns()
+    release, served = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with turns.turn():
+            release.wait(_HOLD)
+
+    def wait_without_a_deadline() -> None:
+        with turns.turn():
+            served.set()
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    _until(lambda: len(turns._queue) == 1)
+
+    def expire() -> None:
+        with pytest.raises(DeadlineExceeded), egress_deadline(0.5), turns.turn():
+            pytest.fail("the turn is still held")
+        expired.set()
+
+    expired = threading.Event()
+    threading.Thread(target=expire, daemon=True).start()
+    _until(lambda: len(turns._queue) == 2)
+    later = threading.Thread(target=wait_without_a_deadline, daemon=True)
+    later.start()
+    _until(lambda: len(turns._queue) == 3)
+
+    assert expired.wait(2)
+    assert len(turns._queue) == 2 and not served.is_set()
+    release.set()
+    assert served.wait(2)
+    later.join(2)
+    assert not turns._queue
+
+
+def test_calls_without_a_deadline_share_one_connection(start):
+    embedder = start()
+    provider = _provider(embedder)
+    _embed(provider, "one")
+    _embed(provider, "three")
+    assert embedder.clients[1] == embedder.clients[0]
+
+
+def test_an_embedder_is_still_reached_through_the_environment_proxy(start, monkeypatch):
+    proxy = start()
+    for name in ("https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", proxy.url)
+    with pytest.raises(httpx.ProxyError):  # the declared test host, which the floor lets through
+        OpenAICompatProvider("https://embedder.example.test").embed(["x"], "m")
+    assert proxy.tunnels == ["embedder.example.test:443"]
+
+
+@pytest.mark.parametrize("missing", ["httpx's pool", "httpcore's backend"])
+def test_a_client_the_deadline_cannot_reach_is_refused(missing):
+    client = httpx.Client()
+    transport: Any = client._transport
+    if missing == "httpx's pool":
+        del transport._pool
+    else:
+        del transport._pool._network_backend
+    with pytest.raises(RuntimeError, match="_pool"):
+        bound_by_deadline(client)

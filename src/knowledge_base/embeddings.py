@@ -30,7 +30,14 @@ import httpx
 from .exceptions import ValidationError
 from .redact import link_extents
 from .settings import VARIABLES, declared_embed_hosts
-from .utils import _resolve_api_key, _sanitize_url, validate_base_url
+from .utils import (
+    DeadlineExceeded,
+    _resolve_api_key,
+    _sanitize_url,
+    bound_by_deadline,
+    deadline_left,
+    validate_base_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -191,11 +198,8 @@ class OllamaProvider:
         results = []
         for i in range(0, len(texts), 32):
             batch = texts[i : i + 32]
-            resp = httpx.post(
-                f"{self._base_url}/api/embed",
-                json={"model": model, "input": batch},
-                timeout=120,
-            )
+            with bound_by_deadline(httpx.Client(timeout=120)) as client:
+                resp = client.post(f"{self._base_url}/api/embed", json={"model": model, "input": batch})
             resp.raise_for_status()
             data = resp.json()
             embeddings = data["embeddings"]
@@ -299,7 +303,8 @@ class _Turns:
     """One holder at a time, the others served in arrival order (#614).
 
     ``threading.Lock`` does not define which waiter proceeds on release; the queue makes it arrival order by
-    construction, so a waiter is never served after a later one, whatever the scheduler does.
+    construction, so a waiter is never served after a later one, whatever the scheduler does. A waiter under an
+    ``egress_deadline`` leaves the queue when it passes (#675).
     """
 
     def __init__(self) -> None:
@@ -312,7 +317,8 @@ class _Turns:
         try:
             with self._cv:
                 self._queue.append(me)
-                self._cv.wait_for(lambda: self._queue[0] is me)
+                if not self._cv.wait_for(lambda: self._queue[0] is me, timeout=deadline_left()):
+                    raise DeadlineExceeded
             yield
         finally:  # whatever raised, and wherever: the token leaves the queue, so it cannot block the next waiter
             with self._cv:
@@ -542,7 +548,7 @@ class OpenAICompatProvider:
         # otherwise pay a new connection, and its TLS handshake, per input.
         # A list gives up connecting after _CONNECT_TIMEOUT, so a black-holed URL fails over (#669); reads stay 120 s.
         timeout = httpx.Timeout(120, connect=_CONNECT_TIMEOUT) if fallbacks else httpx.Timeout(120)
-        self._http = httpx.Client(timeout=timeout, follow_redirects=False)
+        self._http = bound_by_deadline(httpx.Client(timeout=timeout, follow_redirects=False))
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
