@@ -142,8 +142,6 @@ cat >&2 <<'REMIND'
   │    (place between "In Progress" and "Done").                               │
   │ 2. Build the saved views/boards per the view-spec sheet in                 │
   │    docs/design/project-management.md (saved-views spec).                   │
-  │ 3. Create classic PAT (scopes: repo, project) →                            │
-  │    gh secret set KB_PROJECT_TOKEN -R OWNER/REPO                            │
   └────────────────────────────────────────────────────────────────────────────┘
 REMIND
 

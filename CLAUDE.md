@@ -156,14 +156,14 @@ e.g. `feat(search): query-type classifier`.
 > Deferral is **not** a priority — it is the **`Deferred`** value of the Project
 > **Phase** field (the parking lot). Phase is a field, never a label.
 
-**Projects** (auto-populated by `.github/workflows/add-to-project.yml`):
+**Projects** (new issues/PRs are not added automatically, #519):
 
 | Project                            | Contents                                          |
 | ---------------------------------- | ------------------------------------------------- |
 | KB — Main (#7)                     | every open issue/PR; fields Status/Priority/Phase |
 | KB — Critical Path to Phase 4 (#8) | manually curated gate + Phase-4 targets           |
-| KB — Bug & Security Triage (#9)    | auto: `type:bug` \|\| `type:security`             |
-| KB — Research & Eval (#10)         | auto: `type:research` \|\| `type:eval`            |
+| KB — Bug & Security Triage (#9)    | `type:bug` \|\| `type:security`                   |
+| KB — Research & Eval (#10)         | `type:research` \|\| `type:eval`                  |
 
 **Epics:** reserve `type:epic` + native sub-issues for large decomposable
 features (e.g. #107 code indexing, #124 build/serve). Roadmap _phase_ grouping
@@ -178,5 +178,4 @@ gh api graphql -f query="mutation { addSubIssue(input:{issueId:\"$PARENT\", subI
 > **Division of labour:** the `utils/scripts/` automate labels, project containers,
 > fields, and migration. Project **views/boards** and the built-in Status field's
 > **In Review** option are web-UI-only (`gh` has no `view-create`/`field-edit`) —
-> see `utils/scripts/README.md`. The auto-add workflow needs a `KB_PROJECT_TOKEN`
-> secret (classic PAT, `repo`+`project` scope).
+> see `utils/scripts/README.md`.

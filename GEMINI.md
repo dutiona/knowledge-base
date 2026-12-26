@@ -88,7 +88,8 @@ research · eval · security · epic · plan) and **one `area:`** (ingest · sea
 embeddings · extraction · vision · papers · db · mcp · infra · integration ·
 docs). Additive: `priority:{critical,high,medium,low}`, `severity:*` (super-qa
 only), `status:{blocked,needs-design}`, `super-qa`. Deferral = Project **Phase**
-field value `Deferred`, not a label. New issues/PRs auto-add to GitHub Projects.
+field value `Deferred`, not a label. New issues/PRs are not added
+to the GitHub Projects automatically (#519).
 Full scheme: `docs/design/project-management.md`; scripts in `utils/scripts/`.
 
 ## Deep-Dive Docs
