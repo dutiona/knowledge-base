@@ -7,6 +7,7 @@ for zero-downtime model migration, A/B comparison, and rollback.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import sqlite3
 import time
@@ -22,8 +23,15 @@ from .db import (
     space_table_name,
 )
 from .embeddings import Cuts, ProviderConfig, embed_with_cuts, get_provider, truncate_embedding
-from .exceptions import KnowledgeBaseError
-from .settings import IDENTITY_FIELDS, declared_identity, load_embed_settings, require_identity, serving_identity
+from .exceptions import EmbeddingModelMismatchError, KnowledgeBaseError, ValidationError
+from .settings import (
+    IDENTITY_FIELDS,
+    declared_identity,
+    identity_mismatch,
+    load_embed_settings,
+    require_identity,
+    serving_identity,
+)
 from .utils import loopback_opt_in
 
 logger = logging.getLogger(__name__)
@@ -91,6 +99,37 @@ def declared_provider_config(conn: sqlite3.Connection, space: Mapping[str, objec
         max_input_tokens=declared.max_input_tokens,
         batch_size=declared.batch_size,
     )
+
+
+def supplied_query_vector(
+    space: Mapping[str, Any], vector: list[float], identity: Mapping[str, object] | None
+) -> list[float]:
+    """A caller's own query embedding, ready to search *space* with, or a refusal (ADR-0015 §3, #676).
+
+    The declared *identity* must equal the space's; an omitted field equals only a recorded null. It is declared, not
+    proven: its length and, in an l2 space, its unit norm are all that *vector* itself can contradict. *vector* is the
+    embedder's own output, so a Matryoshka space takes it whole and cuts it here, as it does the server's.
+    """
+    identity = identity or {}
+    if not identity.keys() <= set(IDENTITY_FIELDS):  # a misspelled field would otherwise pass as an omitted one
+        raise ValidationError(f"query_embedding_identity takes only {', '.join(IDENTITY_FIELDS)}")
+    if fields := identity_mismatch({field: identity.get(field) for field in IDENTITY_FIELDS}, space):
+        clauses = ", ".join(f"{field} (the space records {space[field]!r})" for field in fields)
+        raise EmbeddingModelMismatchError(
+            f"query_embedding_identity does not match the space {space['name']!r}: it differs in {clauses}"
+        )
+    length = space["matryoshka_base_dim"] or space["dim"]
+    if len(vector) != length:
+        raise ValidationError(
+            f"query_embedding must be the {length} numbers this space's embedder returns, got {len(vector)}"
+        )
+    kept = vector[: space["dim"]]
+    whole, norm = math.hypot(*vector), math.hypot(*kept)
+    if not math.isfinite(whole) or norm == 0:
+        raise ValidationError("query_embedding must be finite and not zero")
+    if space["normalization"] == "l2" and abs(whole - 1) > 0.01:
+        raise ValidationError(f"query_embedding has norm {whole:.3g}; this space's embedder returns unit vectors")
+    return [x / norm for x in kept]
 
 
 # ---------------------------------------------------------------------------
