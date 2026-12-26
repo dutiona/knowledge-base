@@ -1081,6 +1081,27 @@ def test_rebase_paths_refuses_with_its_reason(tmp_path, capsys, monkeypatch, old
     assert _dump(db) == before
 
 
+@pytest.mark.parametrize("stamped", [True, False], ids=["older-schema", "unversioned"])
+def test_rebase_paths_refuses_a_store_it_would_first_migrate(tmp_path, capsys, stamped):
+    """A refusal must leave the file as it was: the command never bootstraps or migrates a store."""
+    import sqlite3
+
+    db = tmp_path / "k.db"
+    _bootstrap(db)
+    c = sqlite3.connect(db)
+    roll_back_v7(c)
+    if not stamped:
+        c.execute("DELETE FROM config WHERE key='schema_version'")
+    c.commit()
+    c.close()
+    before = db.read_bytes()
+
+    assert _exit_of(["--db", str(db), "rebase-paths", "/corpus/a", "/corpus/b"]) == 1
+
+    assert "run knowledge-base-ingest migrate" in json.loads(capsys.readouterr().err)["error"]
+    assert db.read_bytes() == before
+
+
 def test_rebase_paths_refuses_a_missing_database(tmp_path, capsys):
     db = tmp_path / "missing.db"
     assert _exit_of(["--db", str(db), "rebase-paths", "/corpus/a", "/corpus/b"]) == 1

@@ -214,11 +214,9 @@ def cmd_rebase_paths(args: argparse.Namespace) -> None:
     """Move every file name under one folder to another (#724); the store lock keeps the server stopped."""
     from .documents import rebase_paths
 
-    if not args.db.is_file():  # a mistyped path would otherwise be created
-        raise KnowledgeBaseError(f"no database at {args.db}")
+    _require_current_store(args.db)  # a refusal must leave the file as it was: no bootstrap, no migration
     conn = get_connection(args.db)  # it embeds nothing: no declaration needed
     try:
-        init_schema(conn)
         result = rebase_paths(conn, args.old, args.new)
     finally:
         conn.close()
