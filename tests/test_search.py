@@ -9,7 +9,7 @@ import pytest
 
 from knowledge_base.db import get_connection, init_schema, insert_chunk_vec, release_chunks
 from knowledge_base.embed_swap import create_space
-from knowledge_base.exceptions import ValidationError
+from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
 from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
@@ -624,14 +624,16 @@ def test_min_top_k_eligible_counts_the_chunks_a_running_leg_retrieves(graded_sto
 
 
 @pytest.mark.parametrize("mode", ["vec", "hybrid"])
-def test_min_top_k_eligible_with_a_zero_norm_query_embedding(graded_store, stub_document_embedder, mode):
-    """A zero-norm query embedding skips the vec leg, as before; hybrid still answers from the FTS leg."""
-    _, pdf = _graded(graded_store, WEAKER_PDF)
+def test_a_zero_norm_query_embedding_fails_the_search(graded_store, stub_document_embedder, mode):
+    """Never the keyword leg alone, though it has a hit; the trace keeps what that leg found."""
+    web, pdf = _graded(graded_store, WEAKER_PDF)
     stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [None for _ in texts]
+    trace = SearchTrace()
 
-    found = [r.chunk_id for r in search(graded_store, "attention", top_k=1, source_type="pdf", mode=mode)]
+    with pytest.raises(KnowledgeBaseError, match="returned no usable vector"):
+        search(graded_store, "attention", mode=mode, trace=trace)
 
-    assert found == ([] if mode == "vec" else [pdf])
+    assert (trace.fts, trace.vec) == (None if mode == "vec" else [web, pdf], None)
 
 
 # --- the trace a search leaves (#533) ---
@@ -645,14 +647,11 @@ def test_min_top_k_eligible_with_a_zero_norm_query_embedding(graded_store, stub_
         ("vec mode", "attention", "vec", None, [0, 1]),
         ("a leg that found nothing", "absentword", "fts", [], None),
         ("a blank query", " ", "hybrid", None, [0, 1]),
-        ("an unusable query embedding", "attention", "hybrid", [0, 2], None),
     ],
 )
 def test_the_trace_tells_what_each_leg_returned(graded_store, stub_document_embedder, case, query, mode, fts, vec):
     """Each leg's chunks, best first; ``None`` for a leg that did not run, never for one that found nothing."""
     ids = _graded(graded_store, [("web", "mechanical")] * 3, unmatched={1}, unvectored={2})
-    if case == "an unusable query embedding":
-        stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [None for _ in texts]
     trace = SearchTrace()
 
     search(graded_store, query, mode=mode, trace=trace)

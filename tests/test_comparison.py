@@ -14,6 +14,7 @@ from knowledge_base.comparison import (
 )
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.embed_swap import backfill_space, create_space
+from knowledge_base.exceptions import KnowledgeBaseError
 from tests.conftest import add_chunk
 
 DIM = 4
@@ -102,6 +103,20 @@ def test_compare_spaces_identical(mock_es, tmp_path):
     assert result["metrics"]["overlap_at_k"] == 1.0
     assert result["metrics"]["jaccard"] == 1.0
     assert result["warnings"] == []
+
+
+def test_a_comparison_without_a_query_vector_fails(tmp_path):
+    """Two spaces must not look alike because both answered with the same keyword hits."""
+    conn = _setup(tmp_path)
+    _add_chunk(conn, "chunk content", index=0)
+    _create_and_backfill(conn, "space_a")
+    _create_and_backfill(conn, "space_b")
+
+    with (
+        patch("knowledge_base.search.embed_query", return_value=None),
+        pytest.raises(KnowledgeBaseError, match="returned no usable vector"),
+    ):
+        compare_spaces(conn, "chunk", "space_a", "space_b", top_k=5, mode="hybrid")
 
 
 @patch("knowledge_base.search.embed_query", side_effect=_fake_embed_single)

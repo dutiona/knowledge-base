@@ -258,7 +258,7 @@ another write holds the database, the search is served all the same and the serv
 | The row shows | It means |
 | --- | --- |
 | `failure` is set | An outage: nobody got an answer |
-| `vec_chunk_ids` is NULL in `hybrid` or `vec` mode, without a `failure` | The query embedding was unusable: no semantic search ran |
+| `vec_chunk_ids` is NULL in `hybrid` or `vec` mode, without a `failure` | A row older than #676: the embedder returned a zero vector and no semantic search ran. Such a search now fails |
 | `fts_chunk_ids` is NULL in `hybrid` or `fts` mode, without a `failure` | The query was blank, or `keyword_prefilter` stripped every word |
 | The answering chunk is in a leg's candidates, not in `result_chunk_ids` | It was found, then ranked out (`reranked` 0: the reranker had failed) |
 | A filter is set, and the answering chunk has another value | The filter removed it |

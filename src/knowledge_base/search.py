@@ -16,7 +16,7 @@ from .db import (
 )
 from .embed_swap import declared_provider_config, get_space, supplied_query_vector
 from .embeddings import embed_query, truncate_embedding
-from .exceptions import ValidationError
+from .exceptions import KnowledgeBaseError, ValidationError
 from .keywords import build_fts_query, compile_fts_query, extract_keywords
 from .utils import DeadlineExceeded, deadline_left
 from .utils import serialize_f32 as _serialize_f32
@@ -282,11 +282,10 @@ def search(
 
     Stages: each leg returns at most ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
     eligible ``(chunk_id, raw score)`` pairs, best first. A chunk is eligible for a leg when it passes the filters
-    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space (when the vec leg
-    runs, i.e. the query embedding is usable). Fusion and the folder boost keep every candidate; the reranker scores
-    the first ``rerank_top_n``; ``top_k`` is cut last, from the chunks of the ranked pool that still exist. Fewer
-    than ``top_k`` hits come back only when fewer eligible chunks are retrievable, or when chunks deleted during the
-    query exhaust the pool itself.
+    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space. Fusion and the
+    folder boost keep every candidate; the reranker scores the first ``rerank_top_n``; ``top_k`` is cut last, from the
+    chunks of the ranked pool that still exist. Fewer than ``top_k`` hits come back only when fewer eligible chunks are
+    retrievable, or when chunks deleted during the query exhaust the pool itself.
 
     Args:
         conn: Open SQLite connection to the knowledge-base DB.
@@ -329,6 +328,8 @@ def search(
         ValidationError: If mode, source_type, or chunk_strategy are invalid,
             top_k or rerank_top_n is not in [1, MAX_TOP_K], or the query
             embedding is not one the space's embedder returns.
+        KnowledgeBaseError: If the space's embedder returned no usable vector:
+            never the keyword leg's hits alone.
         EmbeddingModelMismatchError: If the query embedding's identity is not
             the space's, or the declared endpoint cannot serve the space.
         sqlite3.OperationalError: If the full-text index is unusable (for
@@ -388,9 +389,10 @@ def search(
             )
             if query_embedding is not None and base_dim:
                 query_embedding = truncate_embedding(query_embedding, queried["dim"])
-        if query_embedding is not None:
-            vec_results = _vec_search(conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy)
-            trace.vec = [cid for cid, _ in vec_results]
+            if query_embedding is None:
+                raise KnowledgeBaseError("the embedding service returned no usable vector for this query")
+        vec_results = _vec_search(conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy)
+        trace.vec = [cid for cid, _ in vec_results]
 
     # Merge
     if mode == "hybrid" and fts_results and vec_results:
