@@ -284,15 +284,17 @@ def _cpu_seconds(run, text: str) -> float:
     return time.process_time() - started
 
 
-def _assert_linear(run, make, *, small: int = _SMALL) -> None:
+def _assert_linear(run, make, *, small: int = _SMALL, runs: int = 1) -> None:
     """Assert *run* over *make*'s shape grows about linearly: t(2N)/t(N) < ``_MAX_GROWTH``.
 
     A ratio of the same work at two sizes is a property of the algorithm; the absolute bound this replaces was a
     property of the runner (8.2 s against 6 s on a shared runner, #664). CPU time keeps a noisy neighbour's
-    descheduling out, and each shape is built outside the clock.
+    descheduling out, and each shape is built outside the clock. A shape read in a few milliseconds needs the fastest
+    of several *runs*: one run of it measures the machine's load as much as the work.
     """
-    t_small = _cpu_seconds(run, make(small))
-    t_large = _cpu_seconds(run, make(small * 2))
+    short, long = make(small), make(small * 2)
+    pairs = [(_cpu_seconds(run, short), _cpu_seconds(run, long)) for _ in range(runs)]
+    t_small, t_large = (min(times) for times in zip(*pairs, strict=True))
     ratio = t_large / max(t_small, 1e-6)
     assert ratio < _MAX_GROWTH, f"t(2N)/t(N) = {ratio:.2f} at N = {small} bytes: a linear pass doubles"
 
@@ -313,8 +315,11 @@ def test_redaction_is_linear_on_hostile_input(make):
 
 
 def test_quoted_text_is_read_in_linear_time():
-    """A log line is a caller's text: a run of backslashes once cost its square, 8.5 s for 20,000 (#742)."""
-    _assert_linear(scrub_quoted, lambda n: "\\" * n + " not found", small=2**14)
+    """A log line is a caller's text: a run of backslashes once cost its square, 8.5 s for 20,000 (#742).
+
+    The size stays small because the old pattern needs a hundred times longer, so the fastest of 20 runs counts.
+    """
+    _assert_linear(scrub_quoted, lambda n: "\\" * n + " not found", small=2**11, runs=20)
 
 
 def test_the_linearity_check_rejects_a_quadratic_shape():
