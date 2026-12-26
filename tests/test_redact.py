@@ -27,7 +27,7 @@ import pytest
 from knowledge_base.redact import TOKEN_SHAPE, redact, redact_json, scrub
 
 FIXTURE = Path(__file__).parent / "fixtures" / "redaction-cases.jsonl"
-FIXTURE_SHA256 = "1821f0c497c6c817b4d9898691b2059ec257a254e64a106a2e43d635c06c90c2"
+FIXTURE_SHA256 = "6deffd4aa5dd497ae4c6eb12f805227930cd1e6fd5904617bcab146d7b7a5d51"
 _LINES = FIXTURE.read_text(encoding="utf-8").split("\n")
 HEADER = json.loads(_LINES[0])
 STORED = [json.loads(line) for line in _LINES[1:] if line]
@@ -264,6 +264,7 @@ _HOSTILE = {  # the hostile shapes, each a builder of n bytes; the ids are the c
     "interleaved": lambda n: ("me_" + "0" * 32 + " Ab3dE5fG7hI9jK1lM2nO ") * (n // 57),
     "assignment-run": lambda n: "password=" * (n // 9),
     "open-quotes": lambda n: 'password="' * (n // 10),
+    "escape-run": lambda n: 'password="' + "\\" * n + "x",
     "one-long-name": lambda n: "a-" * (n // 2) + "password: hunter2",
 }
 

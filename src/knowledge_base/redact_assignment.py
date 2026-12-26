@@ -75,11 +75,11 @@ _BLANKS = "[ \t\u00a0\u202f]*+"
 _SEPARATOR = regex.compile(rf"([\\\"'`*\]]*+)({_BLANKS})(:=|=>|=(?!=)|:(?!:)|(?!==|::))")
 #: Markdown's ``**Password:** value``, blanks, then an opening quote and its escapes.
 _OPENING = regex.compile(rf"(?:\*\*(?=[ \t]))?{_BLANKS}(\\*+)([\"'`]?)")
-_UNQUOTED = regex.compile(rf"[^\p{{White_Space}}\"'`\\]{{0,{_MAX_SCAN}}}+")
+_UNQUOTED = regex.compile(rf"[^\p{{White_Space}}\"'`\\]{{0,{_MAX_SCAN + 1}}}+")
 _DELIMITER = regex.compile("[,;&|]")
 #: The next assignment of a list, ``name=`` or ``User Id:``, read in the 40 characters after a delimiter.
 _ASSIGNMENT = regex.compile(r"[ \t]*+[A-Za-z_][A-Za-z0-9_\-. ]*+[=:]")
-_CLOSING = regex.compile(r"\\*+[\"'`\n]")
+_CLOSING = regex.compile(r"(?<!\\)\\*+[\"'`\n]")
 
 _WHITE_SPACE = regex.compile(r"\p{White_Space}")
 _ESCAPED_WHITE_SPACE = regex.compile(r"\\[nrt]")
@@ -88,7 +88,7 @@ _LETTERS = regex.compile(r"(?:[A-Za-z]|[^\x00-\x7f\p{White_Space}])++")
 _DIGIT = regex.compile("[0-9]")
 _DIGITS = regex.compile("[0-9]+")
 _SYMBOL = regex.compile(r"[!@#$%^&*+?~]")
-_REFERENCE = regex.compile(r"[$%<{\[(/]|\.\.?/|~/|[A-Za-z]*+://|[a-z]{2,}+:\P{White_Space}")
+_REFERENCE = regex.compile(r"[$%<{\[(/]|\.\.?/|~/|[A-Za-z][A-Za-z0-9+.\-]*+://|[a-z]{2,}+:\P{White_Space}")
 _HEAD = regex.compile("[a-z0-9-]*")
 _IDENTIFIER = regex.compile("(?=[A-Za-z0-9]*_)[A-Za-z0-9_]+")
 #: Lower-case words with at most three digits at their ends, joined: ``auth-token-2``, ``color.accent.500``.
@@ -100,7 +100,7 @@ def detect(text: str) -> list[tuple[int, int]]:
     found: list[tuple[int, int]] = []
     for run in _NAME.finditer(text):
         start, end = run.span()
-        if (found and start < found[-1][1]) or text.endswith("[REDACTED:", 0, start):
+        if found and start < found[-1][1]:
             continue
         name = _classify(text, start, end)
         if name is None:
@@ -121,7 +121,9 @@ def is_secret_member(key: str, value: str) -> bool:
 
 
 def _classify(text: str, start: int, end: int) -> _Name | None:
-    """The name ``text[start:end]``, read by its last word."""
+    """The name ``text[start:end]``, read by its last word; a placeholder's rule is no name."""
+    if text.endswith("[REDACTED:", 0, start):
+        return None
     words = [w.translate(_ASCII_LOWER) for w in _WORD.findall(text, start, end)]
     while words and _DIGIT.match(words[-1]):
         words.pop()
@@ -172,6 +174,8 @@ def _value(text: str, start: int, end: int) -> tuple[int, int, _Form] | None:
         and opening.start(1) == separator.end()
         and not any("a" <= c <= "z" for c in text[start:end])
     )
+    if quote not in ("'", '"') and ('"' in closers or "'" in closers):
+        return None  # `"password": 864000`: JSON, where only a string is text
     if quote:
         first = opening.end()
         last = _closing_quote(text, first, quote, len(escapes))
@@ -179,30 +183,37 @@ def _value(text: str, start: int, end: int) -> tuple[int, int, _Form] | None:
         if last is None or (env and not quoted):  # after an environment name, a command's output
             return None
         return first, last, _Form(env=env, quoted=quoted)
-    if '"' in closers or "'" in closers:
-        return None  # `"password": 864000`: JSON, where only a string is text
     first = opening.start(1)
-    return first, _unquoted_end(text, first), _Form(env=env, flag=flag)
+    last = _unquoted_end(text, first)
+    return None if last is None else (first, last, _Form(env=env, flag=flag))
 
 
 def _closing_quote(text: str, first: int, quote: str, escapes: int) -> int | None:
-    """The start of the closing quote's escape: the same quote after as many backslashes."""
+    """The start of the closing quote's escape: the same quote after as many backslashes.
+
+    The value may end in backslashes of its own, which that level of quoting doubles.
+    """
     for mark in _CLOSING.finditer(text, first, first + _MAX_SCAN + escapes):
         if mark[0][-1] == "\n":
             return None
-        if mark[0][-1] == quote and len(mark[0]) == escapes + 1:
-            return mark.start()
+        if mark[0][-1] == quote and (len(mark[0]) - 1) % (2 * (escapes + 1)) == escapes:
+            return mark.end() - 1 - escapes
     return None
 
 
-def _unquoted_end(text: str, first: int) -> int:
-    """Where an unquoted value ends: at white space, a quote or a backslash, or before the next assignment."""
+def _unquoted_end(text: str, first: int) -> int | None:
+    """Where an unquoted value ends: at white space, a quote or a backslash, or before the next assignment.
+
+    A run longer than the scan is no value.
+    """
     run = _UNQUOTED.match(text, first)
     last = run.end() if run else first
     for mark in _DELIMITER.finditer(text, first, last):
         if _ASSIGNMENT.match(text, mark.end(), mark.end() + 40):
             last = mark.start()
             break
+    if last - first > _MAX_SCAN:
+        return None
     return first + len(text[first:last].rstrip(",;.:)}]*>|"))
 
 
