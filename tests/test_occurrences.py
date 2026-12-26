@@ -313,7 +313,13 @@ def test_an_unchanged_reingest_keeps_ids_conclusions_and_figures(store, stub_doc
         update_folder_summary(store, path.parent.as_posix())  # the figure changed it
         stub_document_embedder.clear()
 
-        assert reingest_file(store, path) == {"file": uri, "chunks_deleted": 0, "chunks_added": 0}
+        assert reingest_file(store, path) == {
+            "file": uri,
+            "chunks_deleted": 0,
+            "chunks_added": 0,
+            "passages": 1,
+            "damaged_passages": 0,
+        }
 
     assert _ids(store, uri) == before
     assert stub_document_embedder == []
