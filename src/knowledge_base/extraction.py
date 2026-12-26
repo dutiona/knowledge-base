@@ -1139,7 +1139,7 @@ def _extract_map_reduce(
 def estimate_extraction_time(conn: sqlite3.Connection, paper_id: int) -> dict:
     """Estimate extraction time for a paper without running it.
 
-    Returns dict with total_chars, chunk_count, estimated_seconds, is_long.
+    Returns dict with total_chars, chunk_count, estimated_seconds, is_long and chunks, the paper's chunks.
     Raises NotFoundError when the paper or its chunks are not found.
     """
     paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -1164,7 +1164,6 @@ def estimate_extraction_time(conn: sqlite3.Connection, paper_id: int) -> dict:
 def extract_structure(
     conn: sqlite3.Connection,
     paper_id: int,
-    confirmed: bool = False,
     on_progress: Callable[[str], None] | None = None,
     *,
     max_workers: int = 1,
@@ -1176,7 +1175,9 @@ def extract_structure(
     For long documents, uses map-reduce with entity resolution.
     The caller (tool layer) is responsible for ETA confirmation flow.
 
-    ``max_workers`` controls concurrent LLM calls in the map phase (default 1).
+    ``max_workers`` controls concurrent LLM calls in the map phase (default 1), and ``on_progress`` receives a line of
+    text at each of its steps. Returns the counts of what was stored; a long document's hold those of its chunks, the
+    errors and the time taken too.
     """
     paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
     if not paper:

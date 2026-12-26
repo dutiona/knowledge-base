@@ -30,6 +30,18 @@ def test_validate_bib_path_rejects_bad_extension(tmp_path, monkeypatch):
         _validate_bib_path(str(tmp_path / "evil.txt"))
 
 
+def test_validate_bib_path_rejects_a_path_outside_home_and_cwd(tmp_path, monkeypatch):
+    """A link inside the home that points out of it counts as outside."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "link").symlink_to(tmp_path)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    monkeypatch.chdir(home)
+    for path in (tmp_path / "refs.bib", home / ".." / "refs.bib", home / "link" / "refs.bib"):
+        with pytest.raises(ValueError, match="under home"):
+            _validate_bib_path(str(path))
+
+
 # --- export_bibtex_tool uses validated path ---
 
 

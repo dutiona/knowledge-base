@@ -5,8 +5,7 @@ These exercise the *server-only* logic of each tool wrapper in
 rich branching in ``extract_structure_tool`` — NOT the LLM/extraction
 internals (those live in ``tests/test_extraction.py``).
 
-``extract_figures_tool`` already has wrapper tests in ``tests/test_vision.py``
-and is deliberately not retested here.
+Most wrapper tests of ``extract_figures_tool`` are in ``tests/test_vision.py``.
 
 Patching strategy:
 * ``_get_conn`` is patched at the route module so wrappers use the test DB.
@@ -32,6 +31,7 @@ from knowledge_base.routes.extraction import (
     configure_llm_tool,
     configure_omniparser_tool,
     configure_vision_tool,
+    extract_figures_tool,
     extract_structure_tool,
     get_entities_tool,
     record_dataset_tool,
@@ -276,7 +276,7 @@ def test_extract_structure_tool_estimate_raises_maps_error(kb_conn):
 def test_extract_structure_tool_short_doc_passthrough(kb_conn):
     """Short doc: extract_structure result passes straight through as JSON.
 
-    Asserts the wrapper forwards confirmed=True and the prefetched chunks.
+    Asserts the wrapper forwards the prefetched chunks.
     """
     est = {
         "total_chars": 100,
@@ -299,9 +299,8 @@ def test_extract_structure_tool_short_doc_passthrough(kb_conn):
         result = json.loads(extract_structure_tool(paper_id=7, confirmed=False, max_workers=3))
 
     assert result == extracted
-    # Short-doc path always runs inline with confirmed=True and prefetched chunks.
+    # Short-doc path always runs inline with the prefetched chunks.
     _, kwargs = mock_extract.call_args
-    assert kwargs["confirmed"] is True
     assert kwargs["max_workers"] == 3
     assert kwargs["_prefetched_chunks"] == est["chunks"]
 
@@ -435,6 +434,17 @@ def test_extract_structure_tool_long_doc_confirmed_single_worker_params_none(kb_
     args, kwargs = mock_submit.call_args
     passed_params = kwargs.get("params", args[3] if len(args) > 3 else None)
     assert passed_params is None
+
+
+def test_extract_figures_tool_asks_before_a_long_run(kb_conn):
+    estimate = {"extracted_images": 40, "vector_pages": 1, "estimated_seconds": 121}
+    with (
+        patch(f"{ROUTE}._get_conn", return_value=kb_conn),
+        patch(f"{ROUTE}.estimate_figures_time", return_value=estimate),
+    ):
+        assert json.loads(extract_figures_tool(paper_id=7)) == {"confirm_required": True, **estimate}
+
+    assert kb_conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
 
 
 def test_extract_figures_tool_with_vision_off_submits_no_job(kb_conn, monkeypatch):

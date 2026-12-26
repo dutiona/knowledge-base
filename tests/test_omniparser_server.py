@@ -2,9 +2,12 @@
 
 import base64
 import json
+import subprocess
+import sys
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
+from knowledge_base import _omniparser_server
 from knowledge_base._omniparser_server import OmniParserHandler, _MAX_BODY_BYTES
 
 
@@ -138,3 +141,17 @@ class TestParseEndpoint:
         handler.wfile.seek(0)
         response = handler.wfile.read().decode()
         assert "404" in response
+
+
+def test_the_server_stops_when_asked(tmp_path):
+    """Its handler runs on the thread that serves, where ``shutdown()`` would wait for itself."""
+    argv = [sys.executable, str(_omniparser_server.__file__), "--port", "0", "--omniparser-path", str(tmp_path)]
+    server = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)  # noqa: S603  # trusted argv
+    try:
+        assert server.stdout is not None
+        assert b"OMNIPARSER_READY" in server.stdout.readline()
+        server.terminate()
+        assert server.wait(timeout=5) == 0
+    finally:
+        server.kill()
+        server.wait()

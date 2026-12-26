@@ -3,6 +3,7 @@
 import shutil
 import sqlite3
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -1347,6 +1348,13 @@ def test_char_bootstrap_idempotent_second_call_is_noop(tmp_path):
     assert after == 1
     now = dict(conn.execute("SELECT * FROM embed_spaces WHERE name = 'default'").fetchone())
     assert now == orig
+
+
+def test_get_index_stats_of_a_database_without_a_file():
+    conn = get_connection(Path(":memory:"))
+    init_schema(conn)
+    stats = get_index_stats(conn)
+    assert (stats["db_path"], stats["db_size_bytes"]) == ("", 0)
 
 
 def test_get_index_stats_counts_and_structure(tmp_path):

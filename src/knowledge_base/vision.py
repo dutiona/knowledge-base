@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import select
 import sqlite3
 import subprocess
 import tempfile
@@ -143,7 +144,9 @@ def configure_vision(
     model: str | None = None,
     base_url: str | None = None,
 ) -> dict:
-    """Configure vision model settings. Refuses while vision is off.
+    """Configure vision model settings and return them; without an argument, only return them.
+
+    Refuses while vision is off.
 
     A ``base_url`` keeps the SSRF floor (loopback only with ``allow_loopback_base_url``) and is
     checked before anything is written; ``""`` clears it, back to the auto-detected Ollama.
@@ -410,13 +413,18 @@ def _shutdown_omniparser_server() -> None:
     proc = _omniparser_process
     if proc is not None and proc.poll() is None:
         logger.info("Shutting down OmniParser server (PID %d)", proc.pid)
-        proc.terminate()
-        try:
-            proc.wait(timeout=_OMNIPARSER_SHUTDOWN_WAIT)
-        except subprocess.TimeoutExpired:
-            logger.warning("OmniParser server did not exit, sending SIGKILL")
-            proc.kill()
+        _stop_omniparser_server(proc)
         _omniparser_process = None
+
+
+def _stop_omniparser_server(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=_OMNIPARSER_SHUTDOWN_WAIT)
+    except subprocess.TimeoutExpired:
+        logger.warning("OmniParser server did not exit, sending SIGKILL")
+        proc.kill()
+        proc.wait()
 
 
 def _ensure_omniparser_server(omniparser_path: str, port: int) -> str | None:
@@ -479,38 +487,22 @@ def _ensure_omniparser_server(omniparser_path: str, port: int) -> str | None:
             logger.warning("Failed to start OmniParser server: %s", exc)
             return None
 
-        # Wait for readiness sentinel, polling for early exit
+        # Wait for the readiness line, to its end: the server writes the newline apart, and dies if the pipe is closed
+        # before it. The end of the output is an early exit.
         deadline = time.monotonic() + _OMNIPARSER_STARTUP_DEADLINE
-        ready = False
         assert proc.stdout is not None  # noqa: S101  # internal invariant: Popen(stdout=PIPE) guarantees non-None
-        while time.monotonic() < deadline:
-            # Check if process died
-            if proc.poll() is not None:
-                logger.warning(
-                    "OmniParser server exited early with code %d",
-                    proc.returncode,
-                )
+        said = b""
+        while not re.search(_READY_SENTINEL.encode() + rb".*\n", said):
+            left = deadline - time.monotonic()
+            # Waits for output first, since a read alone would outlast the deadline while the server says nothing.
+            readable = left > 0 and select.select([proc.stdout], [], [], left)[0]
+            chunk = os.read(proc.stdout.fileno(), 4096) if readable else b""
+            if not chunk:
+                why = "exited early" if readable else f"did not become ready within {_OMNIPARSER_STARTUP_DEADLINE}s"
+                _stop_omniparser_server(proc)
+                logger.warning("OmniParser server %s (exit code %s)", why, proc.returncode)
                 return None
-
-            # Read a line with timeout enforcement via poll + readline.
-            # readline() on PIPE is blocking, but process.poll() above
-            # catches early death, and PYTHONUNBUFFERED ensures prompt
-            # output.  We break the wait into short poll() intervals.
-            line = proc.stdout.readline()
-            if line and _READY_SENTINEL in line.decode(errors="replace"):
-                ready = True
-                break
-            if not line:
-                # No data yet — brief sleep before retrying
-                time.sleep(0.5)
-
-        if not ready:
-            logger.warning(
-                "OmniParser server did not become ready within %ds",
-                _OMNIPARSER_STARTUP_DEADLINE,
-            )
-            proc.terminate()
-            return None
+            said += chunk
 
         # Close stdout pipe to prevent fill
         proc.stdout.close()
@@ -1021,9 +1013,7 @@ Rules:
 - Return [] if the image contains no meaningful visual content"""
 
 
-# Backward-compatible aliases for no-caption calls
 _VISION_PROMPT = _build_page_vision_prompt()
-_FIGURE_VISION_PROMPT = _build_figure_vision_prompt()
 
 
 def _vision_call(
@@ -2151,6 +2141,8 @@ def extract_figures(
 
     Thread-safe architecture: all SQLite access happens on the main thread.
     Vision API calls are dispatched to a thread pool.
+
+    *pages* are 0-based, where the tool takes them from 1.
 
     Raises ``ExtractionError`` when every vision call failed (#699); ``_pages_to_keep`` says which figures stay.
     """

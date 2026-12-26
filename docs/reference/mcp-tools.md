@@ -603,10 +603,11 @@ Extract methods, datasets, and metrics from a paper using LLM ({term}`map-reduce
 
 For short papers, runs inline. For long papers (>2 min estimated), returns a warning with ETA -- call again with `confirmed=True` to queue a background job.
 
-| Parameter   | Type   | Required | Default | Description                                           |
-| ----------- | ------ | -------- | ------- | ----------------------------------------------------- |
-| `paper_id`  | `int`  | yes      | --      | Paper ID to extract structure from                    |
-| `confirmed` | `bool` | no       | `False` | Set `True` to skip the ETA warning for long documents |
+| Parameter     | Type   | Required | Default | Description                                                                  |
+| ------------- | ------ | -------- | ------- | ---------------------------------------------------------------------------- |
+| `paper_id`    | `int`  | yes      | --      | Paper ID to extract structure from                                           |
+| `confirmed`   | `bool` | no       | `False` | Set `True` to skip the ETA warning for long documents                        |
+| `max_workers` | `int`  | no       | `1`     | Concurrent LLM calls for a long document, as many as your server can take    |
 
 **Returns (short document):** Extraction results inline. A failed inline extraction raises a `ToolError` whose JSON
 carries the failure class and, for an HTTP failure, its status (`LLM extraction failed: HTTPStatusError (HTTP 503)`);

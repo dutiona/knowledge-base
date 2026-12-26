@@ -161,7 +161,7 @@ def test_progress_callback_updates_row(tmp_path):
     conn, db_path = _setup(tmp_path)
     paper_id = _make_paper(conn)
 
-    def fake_extract(conn_, paper_id_, confirmed=False, on_progress=None, **kwargs):
+    def fake_extract(conn_, paper_id_, on_progress=None, **kwargs):
         if on_progress:
             # Simulate chunk progress — every 5th gets written
             for i in range(10):
@@ -195,7 +195,7 @@ def test_sequential_processing(tmp_path):
 
     call_order = []
 
-    def fake_extract(conn_, paper_id_, confirmed=False, on_progress=None, **kwargs):
+    def fake_extract(conn_, paper_id_, on_progress=None, **kwargs):
         call_order.append(len(call_order))
         time.sleep(0.05)
         return {"methods_added": 0}
@@ -308,7 +308,7 @@ def _run_once(tmp_path, fake):
 def test_a_job_s_uncommitted_writes_land_only_with_its_completion(tmp_path, outcome, progress):
     from knowledge_base.exceptions import ExtractionError
 
-    def fake(conn_, paper_id_, confirmed=False, *, on_progress, **kwargs):
+    def fake(conn_, paper_id_, *, on_progress, **kwargs):
         conn_.execute("INSERT INTO methods (name, paper_id) VALUES ('leak', ?)", (paper_id_,))
         if progress:
             on_progress("storing results...")
@@ -353,7 +353,7 @@ def test_a_job_whose_entity_resolution_failed_is_failed(tmp_path, answer):
 
 
 def test_a_failed_job_keeps_the_unit_it_committed_itself(tmp_path):
-    def fake(conn_, paper_id_, confirmed=False, on_progress=None, **kwargs):
+    def fake(conn_, paper_id_, on_progress=None, **kwargs):
         conn_.execute("INSERT INTO methods (name, paper_id) VALUES ('kept', ?)", (paper_id_,))
         conn_.commit()
         conn_.execute("INSERT INTO methods (name, paper_id) VALUES ('leak', ?)", (paper_id_,))
@@ -367,7 +367,7 @@ def test_a_failed_job_keeps_the_unit_it_committed_itself(tmp_path):
 def test_progress_is_visible_while_its_job_runs(tmp_path):
     seen = []
 
-    def fake(conn_, paper_id_, confirmed=False, *, on_progress, **kwargs):
+    def fake(conn_, paper_id_, *, on_progress, **kwargs):
         on_progress("resolving entities...")
         other = get_connection(Path(conn_.execute("PRAGMA database_list").fetchone()["file"]))
         try:
@@ -400,7 +400,7 @@ def test_a_failed_job_stores_no_endpoint_and_no_header_value(tmp_path, caplog, f
 
     key = secrets.token_hex(16)
 
-    def fake(conn_, paper_id_, confirmed=False, *, on_progress, **kwargs):
+    def fake(conn_, paper_id_, *, on_progress, **kwargs):
         if failure == "status":
             raise _llm_status_error()
         # h11's own shape: the refused header value is quoted in the message
@@ -426,7 +426,7 @@ def test_a_request_floor_failure_stores_no_host_in_the_job(tmp_path, caplog, fak
 
     from knowledge_base.llm import _llm_call
 
-    def fake(conn_, paper_id_, confirmed=False, *, on_progress, **kwargs):
+    def fake(conn_, paper_id_, *, on_progress, **kwargs):
         _llm_call("prompt", conn=conn_)  # the real request path: the floor refuses the host
 
     conn, _db_path = _setup(tmp_path)

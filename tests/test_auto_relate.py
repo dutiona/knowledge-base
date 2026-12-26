@@ -1,5 +1,6 @@
 """Tests for auto-relationship discovery via embedding similarity (#105)."""
 
+import json
 import struct
 
 import pytest
@@ -468,6 +469,23 @@ class TestOnlyCompareHigher:
         assert len(calls) == 2
         for call_params in calls:
             assert call_params.get("only_compare_higher") is True
+
+    def test_scan_of_one_paper_submits_one_job(self, conn):
+        """Against every paper, not only the higher ids: the others are not scanned."""
+        from unittest.mock import patch
+
+        from knowledge_base.routes.papers import scan_relationships
+
+        _paper_with_chunks(conn, "A", "/tmp/a.pdf", [_VEC_A])
+        pb, _ = _paper_with_chunks(conn, "B", "/tmp/b.pdf", [_VEC_B])
+
+        with patch("knowledge_base.routes.papers._get_conn", return_value=conn):
+            scan_relationships(paper_id=pb)
+
+        jobs = conn.execute("SELECT paper_id, job_type, params FROM jobs").fetchall()
+        assert [(j["paper_id"], j["job_type"], json.loads(j["params"])) for j in jobs] == [
+            (pb, "auto_relate", {"paper_id": pb})
+        ]
 
 
 # ---------------------------------------------------------------------------
