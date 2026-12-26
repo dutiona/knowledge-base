@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
+from itertools import groupby
 from pathlib import Path
 
 from .chunking import (
@@ -55,6 +56,7 @@ def _update_folder_summary_safe(conn: sqlite3.Connection, folder: str) -> None:
 __all__ = [
     "CHUNK_OVERLAP",
     "CHUNK_SIZE",
+    "damaged_documents",
     "ingest_directory",
     "ingest_file",
     "ingest_text",
@@ -796,6 +798,17 @@ def reingest_file(
     if source_type == "pdf":
         result |= _damage(document.values())
     return result
+
+
+def damaged_documents(conn: sqlite3.Connection) -> list[dict]:
+    """The PDFs that hold a damaged passage, the largest share of damaged ones first (#750); reads all their text."""
+    rows = conn.execute("SELECT source_uri, content FROM passages WHERE source_type = 'pdf' ORDER BY source_uri")
+    documents = [
+        {"file": source_uri, **_damage(row["content"] for row in held)}
+        for source_uri, held in groupby(rows, key=lambda row: row["source_uri"])
+    ]
+    damaged = [document for document in documents if document["damaged_passages"]]
+    return sorted(damaged, key=lambda document: document["damaged_passages"] / document["passages"], reverse=True)
 
 
 def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:

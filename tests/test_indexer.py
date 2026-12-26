@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from knowledge_base.db import get_connection, init_schema
+from knowledge_base.ingest import _hold
 from knowledge_base.migrate import CURRENT_SCHEMA_VERSION
 from knowledge_base.indexer import (
     _drain_jobs,
@@ -404,7 +405,7 @@ def test_cmd_status(tmp_path, capsys):
     ingest_file(conn, md_file)
     conn.close()
 
-    args = _make_args(tmp_path, quiet=False)
+    args = _make_args(tmp_path, quiet=False, damaged=False)
     args.command = "status"
     cmd_status(args)
 
@@ -424,11 +425,39 @@ def test_cmd_status_never_prints_the_embedding_key(tmp_path, capsys):
     conn.commit()
     conn.close()
 
-    cmd_status(_make_args(tmp_path, quiet=False))
+    cmd_status(_make_args(tmp_path, quiet=False, damaged=False))
 
     out = capsys.readouterr().out
     assert "sk-test-only" not in out
     assert "api_key" not in json.loads(out)["embedding"]
+
+
+def test_status_damaged_lists_the_damaged_pdfs_worst_first(tmp_path, capsys):
+    """A document counts by the type it holds the passage as: the Markdown file shares one with a listed PDF."""
+    conn, db_path = _setup(tmp_path)
+    shared = add_chunk(
+        conn, "We erode f\ufffdx\ufffd with a disk.", source_uri="/docs/a-half.pdf", source_type="pdf", chunk_index=0
+    )
+    add_chunk(conn, "The opening keeps the grains.", source_uri="/docs/a-half.pdf", source_type="pdf", chunk_index=1)
+    add_chunk(conn, "A clean passage.", source_uri="/docs/b-clean.pdf", source_type="pdf")
+    add_chunk(conn, "We dilate g\x01y\x02 with a disk.", source_uri="/docs/c-all.pdf", source_type="pdf")
+    _hold(
+        conn,
+        shared,
+        source_uri="/docs/notes.md",
+        source_type="markdown",
+        chunk_index=0,
+        ingested_at="2026-01-01 00:00:00",
+    )
+    conn.commit()
+    conn.close()
+
+    main(["--db", str(db_path), "status", "--damaged"])
+
+    assert json.loads(capsys.readouterr().out) == [
+        {"file": "/docs/c-all.pdf", "passages": 1, "damaged_passages": 1},
+        {"file": "/docs/a-half.pdf", "passages": 2, "damaged_passages": 1},
+    ]
 
 
 # ---------------------------------------------------------------------------
