@@ -877,7 +877,7 @@ Promote an embedding space to active. Deprecates the current active space and sy
 {
   "promoted": "bge_m3_1024",
   "deprecated": "default",
-  "note": "All 'similar' relationships removed (embedding space changed). Run scan_relationships() to recompute."
+  "note": "All 'similar' relationships removed (embedding space changed). scan_relationships() recomputes them where the similarity scan is on; it is off by default."
 }
 ```
 

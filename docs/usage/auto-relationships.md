@@ -3,9 +3,10 @@
 Automatic discovery of `"similar"` relationships between papers via chunk embedding similarity.
 
 > **Off by default.** The threshold below is on the raw cosine of the embeddings, which is biased: unrelated papers can
-> pass it. Until the search works on corrected vectors (#494), no `similar` relationship is created. A queued job ends
-> with `{"status": "disabled"}`, and `scan_relationships` says so and submits nothing. To run it anyway, add this row to
-> the store's `config` table; without it, or with any other value, the scan is off:
+> pass it. The scan comes back once the experiments on corrected vectors pass and #494 replaces that threshold. Until
+> then no `similar` relationship is created: a queued job ends with `{"status": "disabled"}`, and `scan_relationships`
+> says so and submits nothing. To run it anyway, add this row to the store's `config` table; without it, or with any
+> other value, the scan is off:
 >
 > ```sql
 > INSERT OR REPLACE INTO config (key, value) VALUES ('auto_relate_enabled', 'true');
@@ -91,7 +92,7 @@ Two papers are compared on the passages they do not share, so a common footer ne
 ## Stale Relationship Cleanup
 
 - **On reingest:** All `"similar"` relationships for papers linked to the reingested file are deleted, and new `auto_relate` jobs are scheduled automatically.
-- **On re-embed:** All `"similar"` relationships corpus-wide are deleted (the embedding space changed). Run `scan_relationships()` to recompute.
+- **On re-embed:** All `"similar"` relationships corpus-wide are deleted (the embedding space changed). `scan_relationships()` recomputes them.
 - Other relationship types (`cites`, `extends`, etc.) are never affected.
 
 ## Relationship to `suggest_relationships`
