@@ -3297,6 +3297,29 @@ def test_extract_captions_multi_image_same_chunk(vision_conn):
     assert "Second" in caption2
 
 
+@pytest.mark.parametrize(
+    ("text", "caption"),
+    [
+        ("As illustrated in Figure 1, existing work follows two patterns.\n\n![](a.png)", None),
+        ("See Table 2.\n\n![](a.png)\n\n**Figure 1:** Two frameworks.", "**Figure 1:** Two frameworks."),
+        ("Figure 1: The one above.\n![](b.png)\n\n![](a.png)\nFigure 2: Its own.", "Figure 2: Its own."),
+        ("Figure 1: Above.\n![](a.png)\nFigure 2: Below.", "Figure 2: Below."),
+    ],
+    ids=["a mention is no caption", "a caption after a mention", "the nearest", "below before above"],
+)
+def test_an_image_takes_the_caption_nearest_to_it(vision_conn, text, caption):
+    """A caption starts its line; a paragraph that mentions the figure was taken for one (#342)."""
+    from knowledge_base.vision import _extract_captions
+
+    add_chunk(vision_conn, text, source_uri="/tmp/paper.pdf", source_type="pdf", metadata=json.dumps({"pages": [1]}))
+    vision_conn.commit()
+
+    captions = _extract_captions(vision_conn, "/tmp/paper.pdf")
+
+    assert captions.for_image("a.png") == caption
+    assert not any("illustrated" in c or "See" in c for c in captions.for_page(0))
+
+
 # ---------------------------------------------------------------------------
 # Dynamic vision prompt tests
 # ---------------------------------------------------------------------------

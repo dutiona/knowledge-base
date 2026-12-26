@@ -49,6 +49,9 @@ __all__ = [
 
 _CAPTION_RE = re.compile(r"(?:Figure|Fig\.|Table)\s+\d+", re.IGNORECASE)
 
+# A caption's own line, Markdown emphasis aside: elsewhere in a line, the text only mentions the figure (#342).
+_CAPTION_LINE_RE = re.compile(rf"[\W_]*{_CAPTION_RE.pattern}", re.IGNORECASE)
+
 # Figure chunk_index encoding: 1_000_000 + page_num * FIGS_PER_PAGE + fig_idx
 _FIGURE_BASE = 1_000_000
 _FIGS_PER_PAGE = 1_000
@@ -1381,9 +1384,9 @@ def _extract_captions(
 ) -> CaptionMap:
     """Extract caption strings associated with images from ingest chunks.
 
-    Scans PDF chunks for image references (``![](img.png)``) and searches
-    nearby lines for caption patterns matching ``_CAPTION_RE``
-    (Figure/Fig./Table N).
+    Scans PDF chunks for image references (``![](img.png)``) and takes the
+    nearest line that starts as a caption does (Figure/Fig./Table N), the one
+    below before the one above.
 
     Also scans all chunks for standalone caption patterns keyed by page,
     enabling caption lookup for vector-drawn figures that pymupdf4llm
@@ -1421,13 +1424,10 @@ def _extract_captions(
             if img_name in by_image:
                 continue  # first occurrence wins
 
-            start = max(0, line_idx - _CAPTION_SEARCH_LINES)
-            end = min(len(lines), line_idx + _CAPTION_SEARCH_LINES + 1)
-            for nearby_idx in range(start, end):
-                if nearby_idx == line_idx:
-                    continue
+            offsets = [o for distance in range(1, _CAPTION_SEARCH_LINES + 1) for o in (distance, -distance)]
+            for nearby_idx in (line_idx + o for o in offsets if 0 <= line_idx + o < len(lines)):
                 candidate = lines[nearby_idx].strip()
-                if _CAPTION_RE.search(candidate):
+                if _CAPTION_LINE_RE.match(candidate):
                     by_image[img_name] = candidate
                     break
 
@@ -1439,7 +1439,7 @@ def _extract_captions(
             caption_lines: list[str] = []
             for line in lines:
                 stripped = line.strip()
-                if _CAPTION_RE.search(stripped):
+                if _CAPTION_LINE_RE.match(stripped):
                     caption_lines.append(stripped)
             for pg in pages:
                 page_0idx = pg - 1  # convert to 0-indexed
