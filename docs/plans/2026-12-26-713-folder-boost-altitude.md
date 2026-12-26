@@ -1,16 +1,15 @@
-Plan SHA-256: 87983204fbc91769cfd0dcb74e4793ab2f5bfaa2b060151494d2476f5c18ce4d
+Plan SHA-256: 75e5e3a783160a32b9283dd413ba00e69cc6e6adfa2c3a1ae9e6a2cde6089669
 
 # Altitude report: remove the folder boost (#713)
 
 ## The candidate
 
-- Plan: `docs/plans/2026-12-26-713-folder-boost.md`, 278 physical lines, 22290 bytes (`wc -l -c`).
-- Top-level implementation tasks: 8 (`grep -c '^- \[ \] '`; none sits inside a fence), in one PR.
-- Fenced bodies: 11 lines in 1 fence(s) (fence markers at lines 262 274): the verification commands. No
+- Plan: `docs/plans/2026-12-26-713-folder-boost.md`, 229 physical lines, 19365 bytes (`wc -l -c`).
+- Top-level implementation tasks: 5 (`grep -c '^- \[ \] '`; none sits inside a fence), in one PR.
+- Fenced bodies: 2 lines in 1 fence(s) (fence markers at lines 223 226): the verification commands. No
   complete file, validator or generated payload.
-- Other literal or tabular content: 22 table lines (lines starting with a pipe): the owner's three options, the
-  measured settings, and the risks with the item that retires each. They state decisions and measurements; none
-  restates code.
+- Other literal or tabular content: 12 table lines (lines starting with a pipe): the owner's three options and the
+  measured settings. They state decisions and measurements; none restates code.
 
 ## Target surface
 
@@ -21,18 +20,19 @@ Existing files the plan changes on this branch, measured with `wc -l`:
 | `src/knowledge_base/search.py` | 505 | loses `_folder_boost` (56 lines), four constants, one parameter, one call |
 | `src/knowledge_base/comparison.py`, `routes/embeddings.py` | 180, 305 | one argument and three docstring clauses |
 | `src/knowledge_base/folder_summaries.py`, `db.py` | 144, 1559 | one docstring and one comment |
-| `tests/test_search.py` | 767 | one test replaced by two, one deleted |
+| `tests/test_search.py` | 767 | one test replaced, one deleted |
 | `tests/test_folder_summaries.py`, `tests/test_occurrences.py`, `tests/test_comparison.py` | 444, 519, 327 | four tests deleted, one helper loses an argument |
-| `docs/usage/searching.md` and ten other documentation files | 362 | one section replaced by two sentences; one clause or line each elsewhere |
+| `docs/usage/searching.md` and ten other documentation files | 362 | one section becomes one sentence; elsewhere a clause or a line goes, one sentence is added to the schema page and one to the low-confidence page |
 
 Files of the golden harness, which are on master only once #719 is merged (not measured here: they are not on this
 branch): `tests/memarchbench/replay.py`, `scores.py`, `test_replay.py`, `test_scores.py`, the recorded run, its
-README and `docs/reference/retrieval-baseline.md`. The plan removes about half of the first two and adds one
-hand-written section to the page.
+README and `docs/reference/retrieval-baseline.md`. In the first two the plan removes the store variants and the
+paired comparison and keeps the rest; it adds one hand-written section to the page.
 
-The change is a net deletion: about 70 lines of product code and about 250 of tests and harness go, about 40 lines of
-tests and 30 of documentation come. The plan is longer than the code it removes because most of it is the decision put
-to the owner and the proof that nothing else moves, neither of which the code can carry.
+The change is a net deletion in product code, tests and harness; the only additions are one test and a few sentences
+of documentation. No line count is estimated here: nothing is written yet. The plan is longer than the product code
+it removes because most of it is the decision put to the owner and the proof that nothing else moves, neither of
+which the code can carry.
 
 ## Regeneration
 
@@ -49,12 +49,13 @@ an input of the plan's digest.
 
 ## Calibration and disposition
 
-Purpose: assign one bug fix that removes a ranking step, and put its two decisions to the owner. Detail budget: each
-item names its files, its failing tests by behaviour, the change as a rule, the expected recorded diff and its commit.
+Purpose: assign one bug fix that removes a ranking step, and put its two decisions to the owner. Detail budget: the one
+item that changes behaviour (item 2) names its files, its failing tests by behaviour, the change as a rule, the
+expected recorded diff and its commit; the others have no executable behaviour and say what they produce.
 The longest part is the decision section, which an implementer cannot derive from the issue.
 
 Signals looked for and not found: no complete product file or canonical literal; no second validator or generator; no
 frozen manifest or transcript; no near-copy of a predecessor. One signal weighed: the plan carries measurement tables.
-They stay because the approval is asked on them, and their durable home after the fix is the baseline page (item 5).
+They stay because the approval is asked on them, and their durable home after the fix is the baseline page (item 3).
 
 Disposition: **proceed**.
