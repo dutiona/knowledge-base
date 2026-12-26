@@ -74,8 +74,8 @@ tests skip on a machine that does not hold the snapshot; with it they fail there
 
 ## Limits
 
-- **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that rises, an
-  unjudged one that moves, and an answer nobody has judged that is now found all leave it green.
+- **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that
+  rises, or an answer nobody has judged, shows only when it moves one of them.
 - **Two small sets.** The first 24 questions name the terms of the paper they expect, which favours the keyword leg.
   The hard ones have 4 of each kind, which says nothing of a kind taken alone. A difference of one or two questions
   between two versions is within what sets of this size can tell apart by chance. Do not read Coverage against the 60%
