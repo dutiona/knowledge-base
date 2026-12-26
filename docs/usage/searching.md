@@ -230,8 +230,8 @@ replaces the last. A failed search takes no verdict: search again first. The age
 
 **What is stored.** The query, its secrets redacted, and what the search did with it
 ([columns](../reference/schema.md#query_log)). It stays in the database, so also in the database's backups; nothing sends it anywhere. A refused call (an invalid argument,
-an unknown space) is not logged. Logging never changes an answer: if the row cannot be written within a second, the search
-is served all the same and the server logs a warning.
+an unknown space) is not logged. Logging never changes an answer: if the row cannot be written within 50 ms, because
+another write holds the database, the search is served all the same and the server logs a warning.
 
 **How to read a row.** For a `missed` one, first find the chunk that answers: `judged_content_hash` names it, or look for it.
 

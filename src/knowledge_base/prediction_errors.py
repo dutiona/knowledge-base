@@ -10,6 +10,7 @@ import hashlib
 import logging
 import sqlite3
 
+from .db import brief_lock_wait
 from .exceptions import NotFoundError
 from .redact import scrub
 from .search import SearchResult
@@ -45,9 +46,10 @@ def detect_and_log(
     source_type_filter: str | None = None,
     mode: str = "hybrid",
 ) -> None:
-    """Detect and log prediction errors. Never raises."""
+    """Detect and log prediction errors. Never raises, and leaves no transaction open."""
     try:
-        _detect_and_log_inner(conn, query, results, source_type_filter, mode)
+        with brief_lock_wait(conn), conn:
+            _detect_and_log_inner(conn, query, results, source_type_filter, mode)
     except Exception:
         logger.debug("prediction error detection failed", exc_info=True)
 
@@ -104,7 +106,6 @@ def _detect_and_log_inner(
             source_type_filter,
         ),
     )
-    conn.commit()
 
 
 def list_prediction_errors(

@@ -146,25 +146,28 @@ def test_a_failed_log_write_changes_nothing_for_the_caller(store, caplog):
     assert "quokkas" not in caplog.text
 
 
-@pytest.mark.parametrize("down", [None, 503], ids=["search answers", "search fails"])
-def test_a_locked_store_delays_a_search_a_second_at_most(store, stub_embedder, tmp_path, caplog, down):
-    stub_embedder.down = down
+@pytest.mark.parametrize("outcome", ["hits", "nothing", "failure"])
+def test_a_locked_store_does_not_delay_a_search(store, stub_embedder, tmp_path, caplog, outcome):
+    query = "absentword" if outcome == "nothing" else "quokkas"
+    stub_embedder.down = 503 if outcome == "failure" else None
     other = get_connection(tmp_path / "test.db")
     other.execute("BEGIN IMMEDIATE")
     started = time.monotonic()
-    if down:
+    if outcome == "failure":
         with pytest.raises(ToolError, match="HTTP 503"):
-            search_index("quokkas")
+            search_index(query)
     else:
-        # fts mode with a hit: the prediction-error log, which waits for the lock on its own, writes nothing
-        assert json.loads(search_index("quokkas", mode="fts"))
-    assert time.monotonic() - started < 10
+        assert bool(json.loads(search_index(query, mode="fts"))) == (outcome == "hits")
+    assert time.monotonic() - started < 0.5
     other.rollback()
     other.close()
 
     assert _rows(store) == [] and not store.in_transaction
     assert store.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
     assert [r.name for r in caplog.records if r.levelname == "WARNING"] == ["knowledge_base.query_log"]
+
+    search_index("quokkas", mode="fts")
+    assert [r["query"] for r in _rows(store)] == ["quokkas"], "the next search is logged"
 
 
 # --- the verdict ---

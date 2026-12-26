@@ -10,6 +10,7 @@ import json
 import logging
 import sqlite3
 
+from .db import brief_lock_wait
 from .exceptions import KnowledgeBaseError, NotFoundError, ValidationError
 from .redact import scrub
 from .search import SearchResult, SearchTrace
@@ -20,9 +21,6 @@ logger = logging.getLogger(__name__)
 
 #: What a person can say of a search: it answered, in part, or missed what the store should have given.
 VERDICTS = ("answered", "partial", "missed")
-
-#: How long a log write waits for the store's write lock: a search is never held up for the log's sake.
-_LOCK_WAIT_MS = 1000
 
 
 def _ids(chunk_ids: list[int] | None) -> str | None:
@@ -65,16 +63,11 @@ def log_search(
             "result_chunk_ids": _ids(None if results is None else [r.chunk_id for r in results]),
             "failure": failure,
         }
-        timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-        conn.execute(f"PRAGMA busy_timeout = {_LOCK_WAIT_MS}")
-        try:
-            with conn:
-                conn.execute(
-                    f"INSERT INTO query_log ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",  # noqa: S608  # fixed column names
-                    list(values.values()),
-                )
-        finally:
-            conn.execute(f"PRAGMA busy_timeout = {int(timeout)}")
+        with brief_lock_wait(conn), conn:
+            conn.execute(
+                f"INSERT INTO query_log ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",  # noqa: S608  # fixed column names
+                list(values.values()),
+            )
     except Exception as e:
         logger.warning("a search was not logged (%s)", type(e).__name__)
 
