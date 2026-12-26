@@ -277,7 +277,7 @@ def test_extract_structure_tool_estimate_raises_maps_error(kb_conn):
 def test_extract_structure_tool_short_doc_passthrough(kb_conn):
     """Short doc: extract_structure result passes straight through as JSON.
 
-    Asserts the wrapper forwards confirmed=True and the prefetched chunks.
+    Asserts the wrapper forwards the prefetched chunks.
     """
     est = {
         "total_chars": 100,
@@ -300,9 +300,8 @@ def test_extract_structure_tool_short_doc_passthrough(kb_conn):
         result = json.loads(extract_structure_tool(paper_id=7, confirmed=False, max_workers=3))
 
     assert result == extracted
-    # Short-doc path always runs inline with confirmed=True and prefetched chunks.
+    # Short-doc path always runs inline with the prefetched chunks.
     _, kwargs = mock_extract.call_args
-    assert kwargs["confirmed"] is True
     assert kwargs["max_workers"] == 3
     assert kwargs["_prefetched_chunks"] == est["chunks"]
 

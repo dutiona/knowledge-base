@@ -3358,11 +3358,9 @@ def test_an_image_takes_the_caption_nearest_to_it(vision_conn, text, caption):
 
 
 def test_build_figure_vision_prompt_no_caption():
-    """Without caption, prompt matches original _FIGURE_VISION_PROMPT."""
-    from knowledge_base.vision import _build_figure_vision_prompt, _FIGURE_VISION_PROMPT
+    from knowledge_base.vision import _build_figure_vision_prompt
 
-    prompt = _build_figure_vision_prompt()
-    assert prompt == _FIGURE_VISION_PROMPT
+    assert "caption from document" not in _build_figure_vision_prompt().lower()
 
 
 def test_build_figure_vision_prompt_with_caption():

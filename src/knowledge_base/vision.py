@@ -1009,9 +1009,7 @@ Rules:
 - Return [] if the image contains no meaningful visual content"""
 
 
-# Backward-compatible aliases for no-caption calls
 _VISION_PROMPT = _build_page_vision_prompt()
-_FIGURE_VISION_PROMPT = _build_figure_vision_prompt()
 
 
 def _vision_call(

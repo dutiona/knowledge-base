@@ -127,7 +127,6 @@ def extract_structure_tool(
                 extract_structure(
                     conn,
                     paper_id,
-                    confirmed=True,
                     max_workers=max_workers,
                     _prefetched_chunks=est["chunks"],
                 )

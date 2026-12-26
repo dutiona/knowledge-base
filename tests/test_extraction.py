@@ -511,8 +511,8 @@ def test_estimate_extraction_time_long_doc(tmp_path):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
-def test_extract_structure_map_reduce_confirmed(tmp_path):
-    """Long docs with confirmed=True run the full pipeline."""
+def test_extract_structure_map_reduce(tmp_path):
+    """Long docs run the full pipeline."""
     conn = _setup(tmp_path)
     md = tmp_path / "long.md"
     md.write_text("\n".join(f"Section {i} on ResNet: " + f"content-{i} " * 100 for i in range(20)))
@@ -546,7 +546,7 @@ def test_extract_structure_map_reduce_confirmed(tmp_path):
         return map_response
 
     with patch("knowledge_base.extraction._llm_call", _mock_llm):
-        result = extract_structure(conn, p, confirmed=True)
+        result = extract_structure(conn, p)
 
     assert "confirm_required" not in result
     assert result["methods_added"] >= 1
@@ -600,7 +600,7 @@ def test_map_reduce_all_chunks_fail_reports_errors(tmp_path):
         patch("knowledge_base.extraction._llm_call", _mock_llm_empty),
         pytest.raises(ExtractionError, match="All chunks failed extraction") as exc_info,
     ):
-        extract_structure(conn, p, confirmed=True)
+        extract_structure(conn, p)
 
     assert exc_info.value.errors is not None
     assert len(exc_info.value.errors) > 0
@@ -1420,11 +1420,11 @@ def test_parallel_map_phase_produces_same_results(tmp_path):
 
     # Run sequential
     with patch("knowledge_base.extraction._llm_call", _mock_llm):
-        seq_result = extract_structure(conn, p, confirmed=True, max_workers=1)
+        seq_result = extract_structure(conn, p, max_workers=1)
 
     # Clear and re-run parallel
     with patch("knowledge_base.extraction._llm_call", _mock_llm):
-        par_result = extract_structure(conn, p, confirmed=True, max_workers=4)
+        par_result = extract_structure(conn, p, max_workers=4)
 
     assert seq_result["methods_added"] == par_result["methods_added"]
     assert seq_result["datasets_added"] == par_result["datasets_added"]
@@ -1451,7 +1451,7 @@ def test_parallel_map_handles_partial_failures(tmp_path):
         return json.dumps({"methods": [], "datasets": [], "metrics": []})
 
     with patch("knowledge_base.extraction._llm_call", _mock_llm):
-        result = extract_structure(conn, p, confirmed=True, max_workers=4)
+        result = extract_structure(conn, p, max_workers=4)
 
     assert result.get("chunks_failed", 0) > 0
     assert result.get("chunks_processed", 0) > 0
@@ -1482,7 +1482,7 @@ def test_parallel_map_calls_with_cfg_not_conn(tmp_path):
         patch("knowledge_base.extraction._map_extract", _spy_map_extract),
         patch("knowledge_base.extraction._llm_call", _mock_llm),
     ):
-        extract_structure(conn, p, confirmed=True, max_workers=2)
+        extract_structure(conn, p, max_workers=2)
 
     # All calls should receive a cfg dict and a shared httpx.Client
     assert all(t[1] == "dict" for t in received_args), f"Expected all cfg dicts, got: {received_args}"
@@ -1529,7 +1529,7 @@ def test_max_workers_clamped_to_chunk_count(tmp_path):
 
     # max_workers=999 should be clamped silently; no error expected
     with patch("knowledge_base.extraction._llm_call", _mock_llm):
-        result = extract_structure(conn, p, confirmed=True, max_workers=999)
+        result = extract_structure(conn, p, max_workers=999)
 
     assert "error" not in result
 
@@ -1555,7 +1555,7 @@ def test_max_workers_defaults_to_sequential(tmp_path):
         return json.dumps({"methods": [], "datasets": [], "metrics": []})
 
     with patch("knowledge_base.extraction._llm_call", _mock_llm):
-        extract_structure(conn, p, confirmed=True, max_workers=1)
+        extract_structure(conn, p, max_workers=1)
 
     # Sequential: calls should be in order
     assert call_order == sorted(call_order)

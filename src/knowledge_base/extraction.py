@@ -1139,7 +1139,7 @@ def _extract_map_reduce(
 def estimate_extraction_time(conn: sqlite3.Connection, paper_id: int) -> dict:
     """Estimate extraction time for a paper without running it.
 
-    Returns dict with total_chars, chunk_count, estimated_seconds, is_long.
+    Returns dict with total_chars, chunk_count, estimated_seconds, is_long and chunks, the paper's chunks.
     Raises NotFoundError when the paper or its chunks are not found.
     """
     paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -1164,7 +1164,6 @@ def estimate_extraction_time(conn: sqlite3.Connection, paper_id: int) -> dict:
 def extract_structure(
     conn: sqlite3.Connection,
     paper_id: int,
-    confirmed: bool = False,
     on_progress: Callable[[str], None] | None = None,
     *,
     max_workers: int = 1,

@@ -239,7 +239,6 @@ class _JobWorker:
             return extract_structure(
                 conn,
                 job["paper_id"],
-                confirmed=True,
                 on_progress=on_progress,
                 max_workers=params.get("max_workers", 1),
             )
