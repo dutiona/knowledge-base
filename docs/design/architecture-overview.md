@@ -123,7 +123,7 @@ flowchart TD
     Boost --> TopK["Take top-k"]
     TopK --> Filter{"source_type<br/>filter?"}
     Filter --> Fetch["Fetch chunk details<br/>from chunks table"]
-    Fetch --> Results["SearchResult list<br/>(chunk_id, content, score,<br/>source_type, source_uri,<br/>chunk_index, match_type)"]
+    Fetch --> Results["SearchResult list<br/>(chunk_id, content, score,<br/>source_type, source_uri,<br/>chunk_index, match_type, also_in)"]
 ```
 
 ### Structured Extraction
@@ -157,7 +157,7 @@ The server uses three mechanisms for thread safety:
 
 **Single SQLite file.** The entire index lives in one file (`~/.local/share/knowledge-base/knowledge.db`). Zero configuration, trivially portable, no external database process.
 
-**Content-hash deduplication.** Each chunk is hashed (truncated SHA-256) before insertion. On normal `ingest`, unchanged chunks are skipped. On `reingest`, all old chunks are deleted and replaced regardless of hash -- this is a force operation.
+**Content-hash deduplication.** Each chunk is hashed (truncated SHA-256) before insertion. On normal `ingest`, unchanged chunks are skipped. A chunk is stored once and held by every document that contains it (`chunk_occurrences`); it is deleted with its last document. On `reingest`, only the passages that changed are replaced.
 
 **RRF over learned fusion.** Reciprocal Rank Fusion (k=60) merges FTS5 and vector results without any training data. The fixed k=60 parameter follows the original Cormack et al. recommendation and works well across domains without tuning.
 

@@ -7,7 +7,7 @@ import posixpath
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .db import (
     _batched_select,
@@ -26,7 +26,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class SearchResult:
-    """A single hybrid-search hit: a chunk plus its fusion/rerank score and provenance."""
+    """A single hybrid-search hit: a chunk plus its fusion/rerank score and provenance.
+
+    ``source_uri``, ``source_type`` and ``chunk_index`` are those of the first document holding the chunk that passes
+    the filters; ``also_in`` names the others that hold it.
+    """
 
     chunk_id: int
     content: str
@@ -35,6 +39,7 @@ class SearchResult:
     chunk_index: int
     score: float
     match_type: str  # 'fts', 'vec', 'hybrid', 'reranked'
+    also_in: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -79,7 +84,10 @@ VALID_CHUNK_STRATEGIES = frozenset({"mechanical", "semantic"})
 
 
 def _eligibility(source_type: str | None, chunk_strategy: str | None) -> tuple[str, list[str]]:
-    """The SQL condition on ``chunks`` a candidate must pass, with its parameters; ``("", [])`` without a filter."""
+    """The SQL condition on ``chunk_occurrences`` one document holding a candidate must pass, with its parameters.
+
+    One document must pass every filter; ``("", [])`` without a filter.
+    """
     given = [
         (column, value) for column, value in (("source_type", source_type), ("chunk_strategy", chunk_strategy)) if value
     ]
@@ -135,22 +143,18 @@ def _fts_search(
     enclosing deadline.
     """
     condition, params = _eligibility(source_type, chunk_strategy)
+    # EXISTS, not rowid IN (SELECT ...): 8 ms against 5.9 s on a corpus of 35,066 chunks.
+    eligible = (
+        f" AND EXISTS (SELECT 1 FROM chunk_occurrences WHERE chunk_id = chunks_fts.rowid AND {condition})"  # noqa: S608  # fixed column names
+        if condition
+        else ""
+    )
     with _until_deadline(conn):
-        if condition:
-            rows = conn.execute(
-                "SELECT c.id AS rowid, bm25(chunks_fts) AS score"  # noqa: S608  # the condition is built from fixed column names
-                " FROM chunks_fts"
-                " JOIN chunks c ON c.id = chunks_fts.rowid"
-                f" WHERE chunks_fts MATCH ? AND {condition}"
-                " ORDER BY score LIMIT ?",
-                (query, *params, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT rowid, bm25(chunks_fts) AS score FROM chunks_fts"
-                " WHERE chunks_fts MATCH ? ORDER BY score LIMIT ?",
-                (query, limit),
-            ).fetchall()
+        rows = conn.execute(
+            f"SELECT rowid, bm25(chunks_fts) AS score FROM chunks_fts WHERE chunks_fts MATCH ?{eligible}"  # noqa: S608  # fixed column names
+            " ORDER BY score LIMIT ?",
+            (query, *params, limit),
+        ).fetchall()
     return [(row["rowid"], row["score"]) for row in rows]
 
 
@@ -169,7 +173,7 @@ def _vec_search(
     condition, params = _eligibility(source_type, chunk_strategy)
     # sqlite-vec applies a rowid IN during the KNN, so LIMIT counts eligible rows; a JOIN would filter after the
     # LIMIT. Every vec writer stores rowid = chunk_id, and the subquery binds no id list (no variable limit).
-    eligible = f" AND rowid IN (SELECT id FROM chunks WHERE {condition})" if condition else ""  # noqa: S608  # fixed column names
+    eligible = f" AND rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE {condition})" if condition else ""  # noqa: S608  # fixed column names
     rows = conn.execute(
         f"SELECT chunk_id, distance FROM [{table_name}] WHERE embedding MATCH ?{eligible} ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier and fixed column names, not user input
         (_serialize_f32(query_embedding), *params, limit),
@@ -206,8 +210,8 @@ def _folder_boost(
     """Apply a score multiplier to chunks from semantically relevant folders.
 
     Compares query_embedding, embedded for *space_name*, against folder_summaries_vec embeddings.
-    Chunks whose source_uri parent folder matches a top-scoring folder
-    get their RRF score multiplied by boost_factor. Nothing is boosted
+    A chunk held by a document whose parent folder is a top-scoring folder
+    gets its RRF score multiplied by boost_factor, once. Nothing is boosted
     unless *space_name* is the active space, whose model embedded the folder summaries.
 
     Returns a new scores dict with boosted values.
@@ -244,19 +248,12 @@ def _folder_boost(
     if not boosted_folders:
         return scores
 
-    # Look up source_uri for each candidate chunk (batched for safety)
-    uri_rows = _batched_select(conn, "SELECT id, source_uri FROM chunks WHERE id IN ({ph})", chunk_ids)
-
-    boosted = dict(scores)
-    for row in uri_rows:
-        chunk_id = row["id"]
-        source_uri = row["source_uri"]
-        # Extract parent folder from source_uri
-        parent = posixpath.dirname(source_uri)
-        if parent in boosted_folders and chunk_id in boosted:
-            boosted[chunk_id] *= boost_factor
-
-    return boosted
+    # Look up the documents holding each candidate chunk (batched for safety)
+    held = _batched_select(
+        conn, "SELECT chunk_id, source_uri FROM chunk_occurrences WHERE chunk_id IN ({ph})", chunk_ids
+    )
+    in_boosted = {row["chunk_id"] for row in held if posixpath.dirname(row["source_uri"]) in boosted_folders}
+    return {chunk_id: score * boost_factor if chunk_id in in_boosted else score for chunk_id, score in scores.items()}
 
 
 def _fetch_chunk_contents(conn: sqlite3.Connection, chunk_ids: list[int]) -> dict[int, str]:
@@ -296,7 +293,8 @@ def search(
             meaning.
         top_k: Number of results to return.
         source_type: Filter by source type (pdf, markdown, code, web, note, figure).
-            Filters are applied inside both retrieval legs, before fusion.
+            Filters are applied inside both retrieval legs, before fusion. A chunk
+            passes when one document holding it passes every filter.
         mode: 'hybrid' (default), 'fts' (keyword only), 'vec' (semantic only).
         keyword_prefilter: Match the FTS leg on at most 5 intent keywords,
             with stopwords and filler stripped, instead of every word of the
@@ -433,8 +431,10 @@ def search(
             logger.warning("Reranker failed, falling back to RRF ordering", exc_info=True)
 
     # No filter here: the legs returned only eligible chunks, and a leg that lost its predicate shows up as a
-    # wrong-type hit instead of a silent under-fill (how #423 hid). A chunk a concurrent re-ingest deleted since the
-    # legs ran is gone from this fetch; the next ranked candidate takes its place.
+    # wrong-type hit, cited by its first document, instead of a silent under-fill (how #423 hid). A chunk a concurrent
+    # re-ingest deleted since the legs ran is gone from this fetch; the next ranked candidate takes its place.
+    condition, params = _eligibility(source_type, chunk_strategy)
+    passing_first = f"({condition}) DESC, " if condition else ""
     results: list[SearchResult] = []
     taken = 0
     while len(results) < top_k and taken < len(ranked):
@@ -442,22 +442,29 @@ def search(
         taken += len(batch)
         rows = _batched_select(
             conn,
-            "SELECT id, content, source_type, source_uri, chunk_index FROM chunks WHERE id IN ({ph})",
+            "SELECT id, content, source_type, source_uri, chunk_index FROM passages"  # noqa: S608  # fixed column names
+            f" WHERE id IN ({{ph}}) ORDER BY {passing_first}occurrence_id",
             [cid for cid, _ in batch],
+            params,
         )
-        chunk_map = {row["id"]: row for row in rows}
-        results.extend(
-            SearchResult(
-                chunk_id=cid,
-                content=row["content"],
-                source_type=row["source_type"],
-                source_uri=row["source_uri"],
-                chunk_index=row["chunk_index"],
-                score=score,
-                match_type="reranked" if cid in reranked_ids else match_type,
+        holders: dict[int, list[sqlite3.Row]] = {}
+        for row in rows:
+            holders.setdefault(row["id"], []).append(row)
+        for cid, score in batch:
+            if cid not in holders:
+                continue
+            cited, *others = holders[cid]
+            results.append(
+                SearchResult(
+                    chunk_id=cid,
+                    content=cited["content"],
+                    source_type=cited["source_type"],
+                    source_uri=cited["source_uri"],
+                    chunk_index=cited["chunk_index"],
+                    score=score,
+                    match_type="reranked" if cid in reranked_ids else match_type,
+                    also_in=[row["source_uri"] for row in others],
+                )
             )
-            for cid, score in batch
-            if (row := chunk_map.get(cid)) is not None
-        )
 
     return results

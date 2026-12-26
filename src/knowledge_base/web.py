@@ -19,11 +19,6 @@ from urllib.parse import urljoin, urlparse, urlunparse
 import httpx
 import trafilatura
 
-from .db import (
-    bump_chunk_count,
-    delete_chunks_cascade,
-    get_vec_table_name,
-)
 from .exceptions import ValidationError
 from .settings import (
     BROWSER_VAR,
@@ -45,12 +40,12 @@ from .utils import (
     validate_base_url,
 )
 from .ingest import (
+    Figure,
     _embed_with_config,
-    _insert_chunk,
     ingest_text,
+    replace_figures,
 )
 from .redact import scrub
-from .utils import content_hash as _content_hash
 
 logger = logging.getLogger(__name__)
 
@@ -898,61 +893,20 @@ def _extract_element_captures(
 
 
 def _replace_figures(
-    conn: sqlite3.Connection,
-    source_url: str,
-    index_range: tuple[int, int | None],
-    figures: list[tuple[int, str, str, list[float] | None, tuple[int, int] | None]],
+    conn: sqlite3.Connection, source_url: str, index_range: tuple[int, int | None], figures: list[Figure]
 ) -> tuple[int, int]:
-    """Replace *source_url*'s figure chunks whose index is in *index_range* by *figures*, in one transaction (#597).
+    """Replace *source_url*'s figures whose index is in *index_range* by *figures* (:func:`replace_figures`).
 
-    Each figure is ``(chunk_index, text, metadata_json, vector, cut)``, *cut* the embedder's cut of *text* or None
-    (#648); one whose text another chunk already holds is skipped. Each writer owns its own index range, so the
-    screenshot, inline-image and element-capture figures of a page are replaced independently. Commits; any failure
-    rolls back, so the old figures stay and the thread's connection carries nothing to the next commit.
-
-    Returns ``(figures_added, figures_removed)``.
+    Each writer owns its own index range, so the screenshot, inline-image and element-capture figures of a page are
+    replaced independently.
     """
     lo, hi = index_range
-    try:
-        old_ids = [
-            r["id"]
-            for r in conn.execute(
-                "SELECT id FROM chunks WHERE source_uri = ? AND source_type = 'figure' "
-                "AND chunk_index >= ? AND (? IS NULL OR chunk_index < ?)",
-                (source_url, lo, hi, hi),
-            ).fetchall()
-        ]
-        if old_ids:
-            delete_chunks_cascade(conn, old_ids)
-        # One vec table for every insert and one chunk_count bump of the vectors inserted (#392).
-        vec_table = get_vec_table_name(conn)
-        added = n_inserted = 0
-        for chunk_index, text, meta_json, vector, cut in figures:
-            chunk_hash = _content_hash(text)
-            if conn.execute("SELECT 1 FROM chunks WHERE content_hash = ?", (chunk_hash,)).fetchone():
-                continue
-            _insert_chunk(
-                conn,
-                content_hash=chunk_hash,
-                content=text,
-                source_type="figure",
-                source_uri=source_url,
-                chunk_index=chunk_index,
-                embedding=vector,
-                metadata=meta_json,
-                vec_table=vec_table,
-                bump_count=False,
-                cut=cut,
-            )
-            added += 1
-            n_inserted += vector is not None
-        if n_inserted:
-            bump_chunk_count(conn, vec_table, n_inserted)
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    return added, len(old_ids)
+    old = conn.execute(
+        "SELECT id FROM passages WHERE source_uri = ? AND source_type = 'figure'"
+        " AND chunk_index >= ? AND (? IS NULL OR chunk_index < ?)",
+        (source_url, lo, hi, hi),
+    )
+    return replace_figures(conn, source_url, [r["id"] for r in old], figures)
 
 
 # ---------------------------------------------------------------------------
@@ -961,13 +915,13 @@ def _replace_figures(
 
 
 def _cleanup_stale_inline_images(conn: sqlite3.Connection, source_uri: str) -> int:
-    """Delete orphaned inline image chunks for *source_uri*.
+    """Remove the orphaned inline images of *source_uri*.
 
     Called when ``_extract_html_images`` returns 0 for a page that may have had
     images during a previous ingestion.  Without this, stale figure chunks with
     ``chunk_index >= _WEB_IMAGE_CHUNK_INDEX_START`` would persist indefinitely.
 
-    Returns the number of chunks deleted.
+    Returns the number of figures removed.
     """
     # Scoped to the inline image range, so element captures from Phase 3 stay.
     _, removed = _replace_figures(

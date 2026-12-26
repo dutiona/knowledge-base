@@ -26,17 +26,16 @@ import httpx
 from PIL import Image
 
 from .embeddings import Cuts, _get_ollama_url
-from .db import bump_chunk_count, delete_chunks_cascade, get_vec_table_name
 from .exceptions import ExtractionError, NotFoundError, ValidationError
 from .redact import scrub
 from .settings import VISION_VAR, switch_on
 from .utils import _sanitize_url, egress_client, error_text, loopback_opt_in, validate_base_url
 from .ingest import (
-    _content_hash,
+    Figure,
     _embed_with_config,
-    _insert_chunk,
     kb_data_dir,
     pdf_image_dir,
+    replace_figures,
 )
 
 logger = logging.getLogger(__name__)
@@ -1316,7 +1315,7 @@ def _collect_extracted_images(
         List of (image_path, page_num) sorted by page number then filename.
     """
     rows = conn.execute(
-        "SELECT metadata FROM chunks WHERE source_uri = ? AND source_type = 'pdf'",
+        "SELECT metadata FROM passages WHERE source_uri = ? AND source_type = 'pdf'",
         (source_uri,),
     ).fetchall()
 
@@ -1394,7 +1393,7 @@ def _extract_captions(
         CaptionMap with both image-keyed and page-keyed lookups.
     """
     rows = conn.execute(
-        "SELECT content, metadata FROM chunks WHERE source_uri = ? AND source_type = 'pdf'",
+        "SELECT content, metadata FROM passages WHERE source_uri = ? AND source_type = 'pdf'",
         (source_uri,),
     ).fetchall()
 
@@ -1915,7 +1914,7 @@ def _figure_chunks_query(source_uri: str, pages: list[int] | None) -> tuple[str,
     ``_FIGURE_BASE + page * _FIGS_PER_PAGE``) is OR-joined so only those pages'
     figures are matched; otherwise every figure for *source_uri* is selected.
     """
-    sql = "SELECT id, chunk_index, metadata FROM chunks WHERE source_uri = ? AND source_type = 'figure'"
+    sql = "SELECT id, chunk_index, metadata FROM passages WHERE source_uri = ? AND source_type = 'figure'"
     if not pages:
         return sql, (source_uri,)
     page_params: list[int] = []
@@ -1963,7 +1962,7 @@ def _persist_figures(
     on_progress: Callable[[str], None] | None,
     keep_pages: Collection[int] = (),
 ) -> int:
-    """Embed figures and persist to DB in an atomic transaction. Returns chunks_created.
+    """Embed figures and persist to DB in an atomic transaction. Returns the number of figures stored.
 
     The stored figures of *keep_pages* stay; the caller passes no result for those pages.
     """
@@ -1995,110 +1994,67 @@ def _persist_figures(
             )
             if not content:
                 continue  # skip figures with no content at all
-            figure["_assembled_content"] = content
             figure["_caption"] = caption
 
             all_figures.append((page_num, fig_idx, figure))
             texts.append(content)
 
     # Compute embeddings in one batch. _embed_with_config may yield None for
-    # items that fail to embed; _insert_chunk accepts embedding=None.
+    # items that fail to embed; they are stored without a vector.
     embeddings: list[list[float] | None] = []
     cuts: Cuts = {}
     if texts:
         embeddings, cuts = _embed_with_config(conn, texts)
 
-    # Resolve the active vec table once (already done here) and bump chunk_count
-    # in a single batched UPDATE after the loop instead of per-row (#392).
-    # _insert_chunk runs with bump_count=False; only figures that actually embed
-    # (embeddings[i] is not None) increment the count, matching the per-row path.
-    vec_table = get_vec_table_name(conn)
-    chunks_created = 0
-    n_inserted = 0
-    try:
-        # Scoped DELETE (#79): select existing figure chunk ids for source_uri,
-        # restricted to the given pages when provided.
-        sql, params = _figure_chunks_query(source_uri, pages)
-        fig_chunk_ids = [
-            r["id"] for r in conn.execute(sql, params).fetchall() if _figure_page(r["chunk_index"]) not in keep_pages
-        ]
-        delete_chunks_cascade(conn, fig_chunk_ids)
+    figures: list[Figure] = []
+    for i, (page_num, fig_idx, figure) in enumerate(all_figures):
+        if fig_idx >= _FIGS_PER_PAGE:
+            logger.warning(
+                "Page %d has %d+ figures; capping chunk_index",
+                page_num,
+                fig_idx + 1,
+            )
+            fig_idx = _FIGS_PER_PAGE - 1
 
-        if all_figures:
-            for i, (page_num, fig_idx, figure) in enumerate(all_figures):
-                content = figure.get("_assembled_content", figure["description"])
-                content_hash = _content_hash(content)
+        # Build enrichment tracking
+        caption = figure.get("_caption")
+        vision_failed = figure.get("_vision_failed", False)
+        enrichment_layers: list[str] = []
+        if caption:
+            enrichment_layers.append("pymupdf4llm")
+        if not vision_failed:
+            enrichment_layers.append("vision_llm")
+        if figure.get("_ocr_text"):
+            enrichment_layers.append("omniparser")
 
-                existing = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (content_hash,)).fetchone()
-                if existing:
-                    continue
+        meta_dict: dict = {
+            "page": page_num,
+            "figure_type": figure["figure_type"],
+            "title": figure["title"],
+            "entities_mentioned": figure["entities_mentioned"],
+            "vision_model": model,
+            "enrichment_layers": enrichment_layers,
+        }
+        if not vision_failed:
+            meta_dict["description_source"] = "vision_llm"
+        if caption:
+            meta_dict["caption_source"] = "pymupdf4llm"
+        if figure.get("_ocr_text"):
+            meta_dict["ocr_source"] = "omniparser"
+        # Track source image for extracted-image figures
+        source_image_name = figure.get("_source_image")
+        if source_image_name:
+            meta_dict["source_image"] = source_image_name
+        chunk_index = _FIGURE_BASE + page_num * _FIGS_PER_PAGE + fig_idx
+        figures.append((chunk_index, texts[i], json.dumps(meta_dict), embeddings[i], cuts.get(i)))
 
-                if fig_idx >= _FIGS_PER_PAGE:
-                    logger.warning(
-                        "Page %d has %d+ figures; capping chunk_index",
-                        page_num,
-                        fig_idx + 1,
-                    )
-                    fig_idx = _FIGS_PER_PAGE - 1
-                chunk_index = _FIGURE_BASE + page_num * _FIGS_PER_PAGE + fig_idx
-
-                # Build enrichment tracking
-                caption = figure.get("_caption")
-                vision_failed = figure.get("_vision_failed", False)
-                enrichment_layers: list[str] = []
-                if caption:
-                    enrichment_layers.append("pymupdf4llm")
-                if not vision_failed:
-                    enrichment_layers.append("vision_llm")
-                if figure.get("_ocr_text"):
-                    enrichment_layers.append("omniparser")
-
-                meta_dict: dict = {
-                    "page": page_num,
-                    "figure_type": figure["figure_type"],
-                    "title": figure["title"],
-                    "entities_mentioned": figure["entities_mentioned"],
-                    "vision_model": model,
-                    "enrichment_layers": enrichment_layers,
-                }
-                if not vision_failed:
-                    meta_dict["description_source"] = "vision_llm"
-                if caption:
-                    meta_dict["caption_source"] = "pymupdf4llm"
-                if figure.get("_ocr_text"):
-                    meta_dict["ocr_source"] = "omniparser"
-                # Track source image for extracted-image figures
-                source_image_name = figure.get("_source_image")
-                if source_image_name:
-                    meta_dict["source_image"] = source_image_name
-                metadata = json.dumps(meta_dict)
-
-                _insert_chunk(
-                    conn,
-                    content_hash=content_hash,
-                    content=content,
-                    source_type="figure",
-                    source_uri=source_uri,
-                    chunk_index=chunk_index,
-                    embedding=embeddings[i],
-                    metadata=metadata,
-                    vec_table=vec_table,
-                    bump_count=False,
-                    cut=cuts.get(i),
-                )
-                chunks_created += 1
-                if embeddings[i] is not None:
-                    n_inserted += 1
-
-        if n_inserted:
-            bump_chunk_count(conn, vec_table, n_inserted)
-
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-
-    return chunks_created
+    # Only the figures of the given pages are replaced (#79), and those of keep_pages stay.
+    sql, params = _figure_chunks_query(source_uri, pages)
+    old_ids = [
+        r["id"] for r in conn.execute(sql, params).fetchall() if _figure_page(r["chunk_index"]) not in keep_pages
+    ]
+    held, _ = replace_figures(conn, source_uri, old_ids, figures)
+    return held
 
 
 def _save_rendered_pngs(

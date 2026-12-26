@@ -1,0 +1,519 @@
+"""Which documents hold a stored passage: ``chunk_occurrences`` and ``document_sessions`` (#611, #173)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from knowledge_base.auto_relate import auto_relate
+from knowledge_base.conclusions import get_conclusions, record_conclusion
+from knowledge_base.db import (
+    co_occurrence_pairs,
+    delete_chunks_cascade,
+    get_connection,
+    get_index_stats,
+    insert_chunk_vec,
+)
+from knowledge_base.embed_swap import backfill_space, create_space, promote_space, truncated_chunks
+from knowledge_base.exceptions import KnowledgeBaseError
+from knowledge_base.folder_summaries import update_folder_summary
+from knowledge_base.ingest import Figure, ingest_file, ingest_text, reingest_file, remove_document
+from knowledge_base.search import search
+from knowledge_base.papers import (
+    add_relationship,
+    get_paper_chunks,
+    register_paper,
+    relocate_paper,
+    suggest_relationships,
+)
+from knowledge_base.vision import CaptionMap, _collect_extracted_images, _extract_captions, _persist_figures
+from knowledge_base.web import _replace_figures
+from tests.conftest import StubEmbedder, add_chunk
+from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
+
+NOTE = "content:///note.md"
+PAGE = "https://page.example.test/article"
+SHARED = "Grayscale opening removes the bright details smaller than its structuring element."
+OWN = "A second passage that only one of the two documents holds."
+VECTOR = [0.1] * TEST_EMBED_DIM
+RETRY = "another call changed some of the same passages meanwhile; the document was not stored, retry"
+
+
+@pytest.fixture
+def store(kb_conn: sqlite3.Connection, stub_document_embedder: StubEmbedder) -> Iterator[sqlite3.Connection]:
+    """A store that must end sound: no chunk without a document, no dangling row, and vectors counted right."""
+    yield kb_conn
+    orphans = "SELECT COUNT(*) FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_occurrences)"
+    assert kb_conn.execute(orphans).fetchone()[0] == 0
+    assert kb_conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    for table, count in kb_conn.execute("SELECT table_name, chunk_count FROM embed_spaces").fetchall():
+        assert kb_conn.execute(f"SELECT COUNT(*) FROM [{table}]").fetchone()[0] == count  # noqa: S608  # registry name
+
+
+def _holders(conn: sqlite3.Connection, content: str) -> list[tuple[str, str, int]]:
+    """The (source_uri, source_type, chunk_index) of each document holding *content*, the first holder first."""
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT source_uri, source_type, chunk_index FROM passages WHERE content = ? ORDER BY occurrence_id",
+            (content,),
+        )
+    ]
+
+
+def _file(tmp_path: Path, name: str, text: str) -> tuple[Path, str]:
+    path = tmp_path / "docs" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    return path, path.resolve().as_posix()
+
+
+# --- every holder is recorded -----------------------------------------------------
+
+
+def test_a_second_document_holds_the_passage_too(store, stub_document_embedder):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+
+    assert stub_document_embedder == [SHARED]
+    assert store.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
+    assert _holders(store, SHARED) == [(PAGE, "web", 0), (NOTE, "markdown", 0)]
+
+
+@pytest.mark.parametrize("figure_first", [True, False])
+def test_a_figure_never_takes_a_text_row(store, figure_first):
+    def figure():
+        _replace_figures(store, PAGE, (0, None), [(9000, SHARED, "{}", VECTOR, None)])
+
+    def text():
+        ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+
+    for write in (figure, text) if figure_first else (text, figure):
+        write()
+
+    assert _holders(store, SHARED) == [(PAGE, "web", 0)]
+
+
+@pytest.mark.parametrize("surface", ["text", "file", "command"])
+def test_a_passage_deleted_while_the_rest_embeds_stores_nothing(
+    store, stub_document_embedder, tmp_path, monkeypatch, capsys, surface
+):
+    from knowledge_base import indexer
+
+    monkeypatch.setattr("knowledge_base.ingest._chunk_text", lambda text: text.split("\n\n"))
+    db = tmp_path / "test.db"
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    path, _uri = _file(tmp_path, "a.md", f"{SHARED}\n\n{OWN}")
+
+    def _deleted_meanwhile(texts, **_kwargs):
+        other = get_connection(db)
+        remove_document(other, PAGE)
+        other.close()
+        return [VECTOR for _ in texts]
+
+    stub_document_embedder.answer = _deleted_meanwhile
+    if surface == "command":
+        with pytest.raises(SystemExit):
+            indexer.main(["--db", str(db), "ingest", str(path)])
+        assert RETRY in json.loads(capsys.readouterr().err)["error"]
+    else:
+        with pytest.raises(KnowledgeBaseError, match=RETRY):
+            if surface == "file":
+                ingest_file(store, path)
+            else:
+                ingest_text(store, path.read_text(), source_uri=NOTE, source_type="markdown")
+
+    assert not store.in_transaction
+    assert store.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+
+
+def test_a_file_of_shared_passages_joins_its_folders_summary(store, tmp_path):
+    first, _ = _file(tmp_path, "a.md", SHARED)
+    copy, _ = _file(tmp_path, "copy.md", SHARED)
+    ingest_file(store, first)
+    assert ingest_file(store, copy)["chunks_added"] == 0
+
+    (summary,) = store.execute("SELECT summary FROM folder_summaries").fetchone()
+    assert [line.split(":")[0] for line in summary.splitlines()] == ["a.md", "copy.md"]
+
+
+def test_a_session_pairs_only_the_documents_ingested_in_it(store):
+    ingest_text(store, SHARED, source_uri="content:///first", source_type="markdown", session_id="s1")
+    ingest_text(store, SHARED, source_uri="content:///second", source_type="markdown", session_id="s2")
+    ingest_text(store, OWN, source_uri="content:///third", source_type="markdown", session_id="s2")
+
+    pairs = co_occurrence_pairs(store)
+    assert [(p["source_uri_a"], p["source_uri_b"]) for p in pairs] == [("content:///second", "content:///third")]
+
+
+# --- a document lets go; the chunk leaves with its last document --------------------
+
+
+def test_a_chunk_leaves_with_its_last_document(store):
+    for uri, session in ((PAGE, "s1"), (NOTE, "s1")):
+        ingest_text(store, SHARED, source_uri=uri, source_type="markdown", session_id=session)
+    ingest_text(store, OWN, source_uri=PAGE, source_type="markdown", session_id="s1")
+
+    assert remove_document(store, PAGE) == {"source_uri": PAGE, "chunks_deleted": 1, "chunks_kept": 1}
+    assert _holders(store, SHARED) == [(NOTE, "markdown", 0)]
+    assert [tuple(r) for r in store.execute("SELECT * FROM document_sessions")] == [(NOTE, "s1")]
+    assert remove_document(store, NOTE) == {"source_uri": NOTE, "chunks_deleted": 1, "chunks_kept": 0}
+    for table in ("chunks", "chunk_occurrences", "document_sessions"):
+        assert store.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0  # noqa: S608  # literal names
+
+
+def test_remove_leaves_another_papers_links_alone(store, tmp_path):
+    """Each paper links to the passage both contain; the removed one's links go, the other's and its evidence stay."""
+    draft, draft_uri = _file(tmp_path, "draft.md", SHARED)
+    published, published_uri = _file(tmp_path, "published.md", SHARED)
+    papers = []
+    for path, uri in ((draft, draft_uri), (published, published_uri)):
+        ingest_file(store, path)
+        papers.append(paper := register_paper(store, uri, source_uri=uri)["paper_id"])
+        chunk = store.execute("SELECT id FROM chunks").fetchone()[0]
+        store.execute("UPDATE papers SET abstract_chunk_id = ? WHERE id = ?", (chunk, paper))
+        store.execute("INSERT INTO methods (name, paper_id, chunk_id) VALUES ('opening', ?, ?)", (paper, chunk))
+        entity = store.execute(
+            "INSERT INTO entities (canonical_name, entity_type, paper_id) VALUES ('opening', 'method', ?)", (paper,)
+        ).lastrowid
+        store.execute(
+            "INSERT INTO entity_mentions (entity_id, surface_form, chunk_id) VALUES (?, 'opening', ?)", (entity, chunk)
+        )
+    add_relationship(store, papers[0], papers[1], "cites", evidence_chunk_id=chunk)
+    conclusion = record_conclusion(store, "claim", source_chunk_ids=[chunk])["conclusion_id"]
+    store.commit()
+    draft.unlink()
+
+    remove_document(store, draft_uri)
+
+    for table, column in (("papers", "abstract_chunk_id"), ("methods", "chunk_id")):
+        links = store.execute(f"SELECT {column} FROM {table} ORDER BY id")  # noqa: S608  # literal names
+        assert [r[0] for r in links] == [None, chunk]
+    mentions = store.execute("SELECT e.paper_id FROM entity_mentions m JOIN entities e ON e.id = m.entity_id")
+    assert [r[0] for r in mentions] == [papers[1]]
+    assert store.execute("SELECT evidence_chunk_id FROM relationships").fetchone()[0] == chunk
+    assert [c["id"] for c in get_conclusions(store)] == [conclusion]
+
+
+@pytest.mark.parametrize("kind", ["pdf", "web"])
+def test_an_identical_figure_keeps_its_id(store, kind):
+    def extract(*descriptions: str) -> int:
+        if kind == "web":
+            figures: list[Figure] = [(9000 + i, d, "{}", VECTOR, None) for i, d in enumerate(descriptions)]
+            return _replace_figures(store, PAGE, (0, None), figures)[0]
+        found = {"figure_type": "chart", "title": "T", "entities_mentioned": []}
+        results = {0: [{**found, "description": d} for d in descriptions]}
+        return _persist_figures(store, PAGE, None, results, CaptionMap({}, {}), "vision-model", None)
+
+    def ids() -> dict[str, int]:
+        return {r["content"]: r["id"] for r in store.execute("SELECT content, id FROM passages")}
+
+    assert extract("the kept figure", "the figure that goes") == 2
+    before = ids()
+    assert extract("a new figure", "the kept figure") == 2
+    after = ids()
+
+    kept, gone, new = (next((c for c in {**before, **after} if w in c), "") for w in ("kept", "goes", "new"))
+    assert set(after) == {kept, new}
+    assert gone in before and after[kept] == before[kept]
+
+
+def test_a_figure_stays_with_its_first_writer(store):
+    """The screenshot and the inline images of a page can say the same: clearing one range leaves the other's figure."""
+
+    def write(lo: int, *texts: str) -> None:
+        figures: list[Figure] = [(lo + i, text, "{}", VECTOR, None) for i, text in enumerate(texts)]
+        _replace_figures(store, PAGE, (lo, lo + 1000), figures)
+
+    write(1000, "a bar chart", "a bar chart")
+    write(2000, "a bar chart")
+    assert _holders(store, "a bar chart") == [(PAGE, "figure", 1000)]
+    write(2000)
+    assert _holders(store, "a bar chart") == [(PAGE, "figure", 1000)]
+
+
+# --- re-ingest replaces only what changed -----------------------------------------
+
+
+@pytest.fixture
+def by_paragraph(monkeypatch) -> None:
+    """Cut a text file at its blank lines, so a test says which passages change."""
+    monkeypatch.setattr("knowledge_base.ingest._chunk_text", lambda text: text.split("\n\n"))
+
+
+def _ids(conn: sqlite3.Connection, uri: str) -> dict[str, int]:
+    return {
+        r["content"]: r["id"] for r in conn.execute("SELECT content, id FROM passages WHERE source_uri = ?", (uri,))
+    }
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_reingesting_one_document_keeps_the_passage_searchable_through_the_other(store, tmp_path):
+    a, a_uri = _file(tmp_path, "a.md", SHARED)
+    b, b_uri = _file(tmp_path, "b.md", f"{SHARED}\n\n{OWN}")
+    ingest_file(store, a)
+    ingest_file(store, b)
+
+    a.write_text("Entirely other words.")
+    assert reingest_file(store, a) == {"file": a_uri, "chunks_deleted": 0, "chunks_added": 1}
+    (hit,) = search(store, "grayscale opening", mode="fts")
+    assert hit.content == SHARED
+    assert _holders(store, SHARED) == [(b_uri, "markdown", 0)]
+
+    b.write_text(OWN)
+    assert reingest_file(store, b) == {"file": b_uri, "chunks_deleted": 1, "chunks_added": 0}
+    assert search(store, "grayscale opening", mode="fts") == []
+
+
+def _pdf_paper(conn: sqlite3.Connection, tmp_path: Path) -> tuple[Path, str, int]:
+    """An ingested, registered PDF of two passages with one extracted figure; its pages are ``parse_pdf``'s patch."""
+    path, uri = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    ingest_file(conn, path)
+    paper = register_paper(conn, "P", source_uri=uri)["paper_id"]
+    _replace_figures(conn, uri, (0, None), [(1_000_000, "a figure of the paper", "{}", VECTOR, None)])
+    return path, uri, paper
+
+
+def test_an_unchanged_reingest_keeps_ids_conclusions_and_figures(store, stub_document_embedder, tmp_path):
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, SHARED), (2, OWN)]):
+        path, uri, paper = _pdf_paper(store, tmp_path)
+        before = _ids(store, uri)
+        assert len(before) > 1
+        conclusion = record_conclusion(store, "claim", source_chunk_ids=list(before.values()))["conclusion_id"]
+        abstract = store.execute("SELECT abstract_chunk_id FROM papers WHERE id = ?", (paper,)).fetchone()[0]
+        update_folder_summary(store, path.parent.as_posix())  # the figure changed it
+        stub_document_embedder.clear()
+
+        assert reingest_file(store, path) == {"file": uri, "chunks_deleted": 0, "chunks_added": 0}
+
+    assert _ids(store, uri) == before
+    assert stub_document_embedder == []
+    (entry,) = get_conclusions(store)
+    assert (entry["id"], entry["source_chunk_ids"]) == (conclusion, list(before.values()))
+    assert store.execute("SELECT abstract_chunk_id FROM papers WHERE id = ?", (paper,)).fetchone()[0] == abstract
+
+
+def test_a_changed_pdf_drops_its_figures(store, tmp_path):
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, SHARED), (2, OWN)]):
+        path, uri, _paper = _pdf_paper(store, tmp_path)
+        text = {c for c in _ids(store, uri) if "figure" not in c}
+        path.write_text("%PDF-1.4 the same text, another drawing")
+
+        assert reingest_file(store, path)["chunks_deleted"] == 1
+
+    assert set(_ids(store, uri)) == text
+
+
+def test_reingest_updates_the_index_and_pages_of_a_moved_passage(store, tmp_path):
+    path, _uri = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    section = "## Opening\n" + SHARED * 15
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, section)]):
+        ingest_file(store, path)
+    placed = (
+        "SELECT id, chunk_index, metadata FROM passages WHERE content LIKE '%Opening%' ORDER BY chunk_index LIMIT 1"
+    )
+    (chunk, index, _) = store.execute(placed).fetchone()
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, "## Preface\n" + OWN * 15), (2, section)]):
+        reingest_file(store, path)
+
+    moved = store.execute(placed).fetchone()
+    assert moved["id"] == chunk
+    assert moved["chunk_index"] > index
+    assert json.loads(moved["metadata"])["pages"] == [2]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_reingest_moves_only_its_own_papers_abstract(store, tmp_path):
+    papers = {}
+    for name in ("draft.md", "published.md"):
+        path, uri = _file(tmp_path, name, f"{SHARED}\n\n{OWN}")
+        ingest_file(store, path)
+        papers[name] = register_paper(store, name, source_uri=uri)["paper_id"]
+    shared = _ids(store, uri)[SHARED]
+    store.execute("UPDATE papers SET abstract_chunk_id = ?", (shared,))
+    store.commit()
+
+    draft, draft_uri = _file(tmp_path, "draft.md", f"A new abstract.\n\n{OWN}")
+    reingest_file(store, draft)
+
+    abstracts = dict(store.execute("SELECT id, abstract_chunk_id FROM papers").fetchall())
+    assert abstracts == {papers["draft.md"]: _ids(store, draft_uri)["A new abstract."], papers["published.md"]: shared}
+
+
+def test_the_schema_refuses_to_delete_a_held_chunk(store):
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+    (chunk,) = _ids(store, NOTE).values()
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        delete_chunks_cascade(store, [chunk])
+    store.rollback()
+
+
+# --- search filters and cites by the holding document ------------------------------
+
+
+@pytest.fixture
+def query_vector(stub_embedder) -> None:
+    """Every query embeds to the vector every stored passage has."""
+
+
+LEGS = pytest.mark.parametrize("mode", ["fts", "vec"])
+
+
+@LEGS
+@pytest.mark.usefixtures("query_vector")
+def test_a_filter_finds_a_passage_by_any_of_its_documents(store, mode):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+
+    for source_type, cited, other in (("web", PAGE, NOTE), ("markdown", NOTE, PAGE), (None, PAGE, NOTE)):
+        (hit,) = search(store, "opening", mode=mode, source_type=source_type)
+        assert (hit.source_type, hit.source_uri, hit.also_in) == (source_type or "web", cited, [other])
+    assert search(store, "opening", mode=mode, source_type="pdf") == []
+
+
+@LEGS
+@pytest.mark.usefixtures("query_vector")
+def test_both_filters_must_hold_for_one_document(store, mode):
+    chunk = add_chunk(store, SHARED, source_uri="/a.pdf", source_type="pdf", chunk_strategy="semantic")
+    insert_chunk_vec(store, chunk, VECTOR)
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+
+    assert search(store, "opening", mode=mode, source_type="pdf", chunk_strategy="mechanical") == []
+    (hit,) = search(store, "opening", mode=mode, source_type="pdf", chunk_strategy="semantic")
+    assert hit.source_uri == "/a.pdf"
+
+
+@LEGS
+@pytest.mark.usefixtures("query_vector")
+def test_a_shared_passage_takes_one_slot_of_top_k(store, mode):
+    for i in range(5):
+        ingest_text(store, SHARED, source_uri=f"content:///copy{i}", source_type="markdown")
+    ingest_text(store, OWN + " No opening here.", source_uri=NOTE, source_type="markdown")
+
+    hits = search(store, "opening", mode=mode, source_type="markdown", top_k=2)
+    assert {h.content for h in hits} == {SHARED, OWN + " No opening here."}
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_a_hit_names_every_document_that_holds_it(store):
+    from knowledge_base.routes.search import search_index
+
+    for uri in (PAGE, NOTE, "content:///third"):
+        ingest_text(store, SHARED, source_uri=uri, source_type="markdown")
+    ingest_text(store, OWN, source_uri=NOTE, source_type="markdown")
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=store):
+        shared, own = sorted(json.loads(search_index("opening passage")), key=lambda hit: hit["content"] != SHARED)
+    assert (shared["source_uri"], shared["also_in"]) == (PAGE, [NOTE, "content:///third"])
+    assert "also_in" not in own
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_a_passage_in_two_boosted_folders_is_boosted_once(store, tmp_path):
+    from knowledge_base.search import FOLDER_BOOST_FACTOR, RRF_K
+
+    for folder in ("one", "two"):
+        path = tmp_path / folder / "a.md"
+        path.parent.mkdir()
+        path.write_text(SHARED)
+        ingest_file(store, path)
+    assert store.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 2
+
+    (hit,) = search(store, "opening", mode="hybrid")
+    assert hit.score == pytest.approx(2 / (RRF_K + 1) * FOLDER_BOOST_FACTOR)
+
+
+# --- every other reader, and moves ------------------------------------------------
+
+
+def test_relocating_onto_an_ingested_path_merges_the_two(store, tmp_path):
+    """A moved file ingested before its relocation holds its passages under both paths."""
+    old, old_uri = _file(tmp_path, "old.md", SHARED)
+    ingest_file(store, old, session_id="s1")
+    paper = register_paper(store, "P", source_uri=old_uri)["paper_id"]
+    _replace_figures(store, old_uri, (0, None), [(1_000_000, "a figure of the paper", "{}", VECTOR, None)])
+    new = old.rename(old.with_name("new.md"))
+    new_uri = new.resolve().as_posix()
+    ingest_file(store, new, session_id="s2")
+
+    relocate_paper(store, paper, str(new))
+
+    assert _holders(store, SHARED) == [(new_uri, "markdown", 0)]
+    assert _holders(store, "a figure of the paper") == [(new_uri, "figure", 1_000_000)]
+    assert [tuple(r) for r in store.execute("SELECT * FROM document_sessions")] == [(new_uri, "s1"), (new_uri, "s2")]
+
+
+def test_relocating_onto_the_same_path_changes_nothing(store, tmp_path):
+    path, uri = _file(tmp_path, "paper.md", SHARED)
+    ingest_file(store, path, session_id="s1")
+    paper = register_paper(store, "P", source_uri=uri)["paper_id"]
+
+    relocate_paper(store, paper, str(path))
+
+    assert _holders(store, SHARED) == [(uri, "markdown", 0)]
+    assert [tuple(r) for r in store.execute("SELECT * FROM document_sessions")] == [(uri, "s1")]
+
+
+def test_a_papers_chunks_include_shared_passages(store, tmp_path):
+    """The published paper reads as itself, though every passage was first stored under its draft."""
+    metadata = {"pages": [1], "images": ["fig.png"]}
+    text = f"{SHARED} doi 10.1000/182\n\n![](fig.png)\n\nFigure 1: An opening."
+    for uri in ("/draft.pdf", "/published.pdf"):
+        ingest_text(store, text, source_uri=uri, source_type="pdf", metadata=metadata)
+    cited = register_paper(store, "Cited", doi="10.1000/182")["paper_id"]
+    paper = register_paper(store, "Published", source_uri="/published.pdf")
+    (tmp_path / "fig.png").touch()
+
+    ((chunk,),) = store.execute("SELECT id FROM chunks").fetchall()
+    assert paper["abstract_chunk_id"] == chunk
+    assert [c["id"] for c in get_paper_chunks(store, paper["paper_id"])] == [chunk]
+    suggestions = suggest_relationships(store, paper["paper_id"])["suggestions"]
+    assert [s["target_paper_id"] for s in suggestions] == [cited]
+    assert _collect_extracted_images(store, "/published.pdf", tmp_path) == [(tmp_path / "fig.png", 1)]
+    assert _extract_captions(store, "/published.pdf").by_image == {"fig.png": "Figure 1: An opening."}
+
+
+def test_a_shared_passage_counts_once(store, tmp_path, capsys):
+    from knowledge_base import indexer
+
+    chunk = add_chunk(store, SHARED, source_uri="/a.pdf", source_type="pdf", chunk_strategy="semantic")
+    insert_chunk_vec(store, chunk, VECTOR)
+    for uri in (PAGE, NOTE):
+        ingest_text(store, SHARED, source_uri=uri, source_type="web" if uri == PAGE else "markdown")
+    space = store.execute("SELECT name FROM embed_spaces").fetchone()[0]
+    store.execute("INSERT INTO embed_truncations VALUES (?, ?, 9, 4)", (chunk, space))
+    record_conclusion(store, "claim", source_chunk_ids=[chunk])
+
+    stats = get_index_stats(store)
+    assert (stats["total_chunks"], stats["by_type"]) == (1, {"pdf": 1, "web": 1, "markdown": 1})
+    assert {(r["source_uri"], r["chunks"]) for r in stats["recent_ingestions"]} == {("/a.pdf", 1), (PAGE, 1), (NOTE, 1)}
+    indexer.main(["--db", str(tmp_path / "test.db"), "status"])
+    status = json.loads(capsys.readouterr().out)
+    assert (status["chunks"], status["sources"]) == (1, 3)
+
+    assert get_conclusions(store)[0]["source_chunks"] == [{"id": chunk, "content": SHARED, "source_uri": "/a.pdf"}]
+    assert [(t["chunk_id"], t["source_uri"]) for t in truncated_chunks(store, space)] == [(chunk, "/a.pdf")]
+
+    for strategy in ("mechanical", "semantic"):  # held as both: each strategy's space takes it
+        created = create_space(store, strategy, TEST_EMBED_MODEL, TEST_EMBED_DIM, chunk_strategy=strategy)
+        assert created["total_chunks"] == 1
+        assert backfill_space(store, strategy)["chunks_processed"] == 1
+        promote_space(store, strategy)
+
+
+def test_papers_sharing_one_footer_are_still_compared(store):
+    """Two papers are compared on the passages they do not share, and a pair with nothing else is skipped."""
+    papers = []
+    for uri, own in (("/a.pdf", "text of a"), ("/b.pdf", "text of b"), ("/copy.pdf", None)):
+        for text in ("the publisher's footer", *([own] if own else [])):
+            ingest_text(store, text, source_uri=uri, source_type="pdf")
+        papers.append(register_paper(store, uri, source_uri=uri)["paper_id"])
+
+    assert auto_relate(store, papers[0]) == {"relationships_created": 1, "papers_compared": 1, "papers_skipped": 1}
+    evidence = store.execute("SELECT evidence_chunk_id FROM relationships").fetchone()[0]
+    assert _holders(store, "text of a") and evidence == _ids(store, "/a.pdf")["text of a"]

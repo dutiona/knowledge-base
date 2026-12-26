@@ -98,6 +98,10 @@ def declared_provider_config(conn: sqlite3.Connection, space: Mapping[str, objec
 # ---------------------------------------------------------------------------
 
 
+#: SQL: the chunks a document holds under one strategy; one held under both belongs to each strategy's space.
+_HELD_AS = "SELECT DISTINCT chunk_id FROM chunk_occurrences WHERE chunk_strategy = ?"
+
+
 def create_space(
     conn: sqlite3.Connection,
     name: str,
@@ -136,7 +140,7 @@ def create_space(
     tbl = space_table_name(name)
 
     # Count target chunks for progress tracking
-    total = conn.execute("SELECT COUNT(*) FROM chunks WHERE chunk_strategy = ?", (chunk_strategy,)).fetchone()[0]
+    total = conn.execute(f"SELECT COUNT(*) FROM ({_HELD_AS})", (chunk_strategy,)).fetchone()[0]  # noqa: S608  # constant SQL
 
     conn.execute(
         "INSERT INTO embed_spaces"
@@ -218,12 +222,13 @@ def record_folder_truncation(
 
 
 def truncated_chunks(conn: sqlite3.Connection, space_name: str) -> list[dict]:
-    """Every chunk *space_name* stores cut, by id, document and token counts, never its text (#620)."""
+    """Every chunk *space_name* stores cut, by id, first document and token counts, never its text (#620)."""
     return [
         dict(row)
         for row in conn.execute(
-            "SELECT t.chunk_id, c.source_uri, t.tokens_before, t.tokens_after FROM embed_truncations t"
-            " JOIN chunks c ON c.id = t.chunk_id WHERE t.space_name = ? ORDER BY t.chunk_id",
+            "SELECT t.chunk_id, (SELECT source_uri FROM chunk_occurrences WHERE chunk_id = t.chunk_id ORDER BY id"
+            " LIMIT 1) AS source_uri, t.tokens_before, t.tokens_after FROM embed_truncations t"
+            " WHERE t.space_name = ? ORDER BY t.chunk_id",
             (space_name,),
         )
     ]
@@ -265,7 +270,7 @@ def backfill_space(
     while True:
         batch = conn.execute(
             f"SELECT c.id, c.content, c.content_hash {_pending_chunks(tbl)}"
-            " AND (? IS NULL OR c.chunk_strategy = ?) AND c.id > ? ORDER BY c.id LIMIT ?",
+            f" AND (? IS NULL OR c.id IN ({_HELD_AS})) AND c.id > ? ORDER BY c.id LIMIT ?",
             (space_name, strategy, strategy, last_id, batch_size),
         ).fetchall()
         if not batch:
@@ -425,7 +430,7 @@ def _check_promotable(conn: sqlite3.Connection, space: sqlite3.Row) -> None:
     if live == 0:
         return
     pending, others = conn.execute(
-        f"SELECT COUNT(*), COUNT(*) FILTER (WHERE c.chunk_strategy != ?) {_pending_chunks(table)}", (strategy, name)
+        f"SELECT COUNT(*), COUNT(*) FILTER (WHERE c.id NOT IN ({_HELD_AS})) {_pending_chunks(table)}", (strategy, name)
     ).fetchone()
     if others:
         raise ValueError(

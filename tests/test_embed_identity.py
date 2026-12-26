@@ -14,7 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from knowledge_base import migrate, server
 from knowledge_base.db import get_connection, init_schema, resolve_db_path
-from tests.conftest import fake_embedding_provider
+from tests.conftest import add_chunk, fake_embedding_provider, roll_back_v7
 from tests.declared_env import TEST_EMBED_DIM
 
 QWEN = "Qwen/Qwen3-Embedding-0.6B"
@@ -64,6 +64,7 @@ def _drop_v5(conn: sqlite3.Connection) -> None:
 
 
 def _drop_v6(conn: sqlite3.Connection) -> None:
+    roll_back_v7(conn)
     conn.execute("DROP TABLE IF EXISTS query_log")
 
 
@@ -118,6 +119,7 @@ def test_a_v6_store_rolled_back_to_v5_migrates_again_with_its_log(tmp_path):
     conn = get_connection(tmp_path / "v6.db")
     init_schema(conn)
     conn.execute("INSERT INTO query_log (query, top_k, mode, keyword_prefilter) VALUES ('attention', 10, 'hybrid', 0)")
+    roll_back_v7(conn)
     conn.execute("UPDATE config SET value = '5' WHERE key = 'schema_version' AND value = '6'")
     conn.commit()
     assert migrate.get_schema_version(conn) == 5
@@ -167,11 +169,8 @@ def test_a_v3_database_migrates_to_v4(tmp_path):
     assert _v4_shape(conn) == fresh
 
 
-def test_a_text_change_drops_a_truncation_record_and_a_metadata_rewrite_keeps_it(kb_conn):
-    chunk = kb_conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
-        " VALUES ('h', 'long', 'markdown', '/docs/a.md', 0)"
-    ).lastrowid
+def test_a_text_change_drops_a_truncation_record_and_the_same_text_keeps_it(kb_conn):
+    chunk = add_chunk(kb_conn, "long", source_uri="/docs/a.md")
     space = kb_conn.execute("SELECT name FROM embed_spaces").fetchone()[0]
     kb_conn.execute(
         "INSERT INTO embed_truncations (chunk_id, space_name, tokens_before, tokens_after) VALUES (?, ?, 9, 4)",
@@ -179,7 +178,7 @@ def test_a_text_change_drops_a_truncation_record_and_a_metadata_rewrite_keeps_it
     )
     records = "SELECT COUNT(*) FROM embed_truncations WHERE chunk_id = ?"
 
-    kb_conn.execute("UPDATE chunks SET content = coalesce(NULL, content), metadata = '{}' WHERE id = ?", (chunk,))
+    kb_conn.execute("UPDATE chunks SET content = content WHERE id = ?", (chunk,))
     assert kb_conn.execute(records, (chunk,)).fetchone()[0] == 1
 
     kb_conn.execute("UPDATE chunks SET content = 'other' WHERE id = ?", (chunk,))
@@ -662,10 +661,7 @@ def _drift_store(tmp_path, monkeypatch, *, named: bool, provider_env: dict[str, 
     for name, value in (provider_env or {}).items():
         monkeypatch.setenv(name, value)
     conn = _store(tmp_path)
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h1', 'some text', 'markdown', '/docs/a.md', 0)"
-    )
+    add_chunk(conn, "some text", source_uri="/docs/a.md")
     conn.commit()
     if named:
         create_space(conn, "alt", "bge-m3", TEST_EMBED_DIM)
@@ -800,10 +796,7 @@ def test_the_comparison_tools_report_a_space_the_endpoint_cannot_serve(tool, kb_
 
     create_space(kb_conn, "alt", "bge-m3", TEST_EMBED_DIM)
     kb_conn.execute("UPDATE embed_spaces SET provider = 'onnx' WHERE name = 'alt'")
-    kb_conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h1', 'some text', 'markdown', '/docs/a.md', 0)"
-    )
+    add_chunk(kb_conn, "some text", source_uri="/docs/a.md")
     kb_conn.commit()
     with patch.object(emb, "_get_conn", return_value=kb_conn):
         if tool == "compare":

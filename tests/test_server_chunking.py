@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from knowledge_base.db import get_connection, init_schema
+from tests.conftest import add_chunk
 
 
 def test_configure_chunking_query(tmp_path):
@@ -70,13 +71,9 @@ def test_search_index_chunk_strategy_passthrough(tmp_path):
     init_schema(conn)
 
     # Insert chunks with different strategies
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('cs_pass1', 'mechanical graph neural network', 'pdf', '/tmp/a.pdf', 0, 'mechanical')"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('cs_pass2', 'semantic graph neural network', 'pdf', '/tmp/b.pdf', 0, 'semantic')"
+    add_chunk(conn, "mechanical graph neural network", source_uri="/tmp/a.pdf", source_type="pdf")
+    add_chunk(
+        conn, "semantic graph neural network", source_uri="/tmp/b.pdf", source_type="pdf", chunk_strategy="semantic"
     )
     conn.commit()
 

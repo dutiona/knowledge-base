@@ -15,7 +15,7 @@ from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.ingest import _insert_chunk
 from knowledge_base.utils import content_hash, serialize_f32
-from tests.conftest import StubEmbedder
+from tests.conftest import StubEmbedder, add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 SECRET = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay"  # an example shape, built here and nowhere committed as one
@@ -149,13 +149,10 @@ QUERY_VALUE = "Xk9Lp2Rt5Yv8Bn1Cx4Df6Qw7Zz0Aa"
 
 
 def _raw_chunk(conn, content: str, *, uri: str = "/d/doc.md", metadata: str = "{}", index: int = 0) -> int:
-    """A row as stored before #592: no redaction on the way in."""
-    cur = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'markdown', ?, ?, ?)",
-        (content_hash(content), content, uri, index, metadata),
-    )
-    return int(cur.lastrowid or 0)
+    """A chunk as stored before #592: no redaction on the way in."""
+    chunk_id = add_chunk(conn, content, source_uri=uri, chunk_index=index)
+    conn.execute("UPDATE chunk_occurrences SET metadata = ? WHERE chunk_id = ?", (metadata, chunk_id))
+    return chunk_id
 
 
 def _run(db: Path, *argv: str) -> int:
@@ -221,7 +218,7 @@ def test_report_and_rewrite_redact_a_secret_metadata_key(kb_conn, tmp_path, vect
     )
     assert _run(tmp_path / "test.db", "redact", "--rewrite") == 0
     conn = _open(tmp_path / "test.db")
-    stored = conn.execute("SELECT metadata FROM chunks WHERE id = ?", (cid,)).fetchone()[0]
+    stored = conn.execute("SELECT metadata FROM passages WHERE id = ?", (cid,)).fetchone()[0]
     conn.close()
     assert json.loads(stored) == {"[REDACTED:aws-access-key]": "value"}
 
@@ -321,8 +318,6 @@ def test_rewrite_merges_rows_identical_after_redaction(kb_conn, tmp_path, vector
     cid = kb_conn.execute(
         "INSERT INTO conclusions (claim, source_chunk_ids) VALUES ('c', ?)", (json.dumps([dup, keep, second]),)
     ).lastrowid
-    for chunk, session in ((dup, "s1"), (keep, "s1"), (keep, "s2"), (second, "s3")):
-        kb_conn.execute("INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)", (chunk, session))
     kb_conn.commit()
     kb_conn.close()
 
@@ -339,8 +334,6 @@ def test_rewrite_merges_rows_identical_after_redaction(kb_conn, tmp_path, vector
         keep,
         first,
     ]
-    sessions = {(r[0], r[1]) for r in conn.execute("SELECT chunk_id, session_id FROM chunk_sessions")}
-    assert sessions == {(keep, "s1"), (keep, "s2"), (first, "s3")}
     conn.close()
 
 
@@ -471,7 +464,7 @@ def test_rewrite_strips_metadata_userinfo_and_keeps_query(kb_conn, tmp_path, vec
     vectors.clear()
     assert _run(db, "redact", "--rewrite") == 0
     conn = _open(db)
-    meta = json.loads(conn.execute("SELECT metadata FROM chunks WHERE id = ?", (cid,)).fetchone()[0])
+    meta = json.loads(conn.execute("SELECT metadata FROM passages WHERE id = ?", (cid,)).fetchone()[0])
     assert meta["image_url"] == f"https://docs.example.test/i.png?sig={QUERY_VALUE}"
     assert conn.execute("SELECT COUNT(*) FROM chunks_vec WHERE chunk_id = ?", (cid,)).fetchone()[0] == 1
     conn.close()
@@ -616,7 +609,7 @@ def test_report_reads_a_document_stored_by_the_new_chunker_as_clean(kb_conn, tmp
     with pytest.MonkeyPatch.context() as m:
         m.setattr("knowledge_base.ingest._embed_with_config", lambda conn, texts: ([None] * len(texts), {}))
         ingest_text(kb_conn, text, source_uri="content://notes/long", source_type="markdown")
-    contents = [r[0] for r in kb_conn.execute("SELECT content FROM chunks ORDER BY chunk_index")]
+    contents = [r[0] for r in kb_conn.execute("SELECT content FROM passages ORDER BY chunk_index")]
     assert any(a[-200:] == b[:200] for a, b in pairwise(contents)), "some rows must be read in context"
     kb_conn.close()
     assert _run(db, "redact") == 0
@@ -682,3 +675,84 @@ def test_rewrite_pairs_windows_the_markdown_chunker_stored_stripped(kb_conn, tmp
 
     assert _run(db, "redact", "--rewrite") == 0
     assert not _windows(SECRET.encode(), 8) & _windows(_file_bytes(db), 8)
+
+
+# --- every document of a chunk (#611) ----------------------------------------------
+
+
+def _held_too(conn, chunk_id: int, uri: str, *, metadata: str = "{}", index: int = 0) -> None:
+    """A second document holding a stored chunk, its metadata as stored before #592."""
+    conn.execute(
+        "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index, metadata)"
+        " VALUES (?, ?, 'markdown', ?, ?)",
+        (chunk_id, uri, index, metadata),
+    )
+
+
+def test_a_shared_row_is_redacted_in_every_documents_context(kb_conn, tmp_path, vectors, capsys):
+    """The row ends inside a secret that only its second document goes on with; metadata is each document's own."""
+    db = tmp_path / "test.db"
+    head = ("lorem ipsum " * 200)[:988] + SECRET[:12]
+    harmless = _legacy_windows(head + "-- another ending " * 60)
+    leaking = _legacy_windows(head + SECRET[12:] + " " + "dolor sit amet " * 80)
+    shared = harmless[0]
+    assert shared == leaking[0]
+    shared_id = _with_vector(kb_conn, shared, uri="content://a", index=0)
+    _with_vector(kb_conn, harmless[1], uri="content://a", index=1)
+    _held_too(kb_conn, shared_id, "content://b", metadata=json.dumps({"title": f"aws {AWS_KEY}"}))
+    _with_vector(kb_conn, leaking[1], uri="content://b", index=1)
+    kb_conn.commit()
+    kb_conn.close()
+
+    assert _run(db, "redact") == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["rows_to_rewrite"]["metadata"] == 1 and shared_id in report["chunk_ids"]
+    assert _run(db, "redact", "--rewrite") == 0
+
+    conn = _open(db)
+    stored = conn.execute("SELECT source_uri, content, metadata FROM passages WHERE id = ? ORDER BY 1", (shared_id,))
+    (a, content, a_metadata), (b, _, b_metadata) = stored.fetchall()
+    conn.close()
+    assert (a, b) == ("content://a", "content://b")
+    assert SECRET[:12] not in content
+    assert (json.loads(a_metadata), json.loads(b_metadata)) == ({}, {"title": "aws [REDACTED:aws-access-key]"})
+
+
+def test_a_merge_keeps_both_documents(kb_conn, tmp_path, vectors):
+    """Two rows that become one after redaction: every document of either holds the survivor, once."""
+    db = tmp_path / "test.db"
+    dirty = json.dumps({"title": f"aws {AWS_KEY}"})
+    keep = _with_vector(kb_conn, "token [REDACTED:github-pat] x", uri="/d/k.md")
+    dup = _with_vector(kb_conn, f"token {SECRET} x", uri="/d/dup.md", metadata=dirty)
+    _held_too(kb_conn, dup, "/d/k.md")
+    kb_conn.commit()
+    kb_conn.close()
+
+    assert _run(db, "redact", "--rewrite") == 0
+
+    conn = _open(db)
+    rows = conn.execute("SELECT id, source_uri, metadata FROM passages ORDER BY source_uri").fetchall()
+    assert [(r["id"], r["source_uri"]) for r in rows] == [(keep, "/d/dup.md"), (keep, "/d/k.md")]
+    assert AWS_KEY not in rows[0]["metadata"]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    conn.close()
+
+
+def test_two_uris_that_differ_by_userinfo_become_one_document(kb_conn, tmp_path, vectors):
+    db = tmp_path / "test.db"
+    clean, dirty = "https://docs.example.test/p", "https://reader:example-pass@docs.example.test/p"
+    shared = _with_vector(kb_conn, "a passage both revisions hold", uri=clean)
+    _held_too(kb_conn, shared, dirty)
+    _with_vector(kb_conn, "a passage of the later one", uri=dirty, index=1)
+    kb_conn.executemany("INSERT INTO document_sessions VALUES (?, ?)", [(clean, "s1"), (dirty, "s1"), (dirty, "s2")])
+    kb_conn.commit()
+    kb_conn.close()
+
+    assert _run(db, "redact", "--rewrite") == 0
+
+    conn = _open(db)
+    held = conn.execute("SELECT source_uri, content FROM passages ORDER BY chunk_index").fetchall()
+    assert [tuple(r) for r in held] == [(clean, "a passage both revisions hold"), (clean, "a passage of the later one")]
+    assert [tuple(r) for r in conn.execute("SELECT * FROM document_sessions")] == [(clean, "s1"), (clean, "s2")]
+    conn.close()
+    assert not _windows(b"example-pass", 11) & _windows(_file_bytes(db), 11)

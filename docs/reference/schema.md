@@ -17,13 +17,18 @@ erDiagram
         INTEGER id PK
         TEXT content_hash UK
         TEXT content
-        TEXT source_type
-        TEXT source_uri
-        INTEGER chunk_index
-        TEXT session_id
-        TEXT chunk_strategy
         TEXT created_at
+    }
+
+    chunk_occurrences {
+        INTEGER id PK
+        INTEGER chunk_id FK
+        TEXT source_uri
+        TEXT source_type
+        INTEGER chunk_index
+        TEXT chunk_strategy
         TEXT metadata
+        TEXT ingested_at
     }
 
     chunks_fts {
@@ -127,9 +132,9 @@ erDiagram
         REAL confidence
     }
 
-    chunk_sessions {
-        INTEGER chunk_id FK
-        TEXT session_id
+    document_sessions {
+        TEXT source_uri PK
+        TEXT session_id PK
     }
 
     jobs {
@@ -146,7 +151,8 @@ erDiagram
         TEXT completed_at
     }
 
-    chunks ||--o{ chunk_sessions : "session membership"
+    chunks ||--|{ chunk_occurrences : "held by"
+    chunk_occurrences }o--o{ document_sessions : "source_uri"
     papers ||--o{ paper_paths : "has paths"
     papers ||--o{ relationships : "source"
     papers ||--o{ relationships : "target"
@@ -310,47 +316,61 @@ configure time and again before each request.
 
 ### chunks
 
-Primary content storage. Each row is one chunk of ingested text.
+Primary content storage. Each row is one passage, stored once however many documents contain it; the documents are in
+`chunk_occurrences`.
 
-| Column           | Type    | Constraints               | Default           | Description                                                                      |
-| ---------------- | ------- | ------------------------- | ----------------- | -------------------------------------------------------------------------------- |
-| `id`             | INTEGER | PRIMARY KEY AUTOINCREMENT | --                | Chunk ID                                                                         |
-| `content_hash`   | TEXT    | NOT NULL, UNIQUE          | --                | SHA-256 {term}`content hash` for deduplication                                   |
-| `content`        | TEXT    | NOT NULL                  | --                | Raw text content                                                                 |
-| `source_type`    | TEXT    | NOT NULL, CHECK           | --                | One of: `pdf`, `markdown`, `code`, `web`, `note`, `figure`                       |
-| `source_uri`     | TEXT    | NOT NULL                  | --                | File path or URL of the source                                                   |
-| `chunk_index`    | INTEGER | NOT NULL                  | --                | Position within the source (0-based; figures use 1,000,000+ encoding)            |
-| `session_id`     | TEXT    | --                        | --                | **Deprecated.** Ingestion session ID (superseded by `chunk_sessions` join table) |
-| `chunk_strategy` | TEXT    | NOT NULL                  | `'mechanical'`    | Chunking strategy: `mechanical` (8K) or `semantic` (32K)                         |
-| `created_at`     | TEXT    | NOT NULL                  | `datetime('now')` | ISO 8601 timestamp                                                               |
-| `metadata`       | TEXT    | --                        | `'{}'`            | JSON metadata blob                                                               |
-
-**CHECK constraint:** `source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure')`
-
-**Index:** `idx_chunks_session_id` on `(session_id)` -- accelerates co-occurrence joins.
-
-**Session tracking:** Session associations are stored in the `chunk_sessions` join table (see below), enabling N:M relationships between chunks and sessions. The `chunks.session_id` column is retained for backward compatibility but is no longer read by `co_occurrence_pairs()`. See [Ingesting Documents > Session Tracking](../usage/ingesting-documents.md#session-tracking-co-occurrence) for usage details.
+| Column         | Type    | Constraints               | Default           | Description                                    |
+| -------------- | ------- | ------------------------- | ----------------- | ---------------------------------------------- |
+| `id`           | INTEGER | PRIMARY KEY AUTOINCREMENT | --                | Chunk ID, never reused                         |
+| `content_hash` | TEXT    | NOT NULL, UNIQUE          | --                | SHA-256 {term}`content hash` for deduplication |
+| `content`      | TEXT    | NOT NULL                  | --                | Text content, redacted                         |
+| `created_at`   | TEXT    | NOT NULL                  | `datetime('now')` | When the passage was first stored              |
 
 ---
 
-### chunk_sessions
+### chunk_occurrences
 
-N:M join table mapping chunks to ingestion sessions. Introduced in #139 to replace the 1:1 `chunks.session_id` column.
+Schema v7 (#611). One row per (document, chunk): which documents hold a passage, and where. A chunk leaves with its last
+row.
 
-| Column       | Type    | Constraints                                   | Description          |
-| ------------ | ------- | --------------------------------------------- | -------------------- |
-| `chunk_id`   | INTEGER | NOT NULL, FK → `chunks(id)` ON DELETE CASCADE | Chunk ID             |
-| `session_id` | TEXT    | NOT NULL                                      | Ingestion session ID |
+| Column           | Type    | Constraints                                    | Default           | Description                                                           |
+| ---------------- | ------- | ---------------------------------------------- | ----------------- | --------------------------------------------------------------------- |
+| `id`             | INTEGER | PRIMARY KEY                                    | --                | A chunk's lowest is the first document that held it, cited by default |
+| `chunk_id`       | INTEGER | NOT NULL, FK → `chunks(id)`, no `ON DELETE`    | --                | The passage; SQLite refuses to delete a chunk a document holds        |
+| `source_uri`     | TEXT    | NOT NULL, UNIQUE with `chunk_id`               | --                | The document: a file path, a URL or a `content://` name               |
+| `source_type`    | TEXT    | NOT NULL, CHECK                                | --                | One of: `pdf`, `markdown`, `code`, `web`, `note`, `figure`            |
+| `chunk_index`    | INTEGER | NOT NULL                                       | --                | Position within the document (0-based; figures use 1,000,000+)        |
+| `chunk_strategy` | TEXT    | NOT NULL                                       | `'mechanical'`    | Chunking strategy: `mechanical` (8K) or `semantic` (32K)              |
+| `metadata`       | TEXT    | NOT NULL                                       | `'{}'`            | JSON metadata, redacted                                               |
+| `ingested_at`    | TEXT    | NOT NULL                                       | `datetime('now')` | The document's latest ingest that found the passage                   |
 
-**UNIQUE constraint:** `(chunk_id, session_id)` — prevents duplicate associations. `INSERT OR IGNORE` is idempotent.
+**CHECK constraint:** `source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure')`
 
-**Index:** `idx_chunk_sessions_session` on `(session_id)` — accelerates co-occurrence CTE joins.
+**Indexes:** `idx_chunk_occurrences_document`, unique on `(source_uri, chunk_id)`; `idx_chunk_occurrences_chunk` on
+`(chunk_id)`.
 
-**Why N:M:** Content-hash deduplication skips existing chunks on re-ingest. With the old 1:1 column, the new session was silently lost. The join table allows `INSERT OR IGNORE` on the dedup path, preserving all session associations regardless of whether the chunk itself was skipped.
+A document holds a chunk once: ingesting it again rewrites the row, but a figure never replaces the document's own text.
 
-**Co-occurrence query:** The `co_occurrence_pairs()` CTE joins `chunk_sessions` → `chunks` to compute `DISTINCT (source_uri, session_id)` pairs, then self-joins to find documents sharing sessions. Complexity is proportional to documents, not chunks.
+**View `passages`:** each occurrence with its chunk (`id`, `content_hash`, `content`, `occurrence_id` and the columns
+above). A passage held by two documents is two rows.
 
-**Migration:** `_migrate_chunk_sessions()` creates the table and backfills from existing `chunks.session_id` values. Runs idempotently via `init_schema()`.
+**Migration:** `migrate.add_v7_chunk_occurrences()` makes the document each chunk row named its first holder, then drops
+those columns from `chunks`. The README gives the SQL that goes back to v6.
+
+---
+
+### document_sessions
+
+Schema v7 (#611, #173). The sessions each document was ingested in; it replaces `chunk_sessions`, which gave one document's
+session to every document sharing the chunk. See
+[Session Tracking](../usage/ingesting-documents.md#session-tracking-co-occurrence).
+
+| Column       | Type | Constraints                       | Description          |
+| ------------ | ---- | --------------------------------- | -------------------- |
+| `source_uri` | TEXT | NOT NULL, PRIMARY KEY (composite) | The document         |
+| `session_id` | TEXT | NOT NULL, PRIMARY KEY (composite) | Ingestion session ID |
+
+`co_occurrence_pairs()` joins the table with itself on `session_id`.
 
 ---
 
@@ -381,7 +401,7 @@ N:M join table mapping chunks to ingestion sessions. Introduced in #139 to repla
 | `embedding` | float[N] | Vector embedding (N = configured `embed_dim`, default 1024) |
 | `chunk_id`  | INTEGER  | Auxiliary column linking to `chunks.id`                     |
 
-Each row's `rowid` equals its `chunk_id`: a filtered vector search restricts the KNN with `rowid IN (SELECT id FROM chunks WHERE …)`, which relies on it.
+Each row's `rowid` equals its `chunk_id`: a filtered vector search restricts the KNN with `rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE …)`, which relies on it.
 
 Dimension is read from `config.embed_dim` at schema creation time. A re-embed creates a new space table rather than recreating this one.
 

@@ -165,7 +165,7 @@ in-container path; that keeps the key out of the unit file and out of the contai
 inherit. `--env-file` with `KNOWLEDGE_BASE_EMBED_API_KEY` still works. Without them the server
 exits 78 at start (see the README's Configuration section). A llama.cpp embedder with a known model file declares its
 served artifact too (`KNOWLEDGE_BASE_EMBED_ARTIFACT_SHA256`, `_POOLING`, `_NORMALIZATION`, `_MAX_INPUT_TOKENS`, all
-four), so the store records the exact ADR-0015 identity. A database from before schema v6 needs
+four), so the store records the exact ADR-0015 identity. A database from before schema v7 needs
 `knowledge-base-ingest migrate` with the unit stopped before the new image starts.
 
 Maintenance commands run through the same image as the unit, with the same user namespace, both volumes (the named

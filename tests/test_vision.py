@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.exceptions import ExtractionError, NotFoundError, ValidationError
 from knowledge_base.vision import _FIGURE_BASE, _FIGS_PER_PAGE, _figure_chunks_query
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -37,27 +38,17 @@ def test_figure_chunks_query_selects_correct_ids(vision_conn):
 
     def add_fig(page: int, fig_idx: int, tag: str) -> int:
         cidx = _FIGURE_BASE + page * _FIGS_PER_PAGE + fig_idx
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-            "VALUES (?, ?, 'figure', ?, ?)",
-            (tag, f"figure {tag}", uri, cidx),
-        )
+        add_chunk(conn, f"figure {tag}", source_uri=uri, source_type="figure", chunk_index=cidx)
         return conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
     p0 = add_fig(0, 0, "p0")
     p1 = add_fig(1, 0, "p1")
     p2 = add_fig(2, 0, "p2")
     # Decoys that must NEVER match: a figure for ANOTHER uri, and a non-figure chunk for THIS uri.
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('other', 'x', 'figure', '/p/other.pdf', ?)",
-        (_FIGURE_BASE,),
+    add_chunk(
+        conn, "x", source_uri="/p/other.pdf", source_type="figure", chunk_index=_FIGURE_BASE, content_hash="other"
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('text', 'x', 'pdf', ?, 0)",
-        (uri,),
-    )
+    add_chunk(conn, "x", source_uri=uri, source_type="pdf")
     conn.commit()
 
     def run(pages: list[int] | None) -> set[int]:
@@ -205,13 +196,16 @@ def test_schema_accepts_figure_source_type(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('fig_hash', 'Figure 1: architecture diagram', 'figure', '/tmp/paper.pdf#fig1', 0)"
+    add_chunk(
+        conn,
+        "Figure 1: architecture diagram",
+        source_uri="/tmp/paper.pdf#fig1",
+        source_type="figure",
+        content_hash="fig_hash",
     )
     conn.commit()
 
-    row = conn.execute("SELECT source_type FROM chunks WHERE content_hash = 'fig_hash'").fetchone()
+    row = conn.execute("SELECT source_type FROM passages WHERE content_hash = 'fig_hash'").fetchone()
     assert row["source_type"] == "figure"
 
 
@@ -249,7 +243,7 @@ def test_migration_preserves_existing_data(tmp_path):
     init_schema(conn)
 
     # Verify old data is preserved
-    rows = conn.execute("SELECT content_hash, source_type FROM chunks ORDER BY id").fetchall()
+    rows = conn.execute("SELECT content_hash, source_type FROM passages ORDER BY id").fetchall()
     assert len(rows) == 2
     assert rows[0]["content_hash"] == "old_hash_1"
     assert rows[0]["source_type"] == "pdf"
@@ -257,14 +251,8 @@ def test_migration_preserves_existing_data(tmp_path):
     assert rows[1]["source_type"] == "note"
 
     # Verify 'figure' inserts now work
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('fig_hash', 'Figure 1: architecture', 'figure', '/tmp/paper.pdf#fig1', 0)"
-    )
+    add_chunk(conn, "Figure 1: architecture", source_uri="/tmp/paper.pdf#fig1", source_type="figure")
     conn.commit()
-
-    fig_row = conn.execute("SELECT source_type FROM chunks WHERE content_hash = 'fig_hash'").fetchone()
-    assert fig_row["source_type"] == "figure"
 
     # Verify FTS still works after migration
     fts_rows = conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'architecture'").fetchall()
@@ -598,11 +586,7 @@ def test_get_paper_source_uri_found(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('abs_hash', 'abstract text', 'pdf', '/tmp/paper.pdf', 0)"
-    )
-    chunk_id = conn.execute("SELECT id FROM chunks WHERE content_hash = 'abs_hash'").fetchone()["id"]
+    chunk_id = add_chunk(conn, "abstract text", source_uri="/tmp/paper.pdf", source_type="pdf")
     conn.execute(
         "INSERT INTO papers (title, abstract_chunk_id) VALUES ('Test Paper', ?)",
         (chunk_id,),
@@ -791,12 +775,7 @@ def _setup_paper_with_pdf(tmp_path, pages_text: list[str] | None = None):
     init_schema(conn)
 
     # Insert a chunk so the paper has a source_uri
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('abs_hash', 'abstract text', 'pdf', ?, 0)",
-        (pdf_path,),
-    )
-    chunk_id = conn.execute("SELECT id FROM chunks WHERE content_hash = 'abs_hash'").fetchone()["id"]
+    chunk_id = add_chunk(conn, "abstract text", source_uri=pdf_path, source_type="pdf")
     conn.execute(
         "INSERT INTO papers (title, abstract_chunk_id) VALUES ('Test Paper', ?)",
         (chunk_id,),
@@ -863,7 +842,7 @@ def test_extract_figures_end_to_end(mock_vision, mock_embed, tmp_path):
     assert result["errors"] == []
 
     # Verify chunk in DB
-    rows = conn.execute("SELECT * FROM chunks WHERE source_type = 'figure'").fetchall()
+    rows = conn.execute("SELECT * FROM passages WHERE source_type = 'figure'").fetchall()
     assert len(rows) == 1
 
     row = rows[0]
@@ -903,7 +882,7 @@ def test_extract_figures_idempotent(mock_vision, mock_embed, tmp_path):
 
     # First run
     extract_figures(conn, paper_id=paper_id, pages=[0])
-    count_1 = conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"]
+    count_1 = conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"]
 
     # Second run — old chunks should be deleted first
     # Use a different description so content_hash differs
@@ -917,13 +896,13 @@ def test_extract_figures_idempotent(mock_vision, mock_embed, tmp_path):
     ]
     mock_vision.return_value = mock_figures_2
     extract_figures(conn, paper_id=paper_id, pages=[0])
-    count_2 = conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"]
+    count_2 = conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"]
 
     assert count_1 == 1
     assert count_2 == 1  # No duplicates — old one was deleted
 
     # Verify it's the new one
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert "v2" in row["content"]
 
 
@@ -951,7 +930,7 @@ def test_extract_figures_idempotent_with_fk_references(mock_vision, mock_embed, 
     result1 = extract_figures(conn, paper_id=paper_id, pages=[0])
     assert result1["chunks_created"] == 1
 
-    fig_chunk_id = conn.execute("SELECT id FROM chunks WHERE source_type = 'figure'").fetchone()["id"]
+    fig_chunk_id = conn.execute("SELECT id FROM passages WHERE source_type = 'figure'").fetchone()["id"]
 
     # Simulate extract_structure creating FK references to figure chunks:
     # 1. entity_mentions referencing the figure chunk
@@ -1039,7 +1018,7 @@ def test_extract_figures_cleans_conclusions_and_other_fk_refs(mock_vision, mock_
     result1 = extract_figures(conn, paper_id=paper_id, pages=[0])
     assert result1["chunks_created"] == 1
 
-    fig_chunk_id = conn.execute("SELECT id FROM chunks WHERE source_type = 'figure'").fetchone()["id"]
+    fig_chunk_id = conn.execute("SELECT id FROM passages WHERE source_type = 'figure'").fetchone()["id"]
 
     # --- Create FK references to the figure chunk in ALL missing tables ---
 
@@ -1140,7 +1119,7 @@ def test_extract_figures_pages_hint(mock_vision, mock_embed, tmp_path):
     assert mock_vision.call_count == 1
 
     # Verify chunk_index encodes page 1
-    row = conn.execute("SELECT chunk_index FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT chunk_index FROM passages WHERE source_type = 'figure'").fetchone()
     assert row["chunk_index"] == _FIGURE_BASE + 1 * _FIGS_PER_PAGE + 0
 
 
@@ -1181,7 +1160,7 @@ def test_extract_figures_scoped_delete_preserves_other_pages(mock_vision, mock_e
 
     # Both pages should have figure chunks
     rows = conn.execute(
-        "SELECT chunk_index, content FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index"
+        "SELECT chunk_index, content FROM passages WHERE source_type = 'figure' ORDER BY chunk_index"
     ).fetchall()
     assert len(rows) == 2
     assert rows[0]["chunk_index"] == _FIGURE_BASE + 0 * _FIGS_PER_PAGE + 0  # page 0
@@ -1201,7 +1180,7 @@ def test_extract_figures_scoped_delete_preserves_other_pages(mock_vision, mock_e
     extract_figures(conn, paper_id=paper_id, pages=[0])
 
     rows = conn.execute(
-        "SELECT chunk_index, content FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index"
+        "SELECT chunk_index, content FROM passages WHERE source_type = 'figure' ORDER BY chunk_index"
     ).fetchall()
     assert len(rows) == 2, f"Expected 2 figure chunks, got {len(rows)}: page 2 was destroyed"
     assert rows[0]["chunk_index"] == _FIGURE_BASE + 0 * _FIGS_PER_PAGE + 0
@@ -1243,7 +1222,7 @@ def test_extract_figures_fig_idx_overflow_capped(mock_vision, mock_embed, tmp_pa
     assert len(overflow_warnings) == 5
 
     # All chunk_index values must stay within page 0's slot
-    rows = conn.execute("SELECT chunk_index FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index").fetchall()
+    rows = conn.execute("SELECT chunk_index FROM passages WHERE source_type = 'figure' ORDER BY chunk_index").fetchall()
     for row in rows:
         assert _FIGURE_BASE + 0 * _FIGS_PER_PAGE <= row["chunk_index"] < _FIGURE_BASE + 1 * _FIGS_PER_PAGE, (
             f"chunk_index {row['chunk_index']} overflows page 0 slot"
@@ -1271,27 +1250,23 @@ def test_extract_figures_full_extraction_deletes_all(mock_vision, mock_embed, tm
     mock_vision.return_value = fig
     mock_embed.return_value = ([[0.1] * TEST_EMBED_DIM], {})
     extract_figures(conn, paper_id=paper_id, pages=[0])
-    assert conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"] == 1
+    assert conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"] == 1
 
     # Full extraction (pages=None) — should wipe page 0's figure even if heuristic
     # only processes page 0 again (the DELETE is unscoped)
     mock_vision.return_value = []  # no figures found
     extract_figures(conn, paper_id=paper_id, pages=None)
-    assert conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"] == 0
 
 
 def test_extract_figures_empty_pages_is_noop(tmp_path):
     """pages=[] should return immediately without deleting anything (#79)."""
     from knowledge_base.vision import extract_figures
 
-    conn, paper_id, _ = _setup_paper_with_pdf(tmp_path, ["Page 0"])
+    conn, paper_id, pdf_path = _setup_paper_with_pdf(tmp_path, ["Page 0"])
 
     # Pre-seed a figure chunk to verify it survives
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('fig_hash', 'existing figure', 'figure', "
-        "(SELECT source_uri FROM chunks WHERE source_type='pdf' LIMIT 1), 1000000)",
-    )
+    add_chunk(conn, "existing figure", source_uri=pdf_path, source_type="figure", chunk_index=1_000_000)
     conn.commit()
 
     result = extract_figures(conn, paper_id=paper_id, pages=[])
@@ -1299,7 +1274,7 @@ def test_extract_figures_empty_pages_is_noop(tmp_path):
     assert result["pages_processed"] == 0
     assert result["figures_found"] == 0
     # The existing figure chunk must NOT have been deleted
-    assert conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"] == 1
+    assert conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"] == 1
 
 
 @patch("knowledge_base.vision._embed_with_config")
@@ -1356,7 +1331,8 @@ def _describe(text: str):
 def _stored_figures(conn) -> dict[int, list[tuple[int, str]]]:
     """The stored figure chunks by 0-based page, as ``(id, content)``."""
     stored: dict[int, list[tuple[int, str]]] = {}
-    for row in conn.execute("SELECT id, content, metadata FROM chunks WHERE source_type = 'figure' ORDER BY id"):
+    rows = conn.execute("SELECT id, content, metadata FROM passages WHERE source_type = 'figure' ORDER BY chunk_index")
+    for row in rows:
         stored.setdefault(json.loads(row["metadata"])["page"], []).append((row["id"], row["content"]))
     return stored
 
@@ -1426,10 +1402,13 @@ def _paper_with_two_captioned_images(tmp_path, mock_img_dir):
     for name, color in (("a.png", "red"), ("b.png", "blue")):
         Image.new("RGB", (8, 8), color=color).save(tmp_path / name)
     text = "![](a.png)\n\nFigure 1: Loss.\n\n" + "Text.\n\n" * 5 + "![](b.png)\n\nFigure 2: Accuracy.\n"
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES ('two', ?, 'pdf', ?, 1, ?)",
-        (text, pdf_path, json.dumps({"images": ["a.png", "b.png"], "pages": [1]})),
+    add_chunk(
+        conn,
+        text,
+        source_uri=pdf_path,
+        source_type="pdf",
+        chunk_index=1,
+        metadata=json.dumps({"images": ["a.png", "b.png"], "pages": [1]}),
     )
     conn.commit()
     return conn, paper_id
@@ -1574,13 +1553,13 @@ def test_extract_figures_transaction_rollback(mock_vision, mock_embed, tmp_path)
         return original_insert_chunk(*args, **kwargs)
 
     with (
-        patch("knowledge_base.vision._insert_chunk", side_effect=failing_insert),
+        patch("knowledge_base.ingest._insert_chunk", side_effect=failing_insert),
         pytest.raises(RuntimeError, match="Simulated insert failure"),
     ):
         extract_figures(conn, paper_id=paper_id, pages=[0])
 
     # Rollback should have cleaned up: no figure chunks at all
-    figure_count = conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"]
+    figure_count = conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"]
     assert figure_count == 0, "Transaction should have been rolled back"
 
     vec_count = conn.execute("SELECT COUNT(*) as c FROM chunks_vec").fetchone()["c"]
@@ -2087,7 +2066,7 @@ def test_extract_figures_with_omniparser_single_figure(mock_omni, mock_vision, m
     assert result["omniparser_enriched"] == 1
 
     # Verify description was enriched
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert "A bar chart showing results" in row["content"]
     assert "X-axis label" in row["content"]
     assert "data point" in row["content"]
@@ -2133,7 +2112,7 @@ def test_extract_figures_with_omniparser_multi_figure(mock_omni, mock_vision, mo
 
     # OCR text should be in the [OCR] section, NOT in [Description]
     rows = conn.execute(
-        "SELECT content, metadata FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index"
+        "SELECT content, metadata FROM passages WHERE source_type = 'figure' ORDER BY chunk_index"
     ).fetchall()
     for row in rows:
         # OCR should appear in content (via [OCR] section)
@@ -2173,7 +2152,7 @@ def test_extract_figures_omniparser_failure_graceful(mock_omni, mock_vision, moc
     assert result["chunks_created"] == 1
     assert result["omniparser_enriched"] == 0
 
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert row["content"] == "Original caption only"
 
 
@@ -2202,7 +2181,7 @@ def test_extract_figures_without_omniparser(mock_vision, mock_embed, tmp_path):
     assert result["chunks_created"] == 1
     assert result.get("omniparser_enriched", 0) == 0
 
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert row["content"] == "Architecture diagram"
 
 
@@ -2465,30 +2444,23 @@ def test_collect_extracted_images_returns_images_grouped_by_page(vision_conn, tm
     (image_dir / "image_0.png").write_bytes(b"PNG_FAKE_1")
     (image_dir / "image_1.png").write_bytes(b"PNG_FAKE_2")
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "h1",
-            "text about fig1",
-            source_uri,
-            json.dumps({"pages": [1], "images": ["image_0.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "text about fig1",
+        source_uri=source_uri,
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1], "images": ["image_0.png"]}),
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 1, ?)",
-        (
-            "h2",
-            "text about fig2",
-            source_uri,
-            json.dumps({"pages": [3], "images": ["image_1.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "text about fig2",
+        source_uri=source_uri,
+        source_type="pdf",
+        chunk_index=1,
+        metadata=json.dumps({"pages": [3], "images": ["image_1.png"]}),
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 2, ?)",
-        ("h3", "just text", source_uri, json.dumps({"pages": [2]})),
+    add_chunk(
+        conn, "just text", source_uri=source_uri, source_type="pdf", chunk_index=2, metadata=json.dumps({"pages": [2]})
     )
     conn.commit()
 
@@ -2512,15 +2484,12 @@ def test_collect_extracted_images_skips_missing_files(vision_conn, tmp_path):
     image_dir.mkdir(parents=True)
     (image_dir / "image_0.png").write_bytes(b"PNG_FAKE")
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "h1",
-            "fig1",
-            source_uri,
-            json.dumps({"pages": [1], "images": ["image_0.png", "missing.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "fig1",
+        source_uri=source_uri,
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1], "images": ["image_0.png", "missing.png"]}),
     )
     conn.commit()
 
@@ -2539,25 +2508,20 @@ def test_collect_extracted_images_deduplicates(vision_conn, tmp_path):
     image_dir.mkdir(parents=True)
     (image_dir / "image_0.png").write_bytes(b"PNG_FAKE")
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "h1",
-            "first",
-            source_uri,
-            json.dumps({"pages": [1, 2], "images": ["image_0.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "first",
+        source_uri=source_uri,
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1, 2], "images": ["image_0.png"]}),
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 1, ?)",
-        (
-            "h2",
-            "second",
-            source_uri,
-            json.dumps({"pages": [2, 3], "images": ["image_0.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "second",
+        source_uri=source_uri,
+        source_type="pdf",
+        chunk_index=1,
+        metadata=json.dumps({"pages": [2, 3], "images": ["image_0.png"]}),
     )
     conn.commit()
 
@@ -2569,7 +2533,7 @@ def test_collect_extracted_images_deduplicates(vision_conn, tmp_path):
 
 
 def test_collect_extracted_images_handles_malformed_metadata(vision_conn, tmp_path):
-    """Chunks with non-JSON or NULL metadata are skipped without raising."""
+    """Chunks with non-JSON metadata are skipped without raising."""
     conn = vision_conn
     source_uri = str(tmp_path / "paper.pdf")
     image_dir = tmp_path / "figures" / "paper_abc" / "extracted"
@@ -2577,27 +2541,16 @@ def test_collect_extracted_images_handles_malformed_metadata(vision_conn, tmp_pa
     (image_dir / "image_0.png").write_bytes(b"PNG_FAKE")
 
     # Non-JSON string metadata -> json.JSONDecodeError, skipped.
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        ("h_bad", "garbage", source_uri, "not valid json {{"),
-    )
-    # NULL metadata -> falsy, treated as empty dict, skipped.
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 1, NULL)",
-        ("h_null", "no meta", source_uri),
-    )
+    bad = add_chunk(conn, "garbage", source_uri=source_uri, source_type="pdf")
+    conn.execute("UPDATE chunk_occurrences SET metadata = 'not valid json {{' WHERE chunk_id = ?", (bad,))
     # A well-formed chunk so we can confirm the good row still surfaces.
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 2, ?)",
-        (
-            "h_ok",
-            "good",
-            source_uri,
-            json.dumps({"pages": [1], "images": ["image_0.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "good",
+        source_uri=source_uri,
+        source_type="pdf",
+        chunk_index=2,
+        metadata=json.dumps({"pages": [1], "images": ["image_0.png"]}),
     )
     conn.commit()
 
@@ -2697,15 +2650,12 @@ def test_extract_figures_uses_extracted_images(mock_embed, mock_vision, mock_ima
     png_bytes = buf.getvalue()
     (image_dir / "image_0.png").write_bytes(png_bytes)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "ch1",
-            "![fig](image_0.png)",
-            str(pdf_path),
-            json.dumps({"pages": [1], "images": ["image_0.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "![fig](image_0.png)",
+        source_uri=str(pdf_path),
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1], "images": ["image_0.png"]}),
     )
     conn.commit()
 
@@ -2730,7 +2680,7 @@ def test_extract_figures_uses_extracted_images(mock_embed, mock_vision, mock_ima
     call_args = mock_vision.call_args
     assert "figure image extracted from a research paper" in call_args[0][1]
     # The metadata should indicate source_image
-    row = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(row["metadata"])
     assert meta.get("source_image") == "image_0.png"
 
@@ -2769,15 +2719,12 @@ def test_extract_figures_multi_image_same_page(mock_embed, mock_vision, mock_ima
         (image_dir / name).write_bytes(buf.getvalue())
 
     # Both images on page 1 (1-indexed in metadata)
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "ch1",
-            "![fig](image_0.png) ![fig](image_1.png)",
-            str(pdf_path),
-            json.dumps({"pages": [1], "images": ["image_0.png", "image_1.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "![fig](image_0.png) ![fig](image_1.png)",
+        source_uri=str(pdf_path),
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1], "images": ["image_0.png", "image_1.png"]}),
     )
     conn.commit()
 
@@ -3093,15 +3040,12 @@ def _setup_mixed_page_paper(conn, tmp_path, *, n_drawings=15):
         "INSERT INTO paper_paths (paper_id, path, content_hash) VALUES (1, ?, 'abc')",
         (str(pdf_path),),
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "ch1",
-            "![fig](image_0.png)",
-            str(pdf_path),
-            json.dumps({"pages": [1], "images": ["image_0.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "![fig](image_0.png)",
+        source_uri=str(pdf_path),
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1], "images": ["image_0.png"]}),
     )
     conn.commit()
 
@@ -3209,15 +3153,12 @@ def test_extract_figures_no_regression_pure_raster(mock_embed, mock_vision, mock
     img.save(buf, format="PNG")
     (image_dir / "img0.png").write_bytes(buf.getvalue())
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "ch1",
-            "![fig](img0.png)",
-            str(pdf_path),
-            json.dumps({"pages": [1], "images": ["img0.png"]}),
-        ),
+    add_chunk(
+        conn,
+        "![fig](img0.png)",
+        source_uri=str(pdf_path),
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1], "images": ["img0.png"]}),
     )
     conn.commit()
 
@@ -3252,10 +3193,12 @@ def test_extract_captions_finds_caption_near_image(vision_conn):
     chunk_text = (
         "Some intro text.\n\n![](img-0001.png)\n\nFigure 1: Architecture of the proposed system.\n\nMore text follows."
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', '/tmp/paper.pdf', 0, ?)",
-        ("hash1", chunk_text, json.dumps({"images": ["img-0001.png"], "pages": [1]})),
+    add_chunk(
+        conn,
+        chunk_text,
+        source_uri="/tmp/paper.pdf",
+        source_type="pdf",
+        metadata=json.dumps({"images": ["img-0001.png"], "pages": [1]}),
     )
     conn.commit()
 
@@ -3274,10 +3217,12 @@ def test_extract_captions_returns_empty_when_no_captions(vision_conn):
 
     conn = vision_conn
     chunk_text = "![](img-0001.png)\n\nJust some plain text, no figure caption."
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', '/tmp/paper.pdf', 0, ?)",
-        ("hash2", chunk_text, json.dumps({"images": ["img-0001.png"], "pages": [1]})),
+    add_chunk(
+        conn,
+        chunk_text,
+        source_uri="/tmp/paper.pdf",
+        source_type="pdf",
+        metadata=json.dumps({"images": ["img-0001.png"], "pages": [1]}),
     )
     conn.commit()
 
@@ -3293,15 +3238,20 @@ def test_extract_captions_multiple_images(vision_conn):
     conn = vision_conn
     chunk1 = "![](img-0001.png)\n\nFigure 1: First figure caption.\n\nText."
     chunk2 = "![](img-0002.png)\n\nTable 2: Comparison of results.\n\nText."
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', '/tmp/paper.pdf', 0, ?)",
-        ("hash3", chunk1, json.dumps({"images": ["img-0001.png"], "pages": [1]})),
+    add_chunk(
+        conn,
+        chunk1,
+        source_uri="/tmp/paper.pdf",
+        source_type="pdf",
+        metadata=json.dumps({"images": ["img-0001.png"], "pages": [1]}),
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', '/tmp/paper.pdf', 1, ?)",
-        ("hash4", chunk2, json.dumps({"images": ["img-0002.png"], "pages": [3]})),
+    add_chunk(
+        conn,
+        chunk2,
+        source_uri="/tmp/paper.pdf",
+        source_type="pdf",
+        chunk_index=1,
+        metadata=json.dumps({"images": ["img-0002.png"], "pages": [3]}),
     )
     conn.commit()
 
@@ -3329,14 +3279,12 @@ def test_extract_captions_multi_image_same_chunk(vision_conn):
         "![](img-0002.png)\n\n"
         "Figure 2: Second result."
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', '/tmp/paper.pdf', 0, ?)",
-        (
-            "hash5",
-            chunk_text,
-            json.dumps({"images": ["img-0001.png", "img-0002.png"], "pages": [1]}),
-        ),
+    add_chunk(
+        conn,
+        chunk_text,
+        source_uri="/tmp/paper.pdf",
+        source_type="pdf",
+        metadata=json.dumps({"images": ["img-0001.png", "img-0002.png"], "pages": [1]}),
     )
     conn.commit()
 
@@ -3540,15 +3488,13 @@ def test_extract_figures_hybrid_content(mock_vision, mock_embed, mock_img_dir, t
 
     # Insert ingest chunk with image ref and caption
     chunk_text = "![](img-0001.png)\n\nFigure 1: Accuracy comparison.\n\nMore text."
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', ?, 1, ?)",
-        (
-            "caption_hash",
-            chunk_text,
-            str(pdf_path),
-            json.dumps({"images": ["img-0001.png"], "pages": [1]}),
-        ),
+    add_chunk(
+        conn,
+        chunk_text,
+        source_uri=str(pdf_path),
+        source_type="pdf",
+        chunk_index=1,
+        metadata=json.dumps({"images": ["img-0001.png"], "pages": [1]}),
     )
     conn.commit()
 
@@ -3556,7 +3502,7 @@ def test_extract_figures_hybrid_content(mock_vision, mock_embed, mock_img_dir, t
     assert result["chunks_created"] >= 1
 
     # Check the created chunk has structured content
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'figure'").fetchone()
     assert fig_chunk is not None
     content = fig_chunk["content"]
 
@@ -3595,7 +3541,7 @@ def test_extract_figures_metadata_enrichment_layers(mock_vision, mock_embed, tmp
     conn, paper_id, _ = _setup_paper_with_pdf(tmp_path)
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(fig_chunk["metadata"])
     assert "enrichment_layers" in meta
     assert "vision_llm" in meta["enrichment_layers"]
@@ -3699,15 +3645,12 @@ def test_extract_figures_mixed_page_no_key_collision(mock_embed, mock_vision, mo
         img.save(buf, format="PNG")
         (image_dir / name).write_bytes(buf.getvalue())
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES (?, ?, 'pdf', ?, 0, ?)",
-        (
-            "ch1",
-            "images",
-            str(pdf_path),
-            json.dumps({"pages": [1], "images": image_names}),
-        ),
+    add_chunk(
+        conn,
+        "images",
+        source_uri=str(pdf_path),
+        source_type="pdf",
+        metadata=json.dumps({"pages": [1], "images": image_names}),
     )
     conn.commit()
 

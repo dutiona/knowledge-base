@@ -74,6 +74,8 @@ Thresholds are stored in the `config` table and tuned for the default `bge-m3` e
 
 Different embedding models have different cosine similarity distributions. If you switch models (`knowledge-base-ingest re-embed`), adjust these thresholds accordingly.
 
+Two papers are compared on the passages they do not share, so a common footer neither links them nor keeps them apart. A pair with no other passage, such as two registrations of one file, is skipped.
+
 ## Stale Relationship Cleanup
 
 - **On reingest:** All `"similar"` relationships for papers linked to the reingested file are deleted, and new `auto_relate` jobs are scheduled automatically.

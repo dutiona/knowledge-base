@@ -15,6 +15,7 @@ from typing import Literal, TypedDict, cast
 import sqlite_vec
 
 from . import migrate as _migrate  # schema-version framework (#450); read attrs live
+from .migrate import SOURCE_TYPE_CHECK
 from .embeddings import default_query_instruction
 from .exceptions import KnowledgeBaseError, ValidationError
 from .settings import (
@@ -58,6 +59,8 @@ __all__ = [
     "init_schema",
     "insert_chunk_vec",
     "open_declared_db",
+    "release_chunks",
+    "rename_document",
     "require_active_space",
     "resolve_db_path",
     "space_query_instruction",
@@ -142,8 +145,6 @@ def _relationship_check_constraint() -> str:
 # constant is the exact ``CHECK(...)`` fragment embedded verbatim in both places.
 # ---------------------------------------------------------------------------
 
-#: Allowed ``chunks.source_type`` values (the rebuild that added 'figure').
-SOURCE_TYPE_CHECK = "CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'))"
 #: Allowed ``jobs.job_type`` values (the rebuild that added 'auto_relate').
 JOB_TYPE_CHECK = "CHECK(job_type IN ('extract_structure', 'extract_figures', 'auto_relate'))"
 #: Allowed ``jobs.status`` values (carried unchanged through the jobs rebuild).
@@ -240,16 +241,11 @@ def co_occurrence_pairs(conn: sqlite3.Connection, min_sessions: int = 1) -> list
     """
     rows = conn.execute(
         """
-        WITH doc_sessions AS (
-            SELECT DISTINCT c.source_uri, cs.session_id
-            FROM chunk_sessions cs
-            JOIN chunks c ON c.id = cs.chunk_id
-        )
         SELECT a.source_uri AS source_uri_a,
                b.source_uri AS source_uri_b,
                COUNT(*) AS co_sessions
-        FROM doc_sessions a
-        JOIN doc_sessions b
+        FROM document_sessions a
+        JOIN document_sessions b
           ON a.session_id = b.session_id
          AND a.source_uri < b.source_uri
         GROUP BY a.source_uri, b.source_uri
@@ -314,7 +310,10 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
     location of the SQL changed. Cross-module figures (prediction errors,
     embedding config) are intentionally left to the caller.
     """
-    type_counts = conn.execute("SELECT source_type, COUNT(*) as count FROM chunks GROUP BY source_type").fetchall()
+    # A passage counts once under each type it is held as, so the types can add up to more than the total.
+    type_counts = conn.execute(
+        "SELECT source_type, COUNT(DISTINCT chunk_id) as count FROM chunk_occurrences GROUP BY source_type"
+    ).fetchall()
 
     total: int = conn.execute("SELECT COUNT(*) as count FROM chunks").fetchone()["count"]
 
@@ -327,8 +326,8 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
     metric_count: int = conn.execute("SELECT COUNT(*) as count FROM metrics").fetchone()["count"]
 
     recent = conn.execute(
-        "SELECT source_uri, source_type, COUNT(*) as chunks, created_at"
-        " FROM chunks GROUP BY source_uri ORDER BY created_at DESC LIMIT 5"
+        "SELECT source_uri, source_type, COUNT(*) as chunks, MAX(ingested_at) as created_at"
+        " FROM chunk_occurrences GROUP BY source_uri ORDER BY created_at DESC LIMIT 5"
     ).fetchall()
 
     # Report the DB the connection actually opened (env/CLI-resolved, #449), not
@@ -792,7 +791,9 @@ def _cleanup_conclusion_refs(conn: sqlite3.Connection, chunk_ids: list[int]) -> 
 
 
 def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int:
-    """Delete chunks with every reference to them and their vectors in every embedding space; commits nothing.
+    """Delete chunks that no document holds, with every reference to them and every vector; commits nothing.
+
+    ``release_chunks`` is its caller: SQLite refuses to delete a chunk some document still holds.
 
     The one deletion path and the one place that knows what refers to a chunk: papers' abstracts, relationship
     evidence and named entities let go of it, its entity mentions go; then its vectors, in every space's table so no
@@ -828,6 +829,58 @@ def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int
     _batched_execute(conn, "DELETE FROM chunks WHERE id IN ({ph})", chunk_ids)
     _cleanup_conclusion_refs(conn, chunk_ids)
     return len(chunk_ids)
+
+
+def release_chunks(conn: sqlite3.Connection, source_uri: str, chunk_ids: list[int]) -> int:
+    """Make the document *source_uri* let go of *chunk_ids*, and delete those no other document holds; commits nothing.
+
+    The document's own paper lets go of them too: its abstract and named entities, and its entity mentions. What rests
+    on a passage, not on a document (conclusions, relationship evidence), keeps it while it is stored. A document left
+    holding nothing loses its sessions.
+
+    Returns the number of chunks deleted.
+    """
+    if not chunk_ids:
+        return 0
+    paper = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
+    if paper:
+        for sql in (
+            "UPDATE papers SET abstract_chunk_id = NULL WHERE id = ? AND abstract_chunk_id IN ({ph})",
+            "UPDATE methods SET chunk_id = NULL WHERE paper_id = ? AND chunk_id IN ({ph})",
+            "UPDATE datasets SET chunk_id = NULL WHERE paper_id = ? AND chunk_id IN ({ph})",
+            "UPDATE metrics SET chunk_id = NULL WHERE paper_id = ? AND chunk_id IN ({ph})",
+            "DELETE FROM entity_mentions WHERE entity_id IN (SELECT id FROM entities WHERE paper_id = ?)"
+            " AND chunk_id IN ({ph})",
+        ):
+            _batched_execute(conn, sql, chunk_ids, extra_params=[paper["paper_id"]])
+    _batched_execute(
+        conn, "DELETE FROM chunk_occurrences WHERE source_uri = ? AND chunk_id IN ({ph})", chunk_ids, [source_uri]
+    )
+    held = {
+        r[0]
+        for r in _batched_select(
+            conn, "SELECT DISTINCT chunk_id FROM chunk_occurrences WHERE chunk_id IN ({ph})", chunk_ids
+        )
+    }
+    deleted = delete_chunks_cascade(conn, [chunk_id for chunk_id in chunk_ids if chunk_id not in held])
+    conn.execute(
+        "DELETE FROM document_sessions WHERE source_uri = ?"
+        " AND NOT EXISTS (SELECT 1 FROM chunk_occurrences WHERE source_uri = document_sessions.source_uri)",
+        (source_uri,),
+    )
+    return deleted
+
+
+def rename_document(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """Move what the document *old* holds, and its sessions, to *new*; commits nothing.
+
+    A chunk both hold stays as *new* holds it.
+    """
+    if old == new:
+        return
+    for table in ("chunk_occurrences", "document_sessions"):
+        conn.execute(f"UPDATE OR IGNORE {table} SET source_uri = ? WHERE source_uri = ?", (new, old))  # noqa: S608  # literal names
+        conn.execute(f"DELETE FROM {table} WHERE source_uri = ?", (old,))  # noqa: S608  # literal names
 
 
 def _rebuild_vec_table(conn: sqlite3.Connection, name: str) -> None:
@@ -1334,7 +1387,7 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
     backfills from it, and ``_bootstrap_embed_spaces`` sits after the chunk-table
     migrations and after every embed_spaces column step, so each column it writes exists
     (the v2 columns come from ``migrate.add_v2_space_columns``, the one ALTER path for every
-    origin). The
+    origin). v7 is not here: it moves columns these steps read or add (``init_schema``). The
     ``idx_chunks_session_id`` index creation is interleaved at its original
     position (after ``_migrate_chunk_strategy``, before ``_migrate_paper_paths``).
     Each entry is a no-arg callable invoked in sequence.
@@ -1394,11 +1447,18 @@ def init_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
     _run_migrations(conn, embed_dim, declared)
 
-    # Stamp the current version (#450). Reached only for a fresh/legacy-unversioned
-    # DB (an already-current DB early-returns above); the idempotent builds and the
-    # version functions they share with `migrate` have converged it to the current contract.
-    _migrate.set_schema_version(conn, _migrate.CURRENT_SCHEMA_VERSION)
     conn.commit()
+
+    # v7 and the stamp (#450) commit together: the steps above need the chunk columns v7 moves, so a first start killed
+    # before this must find them again. Only a fresh or legacy-unversioned DB gets here.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _migrate.add_v7_chunk_occurrences(conn)
+        _migrate.set_schema_version(conn, _migrate.CURRENT_SCHEMA_VERSION)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 _IDENTITY_KEYS = ("embed_provider", "embed_model", "embed_dim")

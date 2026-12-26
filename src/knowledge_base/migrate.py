@@ -37,6 +37,7 @@ __all__ = [
     "add_v4_embed_truncations",
     "add_v5_folder_summary_truncations",
     "add_v6_query_log",
+    "add_v7_chunk_occurrences",
     "backup_database",
     "get_schema_version",
     "migrate",
@@ -49,7 +50,10 @@ __all__ = [
 
 #: The schema version this build targets. A fresh DB is stamped with this; the
 #: read path validates against it.
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
+
+#: The source types a stored passage can have.
+SOURCE_TYPE_CHECK = "CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'))"
 
 #: `config` key under which the applied schema version is stored.
 SCHEMA_VERSION_KEY = "schema_version"
@@ -105,8 +109,7 @@ def add_v4_embed_truncations(conn: sqlite3.Connection) -> None:
     """v4 (#620): the chunks each space stored cut to fit ``max_input_tokens``, with their counts; commits nothing.
 
     A record is written with its vector, so a resumed backfill still reports what an interrupted one stored. It leaves
-    with its chunk or its space (foreign keys), and with its text, but only when the text really changes:
-    ``redact --rewrite`` sets ``content`` to itself for a metadata-only change and keeps the vector.
+    with its chunk or its space (foreign keys), and with its text, but only when the text really changes.
     """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS embed_truncations ("
@@ -169,12 +172,54 @@ def add_v6_query_log(conn: sqlite3.Connection) -> None:
     )
 
 
+def add_v7_chunk_occurrences(conn: sqlite3.Connection) -> None:
+    """v7 (#611): which documents hold each chunk, and which sessions ingested each document; commits nothing.
+
+    A chunk keeps its id, text and vectors, and the document its row named becomes its first holder. ``db.init_schema``
+    runs this after its legacy steps, which need the columns it moves, in one transaction with the version stamp.
+    """
+    conn.execute(
+        "CREATE TABLE chunk_occurrences ("
+        " id INTEGER PRIMARY KEY,"  # the lowest is the first document that held the chunk
+        " chunk_id INTEGER NOT NULL REFERENCES chunks(id),"  # no ON DELETE: SQLite refuses to delete a held chunk
+        f" source_uri TEXT NOT NULL, source_type TEXT NOT NULL {SOURCE_TYPE_CHECK}, chunk_index INTEGER NOT NULL,"
+        " chunk_strategy TEXT NOT NULL DEFAULT 'mechanical', metadata TEXT NOT NULL DEFAULT '{}',"
+        " ingested_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    )
+    conn.execute(
+        "INSERT INTO chunk_occurrences"
+        " (chunk_id, source_uri, source_type, chunk_index, chunk_strategy, metadata, ingested_at)"
+        " SELECT id, source_uri, source_type, chunk_index, chunk_strategy, coalesce(metadata, '{}'), created_at"
+        " FROM chunks ORDER BY id"
+    )
+    conn.execute("CREATE UNIQUE INDEX idx_chunk_occurrences_document ON chunk_occurrences(source_uri, chunk_id)")
+    conn.execute("CREATE INDEX idx_chunk_occurrences_chunk ON chunk_occurrences(chunk_id)")
+    conn.execute(
+        "CREATE TABLE document_sessions ("
+        " source_uri TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (source_uri, session_id)) WITHOUT ROWID"
+    )
+    conn.execute(
+        "INSERT INTO document_sessions"
+        " SELECT DISTINCT c.source_uri, s.session_id FROM chunk_sessions s JOIN chunks c ON c.id = s.chunk_id"
+    )
+    conn.execute(
+        "CREATE VIEW passages AS SELECT c.id, c.content_hash, c.content, o.id AS occurrence_id, o.source_uri,"
+        " o.source_type, o.chunk_index, o.chunk_strategy, o.metadata, o.ingested_at"
+        " FROM chunk_occurrences o JOIN chunks c ON c.id = o.chunk_id"
+    )
+    conn.execute("DROP TABLE chunk_sessions")
+    conn.execute("DROP INDEX idx_chunks_session_id")
+    for column in ("source_uri", "source_type", "chunk_index", "chunk_strategy", "metadata", "session_id"):
+        conn.execute(f"ALTER TABLE chunks DROP COLUMN {column}")
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: (add_v2_space_columns, False),
     3: (add_v3_embed_refusals, False),
     4: (add_v4_embed_truncations, False),
     5: (add_v5_folder_summary_truncations, False),
     6: (add_v6_query_log, False),
+    7: (add_v7_chunk_occurrences, False),
 }
 
 
@@ -324,8 +369,8 @@ def migrate(conn: sqlite3.Connection, *, backup_dir: Path | None = None) -> dict
     Assumes a **stamped** DB (the CLI bootstraps a fresh DB via ``init_schema``
     first). Reads the live version; for each pending target runs its registry
     entry in an explicit transaction (``isolation_level=None`` + ``BEGIN
-    IMMEDIATE`` — Python's sqlite3 otherwise implicit-commits before DDL,
-    defeating atomicity), stamping the version **inside** the same transaction.
+    IMMEDIATE``: Python's sqlite3 opens none before DDL, so each statement would
+    commit alone), stamping the version **inside** the same transaction.
     On any per-step failure: rollback → re-enable FK → re-raise → close → restore
     the backup → re-raise.
     """

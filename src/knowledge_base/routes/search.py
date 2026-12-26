@@ -37,6 +37,9 @@ def search_index(
 ) -> str:
     """Search the knowledge base using hybrid semantic + keyword search.
 
+    A passage is returned once, cited by a document that matches the filters; ``also_in`` names the
+    other documents that hold it, when there are any.
+
     Args:
         query: Natural language search query. Its words are matched as plain terms:
             FTS5 operators have no special meaning and punctuation cannot break it.
@@ -117,6 +120,7 @@ def search_index(
                 "chunk_index": r.chunk_index,
                 "score": round(r.score, 6),
                 "match_type": r.match_type,
+                **({"also_in": r.also_in} if r.also_in else {}),
             }
             for r in results
         ]

@@ -5,6 +5,7 @@ from functools import partial
 
 from knowledge_base._conn import _get_conn
 from knowledge_base.db import get_connection
+from tests.conftest import add_chunk
 
 
 def _patch_conn(monkeypatch, tmp_path):
@@ -79,11 +80,7 @@ def test_cross_thread_usage_after_parallel_burst(tmp_path, monkeypatch):
         try:
             conn = _get_conn()
             barrier.wait(timeout=5)
-            conn.execute(
-                "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-                "VALUES (?, 'test', 'note', '/tmp/t.md', 0)",
-                (f"hash_{threading.current_thread().ident}",),
-            )
+            add_chunk(conn, f"test {threading.get_ident()}", source_uri="/tmp/t.md", source_type="note")
             conn.commit()
         except Exception:
             errors.append(traceback.format_exc())

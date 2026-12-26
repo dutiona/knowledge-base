@@ -9,12 +9,14 @@ data-dir redirect (#391) and the embedding declaration (#569).
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -22,6 +24,8 @@ import httpx
 import pytest
 
 from knowledge_base.db import get_connection, init_schema
+from knowledge_base.ingest import _insert_chunk
+from knowledge_base.utils import content_hash as hash_of
 from tests.declared_env import DECLARATION
 
 
@@ -43,6 +47,37 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
         # leaked connections raise resource/timing pressure that can surface
         # latent concurrency races elsewhere in the suite.
         conn.close()
+
+
+def roll_back_v7(conn: sqlite3.Connection) -> None:
+    """Take a v7 store back to v6 with the very SQL the README gives an operator."""
+    readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8")
+    (way_back,) = [block for block in re.findall(r"```sql\n(.*?)```", readme, re.S) if "DROP VIEW passages" in block]
+    conn.executescript(way_back)
+
+
+def add_chunk(
+    conn: sqlite3.Connection,
+    content: str,
+    *,
+    source_uri: str,
+    source_type: str = "markdown",
+    chunk_index: int = 0,
+    chunk_strategy: str = "mechanical",
+    metadata: str = "{}",
+    content_hash: str | None = None,
+) -> int:
+    """Store one chunk without a vector, as ingest writes it, and return its id; commits nothing."""
+    return _insert_chunk(
+        conn,
+        content_hash=content_hash or hash_of(content),
+        content=content,
+        source_type=source_type,
+        source_uri=source_uri,
+        chunk_index=chunk_index,
+        chunk_strategy=chunk_strategy,
+        metadata=metadata,
+    )
 
 
 @pytest.fixture(autouse=True)

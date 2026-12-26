@@ -277,7 +277,7 @@ def test_images_are_downloaded_under_the_same_limits(kb_conn, http_requests, mon
 
     assert added == 1
     assert vision_call.call_count == 1
-    row = kb_conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = kb_conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     assert json.loads(row["metadata"])["image_url"] == "https://img.example.test/ok.png"
     warned = " ".join(record.getMessage() for record in caplog.records)
     for name in ("big", "far", "drip"):

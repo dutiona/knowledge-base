@@ -172,8 +172,7 @@ connects to the address it checked. Endpoints the operator's environment declare
   fallbacks behind an unchanged first URL needs only a restart. Every process that opens the store (the server, each
   `knowledge-base-ingest` run or timer, a stdio session) must carry the same declaration.
 - **Removing a document** (server stopped): `knowledge-base-ingest remove <source_uri>` deletes a URL or content
-  document, or a file document whose file is gone, with its chunks and every reference to them. A passage is stored once, under the first document that held it, so a later
-  document that repeated it loses it too. See
+  document, or a file document whose file is gone, with its passages and every reference to them; a passage that another document holds stays. See
   [Removing a Document](docs/usage/ingesting-documents.md#removing-a-document).
 - **Redacting rows stored before redaction existed** (server stopped): `knowledge-base-ingest redact` reports them
   (exit 1 if any, never printing the text), `knowledge-base-ingest redact --rewrite` redacts them, re-embeds and
@@ -206,6 +205,45 @@ earlier backfill counted but could not embed is backfilled once more before it c
 **Upgrading to schema v4** (#620, the chunks each space stored cut to fit `KNOWLEDGE_BASE_EMBED_MAX_INPUT_TOKENS`): stop
 the unit and run `knowledge-base-ingest migrate` once; it backs the database up first and adds `embed_truncations`.
 Until then the server exits 78 naming that command. Cuts stored before v4 are not recorded; a `re-embed` records them.
+
+**Upgrading to schema v7** (#611, the documents that hold each chunk): stop the unit and run
+`knowledge-base-ingest migrate` once; it backs the database up first, records the document of each chunk in
+`chunk_occurrences` and its sessions in `document_sessions`, and drops those columns from `chunks`. Until then the server
+exits 78 naming that command. No chunk id changes and nothing is embedded again. A passage that an older build found in
+several documents still names only the first: ingest the others again to
+[record them](docs/usage/ingesting-documents.md#passages-shared-by-documents). Each folder summary is rebuilt at its
+folder's next ingest.
+
+To roll back, stop the unit, run this on the database with `sqlite3 -bail <knowledge.db>` (without `-bail`, the shell goes
+on after an error and commits the rest), then start the previous build on the same file (for a build on v5, also run the
+v6 statement below):
+
+```sql
+BEGIN IMMEDIATE;
+DROP VIEW passages;
+ALTER TABLE chunks ADD COLUMN source_type TEXT NOT NULL DEFAULT 'note'
+  CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'));
+ALTER TABLE chunks ADD COLUMN source_uri TEXT NOT NULL DEFAULT '';
+ALTER TABLE chunks ADD COLUMN chunk_index INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chunks ADD COLUMN session_id TEXT;
+ALTER TABLE chunks ADD COLUMN chunk_strategy TEXT NOT NULL DEFAULT 'mechanical';
+ALTER TABLE chunks ADD COLUMN metadata TEXT DEFAULT '{}';
+UPDATE chunks SET (source_type, source_uri, chunk_index, chunk_strategy, metadata) = (SELECT source_type, source_uri,
+  chunk_index, chunk_strategy, metadata FROM chunk_occurrences WHERE chunk_id = chunks.id ORDER BY id LIMIT 1);
+CREATE TABLE chunk_sessions (chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE, session_id TEXT NOT NULL,
+  UNIQUE(chunk_id, session_id));
+INSERT INTO chunk_sessions SELECT DISTINCT o.chunk_id, d.session_id
+  FROM chunk_occurrences o JOIN document_sessions d USING (source_uri);
+CREATE INDEX idx_chunk_sessions_session ON chunk_sessions(session_id);
+CREATE INDEX idx_chunks_session_id ON chunks(session_id);
+DROP TABLE chunk_occurrences;
+DROP TABLE document_sessions;
+UPDATE config SET value = '6' WHERE key = 'schema_version' AND value = '7';
+COMMIT;
+```
+
+Documents, logged searches and verdicts all stay, but every passage keeps only the first document that held it. The other
+way back is the backup `migrate` wrote, which loses everything written since.
 
 **Upgrading to schema v6** (#533, the [query log](docs/usage/searching.md#query-log-and-verdicts)): stop the unit and run
 `knowledge-base-ingest migrate` once; it backs the database up first and adds `query_log`. Until then the server exits 78
@@ -340,7 +378,7 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | Tool                     | Description                                                                       |
 | ------------------------ | --------------------------------------------------------------------------------- |
 | `ingest`                 | Ingest a local file (PDF, markdown, code)                                         |
-| `reingest`               | Re-ingest a previously ingested file (deletes old chunks, preserves FK integrity) |
+| `reingest`               | Re-ingest a previously ingested file (replaces the passages that changed)        |
 | `ingest_url`             | Fetch and ingest a web page via trafilatura (with SSRF protection)                |
 | `ingest_text`            | Ingest a text or markdown document passed in, as `content://<machine>/<name>`      |
 | `configure_chunking`     | Configure chunking strategy parameters                                            |
@@ -442,7 +480,8 @@ the location with (highest precedence first) the `--db-path` CLI flag, the
 `KNOWLEDGE_BASE_DB` environment variable, or fall back to the default — the MCP server
 reads `KNOWLEDGE_BASE_DB`. Key tables:
 
-- `chunks` — document content with content-hash deduplication
+- `chunks` — the passages, each stored once by content hash
+- `chunk_occurrences` — the documents that hold each passage, and where (schema v7); the view `passages` joins the two
 - `chunks_fts` — FTS5 full-text index (auto-synced via triggers)
 - `chunks_vec` — sqlite-vec vector index
 - `papers` / `papers_fts` — paper metadata with full-text search
@@ -454,7 +493,7 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
 - `embed_refusals` — the chunks each space's embedder answered with no usable vector (schema v3)
 - `embed_truncations` — the chunks each space stored cut to fit `max_input_tokens` (schema v4)
 - `folder_summary_truncations` — the folder summaries whose vector was cut to fit `max_input_tokens` (schema v5)
-- `chunk_sessions` — N:M ingestion session tracking
+- `document_sessions` — the sessions each document was ingested in (schema v7)
 - `folder_summaries` / `folder_summaries_vec` — folder-level semantic embeddings
 - `prediction_errors` — stale result detection
 - `query_log` — every search, and the verdict given on it (schema v6)
@@ -499,7 +538,7 @@ database and checked at every start (see [Configuration](#configuration)).
 | `llm_provider`   | `ollama`      | LLM provider: `ollama` (native API) or `openai_compat` (OpenAI-compatible) |
 | `llm_model`      | `qwen3.5:27b` | Model name passed to the provider                                          |
 | `llm_base_url`   | _(unset)_     | Base URL for `openai_compat` provider (e.g. `http://192.168.1.41:1234`)    |
-| `schema_version` | `6`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
+| `schema_version` | `7`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
 
 ## Limitations
 

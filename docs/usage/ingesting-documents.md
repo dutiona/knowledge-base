@@ -39,8 +39,8 @@ from one machine becomes searchable from another.
 
 The content is chunked like a markdown file and stored with `source_type` `markdown` under
 `content://<machine>/<name>` (the machine is the caller's token's; `content:///<name>` over stdio). Ingest only
-adds: identical text is skipped, and a passage already stored under any source is stored once, under the first
-document that brought it. Re-ingesting changed text under the same name stores it again from its first edit on, and
+adds: identical text is skipped, and a passage already stored is not stored again: this document
+[holds it too](#passages-shared-by-documents). Re-ingesting changed text under the same name stores it again from its first edit on, and
 the earlier version stays searchable beside it, so give each revision its own name.
 
 ## Code Files
@@ -180,7 +180,14 @@ The response includes per-file results:
 `knowledge-base-ingest remove` (see [Removing a Document](#removing-a-document)), then ingested again. `reingest` of
 a file that is gone refuses and names `knowledge-base-ingest remove`, which removes its document.
 
-Use the `reingest` tool to force a full re-ingest. This deletes all existing chunks for the file and inserts the new ones. A chunk another document already holds (the same text; after redaction, a passage that differs only by a secret) is linked to the file's sessions instead of inserted again. Use this after a file has been updated.
+Use the `reingest` tool after a file has been updated. It replaces only what changed:
+
+- a passage the file still has keeps its chunk, and so its vectors and the conclusions that rest on it. An unchanged file
+  reports 0 deleted and 0 added, and nothing is embedded;
+- a passage the file lost is deleted, unless [another document holds it](#passages-shared-by-documents);
+- a chunk stored cut to fit the embedder's [input limit](#embedding) is split;
+- figures extracted from a registered paper's PDF stay while the file's bytes are unchanged; a changed PDF loses them, and
+  `extract_figures_tool` finds them again.
 
 ```json
 {
@@ -189,23 +196,23 @@ Use the `reingest` tool to force a full re-ingest. This deletes all existing chu
 }
 ```
 
-`reingest` also cleans up foreign key references: it nullifies `papers.abstract_chunk_id`, `relationships.evidence_chunk_id`, and `methods/datasets/metrics.chunk_id` for affected chunks, removes stale `entity_mentions`, and re-links papers and entities to the new chunks after insertion.
+The references to a deleted chunk go with it: `papers.abstract_chunk_id`, `relationships.evidence_chunk_id` and `methods/datasets/metrics.chunk_id` become empty and its `entity_mentions` are removed; then the papers and entities left without a chunk are linked to the document's current ones. If another call changes one of the same passages meanwhile, the re-ingest changes nothing and says to retry.
 
 ## Removing a Document
 
 `knowledge-base-ingest remove <source_uri>` removes one document stored by URL (`https://…`, matched without its
 userinfo), by content (`content://<machine>/<name>`), or from a file that no longer exists (its absolute path), with the server stopped (the store lock refuses otherwise). In
-one transaction it deletes every chunk under that `source_uri`, a web page's figures included, their vectors in every
-embedding space, and every reference to them, as `reingest` does; it embeds nothing, so it needs no embedding
-declaration, and prints `{"source_uri": …, "chunks_deleted": N}`. An unknown `source_uri` exits 1 and changes
-nothing.
+one transaction the document lets go of every passage it holds, a web page's figures included. One that no other
+document holds is deleted, with its vectors in every embedding space and every reference to it; one that
+[another document holds](#passages-shared-by-documents) stays, with the conclusions and relationship evidence that rest on
+it. It embeds nothing, so it needs no embedding declaration, and prints
+`{"source_uri": …, "chunks_deleted": N, "chunks_kept": M}`. An unknown `source_uri` exits 1 and changes nothing.
 
 A file document is removed only once its file is gone, deleted or moved; while the file exists, `remove` refuses and
 `reingest` replaces it. Removing a file document also drops its folder's summary, so the folder's other documents lose
 their folder boost in ranking until the folder's next ingest or reingest, or `redact --rewrite`, rebuilds it; `remove`
-still embeds nothing. For a moved file, remove the old path, then ingest the new one: ingested first, the moved file
-stores nothing new, since its passages are the old document's. A registered paper's file that moved is moved with
-`relocate_paper_tool` instead, which keeps its chunks; after a `remove`, a relocation moves only the paper's record.
+still embeds nothing. For a moved file, ingest the new path and remove the old one, in either order. A registered paper's file that moved is moved with
+`relocate_paper_tool` instead, which keeps its chunks, also when the new path was already ingested; after a `remove`, a relocation moves only the paper's record.
 
 What stays: papers keep their metadata and their recorded path (an abstract link to a removed chunk becomes empty),
 images extracted from a removed PDF stay unsearchable under the data directory, and the removed text's
@@ -246,9 +253,21 @@ On normal `ingest`, each chunk is SHA-256 hashed (truncated to 16 hex chars). If
 
 Hashes are of the redacted text (see [Redaction](#redaction)), so two documents that differ only by a secret share their chunks.
 
-On `reingest`, all existing chunks for the source URI are deleted unconditionally, then the new chunks are inserted; a chunk another document holds is linked rather than inserted again.
+### Passages shared by documents
 
-A passage is stored once, under the first document that contained it. Removing that document (`remove`, or a `reingest` whose new text drops the passage) removes the passage for every later document that also contained it, until that later document is ingested again.
+A passage is stored and embedded once, and every document that contains it holds it, each with its own source type,
+position and metadata. So:
+
+- a search filter finds the passage by any of its documents, and the hit cites the first one that passes the filters;
+  `also_in` names the others;
+- removing or re-ingesting one document leaves the passage while another holds it;
+- `status` counts the passage under each source type it is held as, so the types can add up to more than the total.
+
+A document holds a passage once, where its latest ingest found it. A figure whose words equal a passage of its own
+document is held as text, and one found on two pages stays with the first.
+
+Before schema v7, only the first document of a passage was recorded. The migration cannot recover the others: to record
+them, ingest each document again. `ingest` of an unchanged file embeds nothing and adds what is missing.
 
 ## Redaction
 
@@ -316,7 +335,7 @@ These two papers now share a session. Query co-occurrence with the `co_occurrenc
 
 Returns document pairs ordered by number of shared sessions. Pairs that co-occur across multiple sessions get stronger signals.
 
-**Deduplication handling:** Session associations are stored in a `chunk_sessions` join table with N:M cardinality (#139). When content-hash deduplication skips an existing chunk, the new session is still recorded via `INSERT OR IGNORE` into `chunk_sessions`. This means re-ingesting the same file in a different session correctly produces co-occurrence signals across both sessions. The `reingest` operation also preserves all historical session associations when replacing chunks with updated content.
+**A session belongs to a document.** `document_sessions` records each session a document was ingested in, also when every passage was already stored, and `reingest` keeps the earlier ones. A passage two documents share pairs neither with the other's sessions. A document's sessions leave with its last passage.
 
 ## Embedding
 

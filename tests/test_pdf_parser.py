@@ -77,7 +77,7 @@ def fake_parser(tmp_path, monkeypatch):
 
 
 def _stored(conn):
-    return conn.execute("SELECT DISTINCT source_uri FROM chunks").fetchall()
+    return conn.execute("SELECT DISTINCT source_uri FROM passages").fetchall()
 
 
 def test_a_pdf_over_the_memory_limit_fails_alone(kb_conn, stub_document_embedder, fake_parser, tmp_path, monkeypatch):

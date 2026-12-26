@@ -27,6 +27,7 @@ import pytest
 
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.vision import configure_omniparser, extract_figures
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 # ---------------------------------------------------------------------------
@@ -151,12 +152,7 @@ def _setup_paper(tmp_path: Path, pdf_path: str) -> tuple:
     init_schema(conn)
 
     # Insert base chunk so paper has a source_uri
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('abs_hash', 'abstract text', 'pdf', ?, 0)",
-        (pdf_path,),
-    )
-    chunk_id = conn.execute("SELECT id FROM chunks WHERE content_hash = 'abs_hash'").fetchone()["id"]
+    chunk_id = add_chunk(conn, "abstract text", source_uri=pdf_path, source_type="pdf")
     conn.execute(
         "INSERT INTO papers (title, abstract_chunk_id) VALUES ('Test Paper', ?)",
         (chunk_id,),
@@ -183,15 +179,13 @@ def _setup_extracted_image(conn, source_uri: str, image_dir: Path, image_name: s
         "Figure 1: Accuracy comparison across training epochs.\n\n"
         "The chart shows ResNet accuracy improving over 30 epochs."
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', ?, 1, ?)",
-        (
-            f"caption_hash_{image_name}",
-            chunk_text,
-            source_uri,
-            json.dumps({"images": [image_name], "pages": [1]}),
-        ),
+    add_chunk(
+        conn,
+        chunk_text,
+        source_uri=source_uri,
+        source_type="pdf",
+        chunk_index=1,
+        metadata=json.dumps({"images": [image_name], "pages": [1]}),
     )
     conn.commit()
 
@@ -240,7 +234,7 @@ def test_ocr_section_appears_with_caption_and_description(mock_img_dir, mock_vis
     assert result["chunks_created"] >= 1
     assert result["omniparser_enriched"] >= 1
 
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'figure'").fetchone()
     assert fig_chunk is not None
 
     content = fig_chunk["content"]
@@ -278,7 +272,7 @@ def test_enrichment_layers_includes_omniparser(mock_img_dir, mock_vision, mock_e
 
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(fig_chunk["metadata"])
 
     assert "enrichment_layers" in meta
@@ -314,7 +308,7 @@ def test_ocr_source_metadata(mock_img_dir, mock_vision, mock_embed, tmp_path):
 
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(fig_chunk["metadata"])
 
     assert meta.get("ocr_source") == "omniparser", f"Expected ocr_source='omniparser', got: {meta.get('ocr_source')!r}"
@@ -352,7 +346,7 @@ def test_ocr_text_not_in_description_section(mock_img_dir, mock_vision, mock_emb
 
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     content = fig_chunk["content"]
 
     # Parse sections: extract the text after each marker
@@ -436,7 +430,7 @@ def test_no_ocr_section_for_blank_image(mock_img_dir, mock_vision, mock_embed, t
     # OmniParser should find nothing on a blank image
     assert result["omniparser_enriched"] == 0
 
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'figure'").fetchone()
     content = fig_chunk["content"]
     meta = json.loads(fig_chunk["metadata"])
 

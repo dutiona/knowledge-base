@@ -234,13 +234,21 @@ def _chain(conn, tmp_path, sources):
         if not md.exists():
             md.write_text(f"Evidence from {name}.\n")
             ingest_file(conn, md)
-        chunk = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (md.resolve().as_posix(),)).fetchone()["id"]
+        chunk = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (md.resolve().as_posix(),)).fetchone()[
+            "id"
+        ]
         claim = f"claim {len(ids)}"
         if ids:
             ids.append(supersede_conclusion(conn, ids[-1], claim, 0.9, [chunk])["new_conclusion_id"])
         else:
             ids.append(record_conclusion(conn, claim, 0.9, [chunk])["conclusion_id"])
     return ids
+
+
+def _rewrite(conn, source):
+    """Re-ingest *source* with other words, so every passage it held goes."""
+    source.write_text(f"Nothing left of {source.name}.\n")
+    reingest_file(conn, source)
 
 
 def _current(conn):
@@ -254,11 +262,10 @@ def _withdrawn(conn):
 
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_a_middle_conclusion_losing_its_evidence_keeps_its_predecessor_superseded(tmp_path):
-    """Re-ingest replaces every chunk of B's source, changed or not."""
     conn = _setup(tmp_path)
     a, b, c = _chain(conn, tmp_path, ["a", "b", "c"])
 
-    reingest_file(conn, tmp_path / "b.md")
+    _rewrite(conn, tmp_path / "b.md")
 
     assert _current(conn) == [c]
     assert _withdrawn(conn) == {a: False, b: True, c: False}
@@ -276,7 +283,7 @@ def test_the_latest_conclusion_losing_its_evidence_leaves_no_current_one(tmp_pat
     conn = _setup(tmp_path)
     a, b, c = _chain(conn, tmp_path, ["a", "b", "c"])
 
-    reingest_file(conn, tmp_path / "c.md")
+    _rewrite(conn, tmp_path / "c.md")
 
     assert _current(conn) == []
     assert _withdrawn(conn) == {a: False, b: False, c: True}
@@ -295,8 +302,8 @@ def test_a_withdrawn_conclusion_goes_once_nothing_it_replaced_is_left(tmp_path):
     opinion = record_conclusion(conn, "An opinion")["conclusion_id"]
     a, b, c = _chain(conn, tmp_path, ["shared", "b", "shared"])
 
-    reingest_file(conn, tmp_path / "b.md")
+    _rewrite(conn, tmp_path / "b.md")
     assert _withdrawn(conn) == {opinion: False, a: False, b: True, c: False}
 
-    reingest_file(conn, tmp_path / "shared.md")
+    _rewrite(conn, tmp_path / "shared.md")
     assert _withdrawn(conn) == {opinion: False}

@@ -7,7 +7,7 @@ Covers the ``co_occurrence`` MCP tool wrapper, whose server-only logic
 duplicated here.
 
 Fixture data is inserted directly via SQL after inspecting the real schema
-(``chunks`` + ``chunk_sessions`` join table in ``db.py``) so the tests stay
+(``chunk_occurrences`` and ``document_sessions``, schema v7) so the tests stay
 offline and deterministic — no Ollama embedder is invoked.
 """
 
@@ -18,6 +18,7 @@ import sqlite3
 from unittest.mock import patch
 
 from knowledge_base.routes.search import co_occurrence
+from tests.conftest import add_chunk
 
 
 def _add_chunk(
@@ -32,21 +33,17 @@ def _add_chunk(
 ) -> int:
     """Insert a chunk and record its ingestion session, mirroring the ingest path.
 
-    Co-ingestion is recorded by ``chunk_sessions`` (chunk_id, session_id); the
-    co-occurrence query joins it back to ``chunks`` on ``chunk_id`` to derive
-    each document's (source_uri, session_id) set. Returns the new chunk id.
+    Returns the new chunk id.
     """
-    cur = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (content_hash, content, source_type, source_uri, chunk_index, session_id),
+    chunk_id = add_chunk(
+        conn,
+        content,
+        source_uri=source_uri,
+        source_type=source_type,
+        chunk_index=chunk_index,
+        content_hash=content_hash,
     )
-    chunk_id = cur.lastrowid
-    assert chunk_id is not None  # lastrowid is set after a successful INSERT
-    conn.execute(
-        "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
-        (chunk_id, session_id),
-    )
+    conn.execute("INSERT OR IGNORE INTO document_sessions VALUES (?, ?)", (source_uri, session_id))
     conn.commit()
     return chunk_id
 

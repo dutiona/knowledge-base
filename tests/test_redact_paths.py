@@ -118,7 +118,7 @@ def test_file_ingest_redacts_markdown_code_and_pdf(kb_conn, stub_document_embedd
     with patch.object(ingest, "parse_pdf", return_value=pages):
         ingest.ingest_file(kb_conn, pdf, source_type="pdf")
     _assert_clean(kb_conn, stub_document_embedder, GITHUB_TOKEN, AWS_KEY)
-    names = [json.loads(r["metadata"]).get("name") for r in kb_conn.execute("SELECT metadata FROM chunks")]
+    names = [json.loads(r["metadata"]).get("name") for r in kb_conn.execute("SELECT metadata FROM passages")]
     assert "region" in names  # the redacted code still parses into its AST chunks
 
 
@@ -154,7 +154,7 @@ def test_chunk_metadata_keys_are_redacted(kb_conn, stub_document_embedder):
         GITHUB_TOKEN: "value",
     }
     ingest.ingest_text(kb_conn, "ordinary prose", source_uri="content:///m", source_type="markdown", metadata=meta)
-    raw = kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"]
+    raw = kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"]
     assert json.loads(raw) == {
         "title": "Deploy [REDACTED:github-pat]",
         "pages": [1, 2],
@@ -165,6 +165,14 @@ def test_chunk_metadata_keys_are_redacted(kb_conn, stub_document_embedder):
         assert not _windows(secret) & _windows(raw)
 
 
+def test_a_skipped_passages_metadata_is_redacted(kb_conn, stub_document_embedder):
+    """A passage already stored is not stored again, but the document that holds it too brings its own metadata."""
+    for uri, meta in (("content:///first", {}), ("content:///second", {GITHUB_TOKEN: f"aws {AWS_KEY}"})):
+        ingest.ingest_text(kb_conn, "ordinary prose", source_uri=uri, source_type="markdown", metadata=meta)
+    (raw,) = kb_conn.execute("SELECT metadata FROM passages WHERE source_uri = 'content:///second'").fetchone()
+    assert json.loads(raw) == {"[REDACTED:github-pat]": "aws [REDACTED:aws-access-key]"}
+
+
 def test_metadata_hex_under_a_context_key_is_redacted(kb_conn):
     """A hex secret whose only context word is its metadata key is redacted; a commit hash stays readable (#626)."""
     hex32, hex40 = "0123456789abcdef" * 2, "0123456789abcdef" * 2 + "01234567"
@@ -172,7 +180,7 @@ def test_metadata_hex_under_a_context_key_is_redacted(kb_conn):
     ingest._insert_chunk(
         kb_conn, content_hash="h", content="c", source_type="markdown", source_uri="/m.md", chunk_index=0, metadata=raw
     )
-    stored = json.loads(kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"])
+    stored = json.loads(kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"])
     assert stored == {"api_key": "[REDACTED:hex-secret]", "commit": hex40}
 
 
@@ -181,7 +189,7 @@ def test_clean_metadata_is_stored_byte_for_byte(kb_conn):
     ingest._insert_chunk(
         kb_conn, content_hash="h", content="c", source_type="pdf", source_uri="/p.pdf", chunk_index=0, metadata=raw
     )
-    assert kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"] == raw
+    assert kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"] == raw
 
 
 def test_metadata_urls_keep_their_query(kb_conn):
@@ -202,7 +210,7 @@ def test_metadata_urls_keep_their_query(kb_conn):
         chunk_index=0,
         metadata=json.dumps(meta),
     )
-    stored = json.loads(kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"])
+    stored = json.loads(kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"])
     assert stored["source_url"] == f"https://docs.example.test/a?sig={QUERY_VALUE}"
     assert stored["image_url"] == f"HTTPS://docs.example.test/i.png?sig={QUERY_VALUE}"
     assert stored["other_url"] == "Http://x.example.test/p?k=v"
@@ -244,7 +252,7 @@ def test_ingest_url_stores_the_url_without_userinfo(
     assert result["url"] == url  # the caller's own input, echoed
     assert result["source_uri"] == "https://docs.example.test/page?v=2"
     assert seen == ["https://docs.example.test/page?v=2"]
-    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM chunks")}
+    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM passages")}
     assert uris == {"https://docs.example.test/page?v=2"}
     again = web.ingest_url(kb_conn, url)
     assert (again["chunks_added"], again["source_uri"]) == (0, "https://docs.example.test/page?v=2")
@@ -269,8 +277,9 @@ def test_source_uris_keep_their_identity(
     ingest.ingest_file(kb_conn, doc, source_type="markdown")
     with patch("knowledge_base.routes.ingestion._get_conn", return_value=kb_conn):
         stored = json.loads(ingest_text(f"notes/{GITHUB_TOKEN}.md", "other notes"))["source_uri"]
-    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM chunks")}
+    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM passages")}
     assert uris == {url, doc.resolve().as_posix(), stored}
+    doc.write_text("ordinary notes, revised")
     assert ingest.reingest_file(kb_conn, doc, source_type="markdown")["chunks_added"] == 1
 
 
@@ -345,12 +354,12 @@ def test_figure_text_is_neither_stored_nor_embedded(
     ):
         assert site(kb_conn, tmp_path, http_requests) == 1
     _assert_clean(kb_conn, stub_document_embedder, GITHUB_TOKEN, AWS_KEY)
-    meta = kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"]
+    meta = kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"]
     assert not _leaks(GITHUB_TOKEN, meta) and not _leaks(AWS_KEY, meta)
 
 
 def _figure_ids(conn: sqlite3.Connection) -> list[int]:
-    return [r[0] for r in conn.execute("SELECT id FROM chunks WHERE source_type = 'figure' ORDER BY id")]
+    return [r[0] for r in conn.execute("SELECT id FROM passages WHERE source_type = 'figure' ORDER BY id")]
 
 
 def _another_figure() -> list[dict]:
@@ -383,7 +392,7 @@ def test_a_failed_figure_write_changes_nothing(
     with (
         patch("knowledge_base.vision._get_vision_config", return_value=_VISION),
         patch("knowledge_base.vision._vision_call", return_value=_another_figure()),
-        patch("knowledge_base.web._insert_chunk", side_effect=failure),
+        patch("knowledge_base.ingest._insert_chunk", side_effect=failure),
         patch("knowledge_base.db.delete_chunk_vecs", side_effect=failure) if site == "stale-cleanup" else nullcontext(),
         pytest.raises(sqlite3.OperationalError),
     ):
@@ -423,7 +432,7 @@ def test_a_figure_set_replaced_by_known_figures_is_committed(
         patch("knowledge_base.vision._get_vision_config", return_value=_VISION),
         patch("knowledge_base.vision._vision_call", return_value=_another_figure()),
     ):
-        assert site(kb_conn, tmp_path, http_requests) == 0
+        assert site(kb_conn, tmp_path, http_requests) == 1  # held, not stored again
     assert not kb_conn.in_transaction
     fresh = get_connection(tmp_path / "test.db")
     try:
@@ -466,7 +475,7 @@ def test_ingest_url_keeps_its_figures_when_their_write_fails(
     with (
         patch("knowledge_base.vision._get_vision_config", return_value=_VISION),
         patch("knowledge_base.vision._vision_call", return_value=_another_figure()),
-        patch("knowledge_base.web._insert_chunk", side_effect=sqlite3.OperationalError("disk I/O error")),
+        patch("knowledge_base.ingest.release_chunks", side_effect=sqlite3.OperationalError("disk I/O error")),
     ):
         result = ingest_url(kb_conn, url)
     assert result["figures_extracted"] == 0 and result["chunks_added"] > 0
@@ -495,8 +504,7 @@ def test_folder_summary_is_a_fixpoint(kb_conn, stub_document_embedder, tmp_path)
 #: Every function that inserts a chunk, and the test proving it redacts before it hashes or embeds.
 INSERT_SITES = {
     "ingest._insert_chunks": "test_file_ingest_redacts_markdown_code_and_pdf",
-    "web._replace_figures": "test_figure_text_is_neither_stored_nor_embedded",
-    "vision._persist_figures": "test_figure_text_is_neither_stored_nor_embedded[pdf-figures]",
+    "ingest.replace_figures": "test_figure_text_is_neither_stored_nor_embedded",
 }
 
 
@@ -778,7 +786,7 @@ def test_the_command_line_logs_no_secret(monkeypatch, tmp_path, capsys):
     assert "page said" in err and not _leaks(GITHUB_TOKEN, err)
 
 
-#: Each table a module outside ``db.py`` (schema, migrations) inserts free text into, and the test of its redaction.
+#: Each table a module other than ``db.py`` and ``migrate.py`` (the schema) inserts free text into, and its leak case.
 TEXT_STORES = {
     ("conclusions", "conclusions"): "test_conclusions_are_stored_redacted",
     ("extraction", "entities"): "test_extracted_text_is_stored_redacted",
@@ -787,6 +795,7 @@ TEXT_STORES = {
     ("extraction", "{table}"): "test_recorded_entities_are_stored_redacted",  # methods, datasets
     ("folder_summaries", "folder_summaries"): "test_folder_summary_is_a_fixpoint",
     ("ingest", "chunks"): "test_every_chunk_insert_site_is_covered",
+    ("ingest", "chunk_occurrences"): "test_a_skipped_passages_metadata_is_redacted",
     ("jobs", "jobs"): "test_a_job_row_is_stored_redacted",
     ("papers", "papers"): "test_papers_are_stored_redacted_and_keep_their_links",
     ("prediction_errors", "prediction_errors"): "test_a_logged_query_is_stored_redacted",
@@ -794,8 +803,8 @@ TEXT_STORES = {
 }
 #: Tables that hold no free text: identities (paths, session and space names), ids, numbers, vectors, configuration.
 NOT_TEXT = {
-    "chunk_sessions",
     "config",
+    "document_sessions",
     "embed_refusals",
     "embed_spaces",
     "embed_truncations",
@@ -815,7 +824,7 @@ def test_every_text_store_is_covered():
     sites = {
         (source.relative_to(package).with_suffix("").as_posix(), table)
         for source in package.rglob("*.py")
-        if source.name != "db.py"
+        if source.name not in ("db.py", "migrate.py")
         for table in re.findall(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+\[?([\w{}]+)", source.read_text(encoding="utf-8"))
     }
     assert {s for s in sites if s[1] not in NOT_TEXT} == set(TEXT_STORES)

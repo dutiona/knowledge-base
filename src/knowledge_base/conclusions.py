@@ -95,7 +95,8 @@ def get_conclusions(
         if chunk_ids:
             placeholders = ",".join("?" * len(chunk_ids))
             chunks = conn.execute(
-                f"SELECT id, content, source_uri FROM chunks WHERE id IN ({placeholders})",  # noqa: S608  # trusted internal identifier, not user input
+                "SELECT id, content, (SELECT source_uri FROM chunk_occurrences WHERE chunk_id = chunks.id"  # noqa: S608  # trusted internal identifier, not user input
+                f" ORDER BY id LIMIT 1) AS source_uri FROM chunks WHERE id IN ({placeholders})",
                 chunk_ids,
             ).fetchall()
             entry["source_chunks"] = [

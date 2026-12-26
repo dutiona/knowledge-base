@@ -72,7 +72,9 @@ A PDF the parser cannot read, or that breaks its memory or time limit, does not 
 
 ### reingest
 
-Force re-ingest of a previously ingested file. Deletes old chunks and inserts new ones. Cleans up FK references in papers, relationships, and conclusions.
+Re-ingest a previously ingested file: replace the passages that changed. A passage the file still has keeps its id, so
+conclusions keep their evidence; one it lost is deleted, unless another document holds it. Figures extracted from a PDF
+stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-documents.md#re-ingestion).
 
 | Parameter     | Type          | Required | Default              | Description                                                                         |
 | ------------- | ------------- | -------- | -------------------- | ----------------------------------------------------------------------------------- |
@@ -85,6 +87,8 @@ Force re-ingest of a previously ingested file. Deletes old chunks and inserts ne
 ```json
 { "file": "/path/to/file.pdf", "chunks_deleted": 8, "chunks_added": 12 }
 ```
+
+An unchanged file reports 0 and 0.
 
 ### ingest_url
 
@@ -235,10 +239,14 @@ search did not finish in time; use a shorter query".
     "source_uri": "/path/to/paper.pdf",
     "chunk_index": 3,
     "score": 0.891234,
-    "match_type": "hybrid"
+    "match_type": "hybrid",
+    "also_in": ["/path/to/draft.pdf"]
   }
 ]
 ```
+
+A passage is returned once, cited by the first document holding it that passes the filters. `also_in` names the other
+documents that hold it, and is absent when there are none. Both filters must hold for one document.
 
 `match_type` is one of `fts`, `vec`, or `hybrid`. Hybrid mode combines BM25 and cosine similarity via {term}`Reciprocal Rank Fusion (RRF)`.
 
@@ -290,6 +298,8 @@ Get index statistics: chunk counts by type, recent ingestions, DB size.
   "db_path": "/home/user/.local/share/knowledge-base/knowledge.db"
 }
 ```
+
+A passage counts under each source type it is held as, so `by_type` can add up to more than `total_chunks`.
 
 ---
 

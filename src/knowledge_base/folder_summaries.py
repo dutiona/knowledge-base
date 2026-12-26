@@ -29,24 +29,24 @@ def _folder_like_params(folder_path: str) -> tuple[str, str]:
 
 
 def compute_folder_hash(conn: sqlite3.Connection, folder_path: str) -> str:
-    """Compute a content hash for a folder from its chunks' content hashes.
+    """Compute a content hash for a folder from the passages its documents hold.
 
-    The hash is derived from the sorted set of content_hash values for
-    all chunks whose source_uri starts with the folder path. If no
-    documents changed, the hash stays the same.  Returns empty string
-    when the folder contains no indexed chunks.
+    The hash is derived from the sorted set of (source_uri, content_hash)
+    pairs of the documents directly in the folder, so a new file changes it
+    even when all its passages were stored before.  Returns empty string
+    when the folder contains no indexed document.
     """
     like, not_like = _folder_like_params(folder_path)
     rows = conn.execute(
-        r"SELECT DISTINCT content_hash FROM chunks"
+        r"SELECT DISTINCT source_uri, content_hash FROM passages"
         r" WHERE source_uri LIKE ? ESCAPE '\'"
         r" AND source_uri NOT LIKE ? ESCAPE '\'"
-        " ORDER BY content_hash",
+        " ORDER BY source_uri, content_hash",
         (like, not_like),
     ).fetchall()
     if not rows:
         return ""
-    combined = "|".join(row["content_hash"] for row in rows)
+    combined = "|".join(f"{row['source_uri']}|{row['content_hash']}" for row in rows)
     return hashlib.sha256(combined.encode()).hexdigest()[:16]
 
 
@@ -58,7 +58,7 @@ def _build_folder_summary(conn: sqlite3.Connection, folder_path: str) -> str:
     """
     like, not_like = _folder_like_params(folder_path)
     rows = conn.execute(
-        r"SELECT source_uri, content FROM chunks"
+        r"SELECT source_uri, content FROM passages"
         r" WHERE source_uri LIKE ? ESCAPE '\'"
         r" AND source_uri NOT LIKE ? ESCAPE '\'"
         " AND chunk_index = 0"

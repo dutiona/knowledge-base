@@ -7,13 +7,14 @@ from unittest.mock import patch
 
 import pytest
 
-from knowledge_base.db import delete_chunks_cascade, get_connection, init_schema, insert_chunk_vec
+from knowledge_base.db import get_connection, init_schema, insert_chunk_vec, release_chunks
 from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
 from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
 from knowledge_base.utils import serialize_f32
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 
@@ -271,13 +272,9 @@ def test_search_no_strategy_filter_by_default(tmp_path):
     init_schema(conn)
 
     # Insert chunks with different strategies
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('mech1', 'mechanical attention mechanism', 'pdf', '/tmp/a.pdf', 0, 'mechanical')"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('sem1', 'semantic attention mechanism', 'pdf', '/tmp/b.pdf', 0, 'semantic')"
+    add_chunk(conn, "mechanical attention mechanism", source_uri="/tmp/a.pdf", source_type="pdf")
+    add_chunk(
+        conn, "semantic attention mechanism", source_uri="/tmp/b.pdf", source_type="pdf", chunk_strategy="semantic"
     )
     conn.commit()
 
@@ -295,14 +292,8 @@ def test_search_explicit_strategy_filter(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('mech2', 'mechanical transformer model', 'pdf', '/tmp/a.pdf', 0, 'mechanical')"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('sem2', 'semantic transformer model', 'pdf', '/tmp/b.pdf', 0, 'semantic')"
-    )
+    add_chunk(conn, "mechanical transformer model", source_uri="/tmp/a.pdf", source_type="pdf")
+    add_chunk(conn, "semantic transformer model", source_uri="/tmp/b.pdf", source_type="pdf", chunk_strategy="semantic")
     conn.commit()
 
     results = search(conn, "transformer", mode="fts", chunk_strategy="semantic")
@@ -318,13 +309,9 @@ def test_search_explicit_strategy_filter_both_directions(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('md1', 'markdown deep learning notes', 'markdown', '/tmp/notes.md', 0, 'mechanical')"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES ('pdf1', 'semantic deep learning paper', 'pdf', '/tmp/paper.pdf', 0, 'semantic')"
+    add_chunk(conn, "markdown deep learning notes", source_uri="/tmp/notes.md")
+    add_chunk(
+        conn, "semantic deep learning paper", source_uri="/tmp/paper.pdf", source_type="pdf", chunk_strategy="semantic"
     )
     conn.commit()
 
@@ -466,11 +453,13 @@ def test_an_unknown_space_is_refused_with_its_reason(tmp_path):
 
 
 def _chunk(conn, content, source_type="pdf", chunk_strategy="mechanical", source_uri=None) -> int:
-    (chunk_id,) = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy)"
-        " VALUES (?, ?, ?, ?, 0, ?) RETURNING id",
-        (content, content, source_type, source_uri or f"/{content}/doc.{source_type}", chunk_strategy),
-    ).fetchone()
+    chunk_id = add_chunk(
+        conn,
+        content,
+        source_uri=source_uri or f"/{content}/doc.{source_type}",
+        source_type=source_type,
+        chunk_strategy=chunk_strategy,
+    )
     conn.commit()
     return chunk_id
 
@@ -765,7 +754,8 @@ def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_stor
 
     def _deleting_rerank(query, candidates, **_kwargs):
         other = get_connection(tmp_path / "test.db")
-        delete_chunks_cascade(other, [ids[0]])
+        (uri,) = other.execute("SELECT source_uri FROM passages WHERE id = ?", (ids[0],)).fetchone()
+        release_chunks(other, uri, [ids[0]])
         other.commit()
         other.close()
         return [1.0] * len(candidates)

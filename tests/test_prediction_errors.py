@@ -9,6 +9,7 @@ import pytest
 
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.search import SearchResult
+from tests.conftest import add_chunk
 
 
 # ---------------------------------------------------------------------------
@@ -49,13 +50,9 @@ def _query_hash(query: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _insert_chunk(conn, chunk_id: int = 1) -> int:
+def _insert_chunk(conn) -> int:
     """Insert a dummy chunk and return its ID."""
-    conn.execute(
-        """INSERT INTO chunks (id, content_hash, content, source_type, source_uri, chunk_index)
-           VALUES (?, ?, ?, 'pdf', '/test.pdf', 0)""",
-        (chunk_id, f"hash_{chunk_id}", f"content_{chunk_id}"),
-    )
+    chunk_id = add_chunk(conn, "content", source_uri="/test.pdf", source_type="pdf")
     conn.commit()
     return chunk_id
 
@@ -95,7 +92,7 @@ def test_single_mode_not_logged(tmp_path):
     from knowledge_base.prediction_errors import detect_and_log
 
     conn = _setup_db(tmp_path)
-    cid = _insert_chunk(conn, chunk_id=10)
+    cid = _insert_chunk(conn)
     # Score 0.016 in fts-only mode — should NOT be logged
     results = [_make_result(chunk_id=cid, score=0.0164, match_type="fts")]
     detect_and_log(conn, "fts query", results, mode="fts")

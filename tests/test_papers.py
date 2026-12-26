@@ -19,6 +19,7 @@ from knowledge_base.papers import (
     relocate_paper,
     suggest_relationships,
 )
+from tests.conftest import roll_back_v7
 
 
 def _setup(tmp_path):
@@ -427,12 +428,13 @@ def test_migrate_paper_paths_from_existing(tmp_path):
 
     conn.execute(
         "INSERT INTO papers (title, abstract_chunk_id) "
-        "VALUES (?, (SELECT id FROM chunks WHERE source_uri = ? LIMIT 1))",
+        "VALUES (?, (SELECT id FROM passages WHERE source_uri = ? LIMIT 1))",
         ("Old Paper", source_uri),
     )
     conn.commit()
 
-    # Clear paper_paths to simulate pre-migration state
+    # Clear paper_paths to simulate pre-migration state; the step runs before v7 moves the column it reads
+    roll_back_v7(conn)
     conn.execute("DELETE FROM paper_paths")
     conn.commit()
 
@@ -611,12 +613,12 @@ def test_relocate_paper(tmp_path):
     assert paths[0]["content_hash"] is not None
 
     # chunks.source_uri updated
-    chunks = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(new_path.resolve()),)).fetchall()
+    chunks = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (str(new_path.resolve()),)).fetchall()
     assert len(chunks) >= 1
 
     # Old path has no chunks
     old_chunks = conn.execute(
-        "SELECT id FROM chunks WHERE source_uri = ?",
+        "SELECT id FROM passages WHERE source_uri = ?",
         (str((old_dir / "paper.md").resolve()),),
     ).fetchall()
     assert len(old_chunks) == 0
@@ -651,11 +653,11 @@ def test_relocate_paper_rolls_back_on_partial_failure(tmp_path):
     new_path = new_dir / "paper.md"
     md.rename(new_path)
 
-    # Install a trigger that makes the chunks UPDATE fail via RAISE(ABORT)
+    # Install a trigger that makes the passages' UPDATE fail via RAISE(ABORT)
     conn.execute(
         """
         CREATE TRIGGER _test_fail_chunks_update
-        BEFORE UPDATE OF source_uri ON chunks
+        BEFORE UPDATE OF source_uri ON chunk_occurrences
         BEGIN
             SELECT RAISE(ABORT, 'simulated chunk update failure');
         END

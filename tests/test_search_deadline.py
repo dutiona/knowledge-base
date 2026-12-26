@@ -27,6 +27,7 @@ from knowledge_base.ingest import ingest_text
 from knowledge_base.routes.search import search_index
 from knowledge_base.search import KeywordSearchExpired, _fts_search
 from knowledge_base.utils import DeadlineExceeded, bound_by_deadline, egress_deadline
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 #: How long a stalled request is held: far beyond every budget here, so a call that waits for it fails its test.
@@ -347,11 +348,8 @@ def test_a_spent_deadline_claims_no_trial(monkeypatch, first_answers):
 
 def _add_quokkas(conn: sqlite3.Connection) -> None:
     """Add 2,000 chunks that all match ``quokkas``, so the keyword leg outlasts the progress handler's period."""
-    conn.executemany(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
-        " VALUES (?, 'quokkas', 'note', 'content:///n', ?)",
-        [(f"h{i}", i) for i in range(2000)],
-    )
+    for i in range(2000):
+        add_chunk(conn, "quokkas", source_uri="content:///n", source_type="note", chunk_index=i, content_hash=f"h{i}")
     conn.commit()
 
 

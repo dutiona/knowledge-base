@@ -203,10 +203,11 @@ Each result contains:
 | `chunk_id`    | Unique chunk identifier                                                                           |
 | `content`     | Full chunk text                                                                                   |
 | `source_type` | One of: pdf, markdown, code, web, note, figure                                                    |
-| `source_uri`  | File path or URL the chunk was ingested from                                                      |
+| `source_uri`  | The document it cites: the first one holding the chunk that passes the filters                    |
 | `chunk_index` | Position within the source (0-based for text; 1,000,000+ for figures)                             |
 | `score`       | Fused score, folder-boosted; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
 | `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`                       |
+| `also_in`     | The other documents that hold the chunk; absent when there are none                               |
 
 ## Search Deadline
 

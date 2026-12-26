@@ -218,7 +218,7 @@ def cmd_status(args: argparse.Namespace) -> None:
     init_schema(conn)
 
     chunks = conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
-    sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM chunks").fetchone()["n"]
+    sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM chunk_occurrences").fetchone()["n"]
     papers = conn.execute("SELECT COUNT(*) AS n FROM papers").fetchone()["n"]
 
     job_rows = conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status").fetchall()
@@ -352,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--session-id", dest="session_id", default=None)
 
     # -- reingest -------------------------------------------------------------
-    p_reingest = sub.add_parser("reingest", help="Force re-ingest of a file.")
+    p_reingest = sub.add_parser("reingest", help="Re-ingest a file: replace the passages that changed.")
     p_reingest.add_argument("path", help="File to re-ingest.")
     p_reingest.add_argument("--source-type", dest="source_type", default=None)
     p_reingest.add_argument("--session-id", dest="session_id", default=None)
@@ -370,15 +370,13 @@ def build_parser() -> argparse.ArgumentParser:
             "(server stopped)."
         ),
         description=(
-            "Remove the document stored under SOURCE_URI: every chunk under it, a web page's figures included, their "
-            "vectors in every embedding space and every reference to them, in one transaction. A file document is "
+            "Remove the document stored under SOURCE_URI, a web page's figures included, in one transaction. A passage "
+            "that no other document holds is deleted with its vectors in every embedding space and every reference to "
+            "it (chunks_deleted); one that another document holds stays (chunks_kept). A file document is "
             "removed only once its file is gone (deleted or moved); reingest replaces one that exists. Its folder's "
             "summary is dropped until the folder's next ingest or redact --rewrite; a registered paper keeps its "
             "record and path (move a registered paper's file with relocate_paper_tool instead: it keeps its chunks), "
-            "and images extracted from the file stay on disk. A passage is stored "
-            "once, under the first document that contained it, so a removed document may hold the only copy of a "
-            "passage a later document also contained: that passage then leaves search for both, until the later "
-            "document is ingested again. The removed text stays in the database file until "
+            "and images extracted from the file stay on disk. The removed text stays in the database file until "
             "knowledge-base-ingest redact --rewrite purges it."
         ),
     )
