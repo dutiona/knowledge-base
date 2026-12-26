@@ -38,7 +38,15 @@ PUBLIC_FOLDERS = frozenset(
     }
 )
 TYPES = ("single_hop", "multi_hop", "comparison", "temporal")
-CATEGORIES = ("named_terms", "paraphrase", "same_subject", "table_or_footnote", "unanswerable")
+CATEGORIES = (
+    "named_terms",
+    "paraphrase",
+    "same_subject",
+    "two_part",
+    "table_or_footnote",
+    "section_words",
+    "unanswerable",
+)
 _FIELDS = {"schema", "id", "query", "source", "type", "category", "judged_by", "judgments"}
 _HASH = re.compile(r"[0-9a-f]{16}")
 #: How close the embedder must come to a vector the store holds before its query vectors are trusted.
