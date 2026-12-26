@@ -221,6 +221,17 @@ def _nothing_fits(limit: int) -> ValidationError:
     return ValidationError(f"{_LIMIT_VAR}: not even one character of an embedding input fits in {limit} tokens")
 
 
+def _most_tokens(text: str) -> int:
+    """A count no server's own can pass, so a text it fits in the limit needs none (#707).
+
+    A tokenizer gives at most one token per byte it reads, and it may read more than KB sends: Unicode normalization
+    makes a character up to 11 times longer (U+FDFA under NFKC), though never an ASCII one. The last 8 are for what
+    the server adds: its special tokens and a leading space.
+    """
+    ascii_bytes = len(text.encode("ascii", "ignore"))
+    return ascii_bytes + 11 * (len(text.encode()) - ascii_bytes) + 8
+
+
 def _fit(text: str, limit: int, count: Callable[[str], int]) -> int:
     """The length of a prefix of *text* that counts at most *limit*: all of it when it fits, 0 when nothing does.
 
@@ -684,8 +695,7 @@ class OpenAICompatProvider:
         count = self.token_counter(i)
         bounded, cuts = [], {}
         for pos, text in enumerate(texts):
-            tokens = count(text)
-            if tokens > limit:
+            if _most_tokens(text) > limit and (tokens := count(text)) > limit:
                 cut = _fit(text, limit, count)
                 if not cut:
                     raise _nothing_fits(limit)

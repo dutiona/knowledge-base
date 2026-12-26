@@ -436,7 +436,9 @@ A split PDF piece keeps its parent's pages and lists the images whose reference 
 own line is never cut, unless that line is longer than half a piece. A split Python piece keeps its function's line
 range and is named `name[k]`. Each truncation is logged at INFO with the count it had and the count it kept.
 
-The count costs one `/tokenize` request per embedded input and one more per new document chunk at ingest. A chunk
+The count costs one `/tokenize` request per embedded input that may pass the limit and one per new document chunk at
+ingest. An input certainly fits, and is embedded uncounted, when its ASCII bytes, 11 times its other bytes and 8 add up
+to the limit at most: no tokenizer gives more, even one that normalizes its input. A query is rarely longer. A chunk
 already stored whole is not counted, so an unchanged re-ingest of chunks that fit sends nothing; a chunk that was
 split is counted and split again, and its pieces are then found stored. Each piece of an over-length input costs a
 few more requests, each a few times the piece at most. The requests share

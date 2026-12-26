@@ -799,6 +799,21 @@ class TestBoundedProvider:
         assert _words(sent[1]) <= 8
         assert "of 21 tokens is truncated to 8 tokens" in caplog.text
 
+    @pytest.mark.parametrize(
+        ("text", "counted"),
+        [("w" * 92, False), ("w" * 93, True), ("\ufdfa" * 2 + "w" * 26, False), ("\ufdfa" * 2 + "w" * 27, True)],
+    )
+    def test_only_a_text_that_may_pass_the_limit_is_counted(self, server, text, counted):
+        """One token an ASCII byte, 11 any other (U+FDFA under NFKC), 8 for what the server adds: 100 at most (#707)."""
+        self._provider(100).embed([text], model="m", expected_dim=8)
+        assert [r.url.path for r in server] == ["/tokenize"] * counted + ["/v1/embeddings"]
+
+    def test_a_short_text_beside_a_long_one_is_not_counted(self, server):
+        import json
+
+        self._provider(20).embed(["short", "w " * 30], model="m", expected_dim=8)
+        assert "short" not in [json.loads(r.content).get("content") for r in server]
+
     def test_without_a_limit_nothing_is_counted(self, server):
         self._provider(None).embed(["w " * 20], model="m", expected_dim=8)
         assert [r.url.path for r in server] == ["/v1/embeddings"]

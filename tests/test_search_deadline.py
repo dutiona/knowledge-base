@@ -242,20 +242,22 @@ def test_a_client_the_deadline_cannot_reach_is_refused(missing):
 # --- each URL's share of the deadline ---
 
 
-@pytest.mark.parametrize("options", [{}, {"max_input_tokens": 1000}], ids=["uncounted", "counted"])
+@pytest.mark.parametrize("options", [{}, {"max_input_tokens": 100}], ids=["uncounted", "counted"])
 @pytest.mark.parametrize("mode", ["stall", "drip"])
 def test_a_stalled_primary_is_answered_by_the_backup(start, caplog, mode, options):
     primary, backup = start(), start()
     provider = _provider(primary, backup, **options)
     provider._clock = lambda: 1000.0  # the primary stays down between the two searches, however slow the host
     primary.mode = mode
+    first, second = "first " * 20, "second " * 20  # long enough to be counted under that limit (#707)
     with _within(2), egress_deadline(2):
-        _embed(provider, "first")
+        _embed(provider, first)
     asked = len(primary.clients)
     with egress_deadline(2):
-        _embed(provider, "second")
+        _embed(provider, second)
 
-    assert backup.embedded == ["first", "second"]
+    assert backup.embedded == [first, second]
+    assert len(backup.clients) == (4 if options else 2)
     assert len(primary.clients) == asked, "the next search goes straight to the backup"
     (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert warning.endswith(f"(entry 1 of 2, {primary.url.removeprefix('http://')}, searches): DeadlineExceeded")
