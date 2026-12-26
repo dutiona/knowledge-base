@@ -232,26 +232,6 @@ erDiagram
         TEXT query_instruction
     }
 
-    folder_summaries ||--o| folder_summaries_vec : "embedding"
-    folder_summaries ||--o| folder_summary_truncations : "stored cut"
-    embed_spaces ||--o{ folder_summary_truncations : "stored cut in"
-    folder_summary_truncations {
-        TEXT folder_path PK, FK
-        TEXT space_name FK
-        INTEGER tokens_before
-        INTEGER tokens_after
-    }
-    folder_summaries {
-        TEXT folder_path PK
-        TEXT summary
-        TEXT content_hash
-        TEXT updated_at
-    }
-    folder_summaries_vec {
-        float embedding
-        TEXT folder_path
-    }
-
     chunks ||--o| chunks_vec : "embedding"
     chunks ||--o{ entity_mentions : "mentioned_in"
     chunks }o--o{ methods : "chunk_id"
@@ -476,48 +456,11 @@ and its record.
 
 ---
 
-### folder_summaries
+### folder_summaries, folder_summaries_vec, folder_summary_truncations
 
-One summary per folder that holds indexed documents: the first chunk of each document directly in the folder, 200
-characters each, joined and redacted. `update_folder_summary` rewrites it when the folder's content hash changes and
-deletes it when the folder has no chunk left. The summaries are written and no search reads them since
-[#713](https://github.com/dutiona/knowledge-base/issues/713).
-
-| Column         | Type | Constraints | Default           | Description                                                |
-| -------------- | ---- | ----------- | ----------------- | ---------------------------------------------------------- |
-| `folder_path`  | TEXT | PRIMARY KEY | --                | The folder, as its documents' `source_uri` prefix (`corpus:` for the corpus folder itself) |
-| `summary`      | TEXT | NOT NULL    | --                | The summary text, stored whole                             |
-| `content_hash` | TEXT | NOT NULL    | --                | Hash of the folder's sorted chunk hashes: the staleness key |
-| `updated_at`   | TEXT | NOT NULL    | `datetime('now')` | When the summary was last written                          |
-
----
-
-### folder_summaries_vec
-
-{term}`sqlite-vec` virtual table holding each folder summary's vector, always in the **active** space: a promotion
-re-embeds every summary into the promoted space and recreates this table at its dimension.
-
-| Column        | Type     | Description                                   |
-| ------------- | -------- | --------------------------------------------- |
-| `embedding`   | float[N] | The summary's vector (N = the active space's dim) |
-| `folder_path` | TEXT     | Auxiliary column naming the folder            |
-
----
-
-### folder_summary_truncations
-
-Schema v5 (#656). Each folder summary whose vector was cut to fit `KNOWLEDGE_BASE_EMBED_MAX_INPUT_TOKENS`: the summary
-text stays whole in `folder_summaries`, and the vector covers only its start, so only the first documents of the
-folder by `source_uri`. A record is written with the vector: `update_folder_summary` writes or deletes the folder's
-when it rebuilds the summary, and a promotion replaces them all with the promoted space's, in its one transaction. Folder
-vectors exist only for the active space, one per folder, so the folder alone is the key.
-
-| Column          | Type    | Constraints                                                          | Description                                |
-| --------------- | ------- | -------------------------------------------------------------------- | ------------------------------------------ |
-| `folder_path`   | TEXT    | PRIMARY KEY, REFERENCES `folder_summaries(folder_path)` ON DELETE CASCADE | The folder whose summary was cut           |
-| `space_name`    | TEXT    | NOT NULL, REFERENCES `embed_spaces(name)` ON DELETE CASCADE          | The space whose vector embeds only its start |
-| `tokens_before` | INTEGER | NOT NULL                                                             | The summary's tokens, as the embedder counts |
-| `tokens_after`  | INTEGER | NOT NULL                                                             | The tokens of the part it embedded         |
+Three tables that nothing fills since [#723](https://github.com/dutiona/knowledge-base/issues/723): one summary per folder,
+its vector, and the record of a summary cut to fit the embedder. What an earlier release left in them is deleted when the
+server starts, and until then `redact` still looks for secrets there. The next schema step drops them.
 
 ---
 

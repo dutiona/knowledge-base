@@ -105,10 +105,8 @@ Only a space of the whole declared identity (every ADR-0015 field the `KNOWLEDGE
 be promoted: the declaration is the active identity. Every other call into a space (backfill, search, comparison)
 checks that space against its own recorded identity and refuses one the declared endpoint cannot produce, except a search that
 [brings the query's vector](searching.md#when-the-embedder-is-down), which asks nothing of the endpoint. Promotion is
-all or nothing: the folder summaries are embedded first, then the status swap, the `config` rows and the folder-summary
-rebuild, with its record of each summary cut to fit `KNOWLEDGE_BASE_EMBED_MAX_INPUT_TOKENS`
-(`folder_summary_truncations`), commit together, so a failure changes nothing. Under a multi-model endpoint (Ollama), spaces of another model
-can still be created, backfilled and compared.
+all or nothing: the status swap and the `config` rows commit together, so a failure changes nothing. Under a multi-model
+endpoint (Ollama), spaces of another model can still be created, backfilled and compared.
 
 #### 4. (Optional) Clean up deprecated spaces
 
@@ -149,7 +147,6 @@ run beside a server exits 1 naming it, for example `the store is in use by knowl
 1. Creates a new space named `<model>_<dim>` with the whole declared identity
 2. Backfills it with every chunk, whatever its strategy
 3. Promotes it
-4. Re-embeds folder summaries
 
 The old space is left as `deprecated` (not auto-cleaned). Use `cleanup_embed_space_tool` to reclaim disk space. A run
 that fails removes the space it created and can be rerun; a killed run leaves a `populating` space to remove with
