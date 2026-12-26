@@ -166,7 +166,7 @@ def compare_spaces_tool(
 
     Both spaces rank the chunks they both hold, without the folder boost. Returns side-by-side results with overlap
     metrics, rank correlation and coverage (chunks each space has no vector for). ``uninformative`` is true, and the
-    overlap null, when nothing was compared.
+    metrics null, when nothing was compared.
 
     Args:
         query: Search query to compare.

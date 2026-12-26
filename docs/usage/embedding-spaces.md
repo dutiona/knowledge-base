@@ -209,7 +209,7 @@ Compatible models: Qwen3-Embedding (32--1024), nomic-embed-text-v2-moe (256--768
 
 ### Comparing spaces
 
-Before promoting a new embedding space, you can quantitatively compare its search behavior against the current active space (or any other space). Both spaces rank the same chunks, those both hold a vector for, and neither gets the [folder boost](searching.md#folder-context-boosting), so a difference comes from the embeddings alone. The comparison tools compute three metrics:
+Before promoting a new embedding space, you can quantitatively compare its search behavior against the current active space (or any other space). Both spaces rank the same chunks, those both hold a vector for, and neither gets the [folder boost](searching.md#folder-context-boosting), so a difference comes from the embeddings alone. Compare while nothing is ingested or removed: the two searches run one after the other. The comparison tools compute three metrics:
 
 - **Overlap@K** -- fraction of results in common (relative to `min(K, |results_a|, |results_b|)`). A value of 1.0 means both spaces return the same chunks.
 - **Jaccard index** -- `|intersection| / |union|` over the two result sets. More conservative than Overlap@K when result set sizes differ.
@@ -269,4 +269,4 @@ These metrics measure agreement. They do not say which space retrieves the right
 
 **Coverage:** `coverage` counts the store's chunks, those compared, and those each space has no vector for. A warning says when the two spaces hold different chunks (a backfill of one strategy against the active space of a store that holds both, or a backfill that stopped early): the metrics then speak only for the chunks both hold.
 
-**Uninformative comparisons:** `uninformative` is `true`, and overlap and Jaccard are `null`, when nothing was compared: the spaces have no chunk in common, or `mode` is `fts`, which reads no embedding.
+**Uninformative comparisons:** `uninformative` is `true`, and the metrics are `null`, when nothing was compared: the spaces have no chunk in common, or `mode` is `fts`, which reads no embedding. In `hybrid` mode both spaces get the same keyword hits, so part of the agreement is not theirs: judge embeddings in `vec` mode, the default.

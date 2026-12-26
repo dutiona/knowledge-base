@@ -63,7 +63,7 @@ def compare_spaces(
 def _compare(
     conn: sqlite3.Connection, query: str, space_a: str, space_b: str, top_k: int, mode: str, compared: set[int]
 ) -> dict:
-    """One query's results over the *compared* chunks; overlap and Jaccard are None when they say nothing."""
+    """One query's results over the *compared* chunks; the metrics are None when they say nothing."""
     info_a = get_space(conn, space_a)
     info_b = get_space(conn, space_b)
 
@@ -79,15 +79,10 @@ def _compare(
     common = set_a & set_b
     union = set_a | set_b
 
-    # fts mode reads no embedding, so its two arms are one search
-    informative = bool(union) and mode != "fts"
-
-    # Overlap@K — denominator avoids understating on small result sets
+    # Overlap@K's denominator avoids understating on small result sets
     denom = min(top_k, len(results_a), len(results_b))
-    overlap_at_k = len(common) / denom if denom else 0.0
-
-    # Jaccard
-    jaccard = len(common) / len(union) if union else 0.0
+    # fts mode reads no embedding, so its two arms are one search
+    informative = denom > 0 and mode != "fts"
 
     # Rank correlation (Spearman's rho on common results)
     # Re-rank common results to consecutive 0..N-1 within each space
@@ -137,9 +132,9 @@ def _compare(
             ],
         },
         "metrics": {
-            "overlap_count": len(common),
-            "overlap_at_k": round(overlap_at_k, 4) if informative else None,
-            "jaccard": round(jaccard, 4) if informative else None,
+            "overlap_count": len(common) if informative else None,
+            "overlap_at_k": round(len(common) / denom, 4) if informative else None,
+            "jaccard": round(len(common) / len(union), 4) if informative else None,
             "rank_correlation": rank_correlation,
         },
     }

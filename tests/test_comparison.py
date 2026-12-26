@@ -92,23 +92,6 @@ def _create_and_backfill(conn, name, model="test-model", dim=DIM, strategy="mech
         backfill_space(conn, name, every_strategy=every_strategy)
 
 
-@patch("knowledge_base.search.embed_query", side_effect=_fake_embed_single)
-def test_compare_spaces_identical(mock_es, tmp_path):
-    conn = _setup(tmp_path)
-    # Add chunks
-    for i in range(5):
-        _add_chunk(conn, f"chunk content number {i}", index=i)
-
-    _create_and_backfill(conn, "space_a")
-    _create_and_backfill(conn, "space_b")
-
-    result = compare_spaces(conn, "test query", "space_a", "space_b", top_k=5, mode="vec")
-
-    assert result["metrics"]["overlap_at_k"] == 1.0
-    assert result["metrics"]["jaccard"] == 1.0
-    assert result["warnings"] == []
-
-
 def test_a_comparison_without_a_query_vector_fails(tmp_path, stub_document_embedder):
     """Two spaces must not look alike because both answered with the same keyword hits."""
     conn = _setup(tmp_path)
@@ -130,7 +113,7 @@ def test_two_empty_spaces_are_uninformative_not_in_agreement(mock_es, tmp_path):
 
     result = compare_spaces(conn, "test query", "empty_a", "empty_b", top_k=10, mode="vec")
     assert result["uninformative"] is True
-    assert result["metrics"] == {"overlap_count": 0, "overlap_at_k": None, "jaccard": None, "rank_correlation": None}
+    assert result["metrics"] == dict.fromkeys(["overlap_count", "overlap_at_k", "jaccard", "rank_correlation"])
 
     batch = batch_compare_spaces(conn, "empty_a", "empty_b", ["one", "two"])
     assert batch["uninformative"] is True
@@ -161,15 +144,16 @@ def test_a_keyword_comparison_is_uninformative(tmp_path):
 
     result = compare_spaces(conn, "attention", "one", "two", mode="fts")
     assert result["uninformative"] is True
-    assert result["metrics"]["overlap_at_k"] is None
+    assert result["space_a"]["result_count"] == result["space_b"]["result_count"] == 1
+    assert set(result["metrics"].values()) == {None}
 
 
 @pytest.mark.parametrize(
-    ("whole_strategy", "other"),
-    [("mechanical", {"strategy": "mechanical"}), ("semantic", {"every_strategy": True})],
+    ("whole_strategy", "other", "lacking"),
+    [("mechanical", {"strategy": "mechanical"}, 1), ("semantic", {"every_strategy": True}, 0)],
 )
 @patch("knowledge_base.search.embed_query", side_effect=_fake_embed_single)
-def test_coverage_reads_what_the_spaces_hold(mock_es, tmp_path, whole_strategy, other):
+def test_coverage_reads_what_the_spaces_hold(mock_es, tmp_path, whole_strategy, other, lacking):
     """A space built whole records one strategy and holds both (#674), so its recorded one says nothing."""
     conn = _setup(tmp_path)
     _add_chunk(conn, "a note", index=0)
@@ -178,7 +162,6 @@ def test_coverage_reads_what_the_spaces_hold(mock_es, tmp_path, whole_strategy, 
     _create_and_backfill(conn, "other", **other)
 
     result = compare_spaces(conn, "test query", "whole", "other")
-    lacking = 0 if "every_strategy" in other else 1
     assert result["coverage"] == {"chunks": 2, "compared": 2 - lacking, "missing_a": 0, "missing_b": lacking}
     assert len(result["warnings"]) == lacking
     with patch.object(comparison, "_coverage", wraps=comparison._coverage) as coverage:
@@ -250,14 +233,14 @@ def geometry(kb_conn, stub_document_embedder, monkeypatch):
 @pytest.mark.parametrize("active", ["one", "two"])
 @pytest.mark.parametrize("mode", ["vec", "hybrid"])
 def test_identical_rankings_agree_whichever_space_is_active(geometry, active, mode):
-    ranking = {"first": 0.1, "second": 0.2, "third": 0.3}
+    ranking = {"question 1": 0.1, "question 2": 0.2, "question 3": 0.3}  # the keyword leg finds them too
     geometry.space("one", ranking)
     geometry.space("two", ranking)
-    geometry.activate(active, boosted="second")
+    geometry.activate(active, boosted="question 2")
 
     for top_k in (1, 3):
         result = compare_spaces(geometry.conn, QUESTION, "one", "two", top_k=top_k, mode=mode)
-        assert result["metrics"]["overlap_at_k"] == 1.0
+        assert (result["metrics"]["overlap_at_k"], result["metrics"]["jaccard"]) == (1.0, 1.0)
         for arm in ("space_a", "space_b"):
             assert geometry.found(result[arm]["results"]) == list(ranking)[:top_k]
 
@@ -309,7 +292,6 @@ def test_a_tie_stays_a_tie_whatever_order_the_chunks_were_stored_in(geometry):
     ranking = {"nearest": 0.1, **{f"tied {i}": 0.2 for i in range(5)}, "the answer": 0.2, "last": 0.3}
     geometry.space("one", ranking)
     geometry.space("two", dict(reversed(ranking.items())))
-    geometry.activate("one", boosted="the answer")
 
     for top_k in (3, 8):
         result = compare_spaces(geometry.conn, QUESTION, "one", "two", top_k=top_k)
