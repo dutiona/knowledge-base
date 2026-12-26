@@ -556,8 +556,8 @@ def configure_browser(
         cdp_endpoint: WebSocket CDP endpoint (ws:// or wss://); requires venv_path too. Without it, a local browser.
         venv_path: Absolute path to a Python venv with playwright installed.
 
-    Raises ValidationError while the browser fallback is off, for a venv without a Python executable or by a
-    relative path, and for an endpoint without a venv or that ``_check_cdp_endpoint`` refuses.
+    Raises ValidationError while the browser fallback is off, for a venv that is missing, relative or
+    without a Python executable, and for an endpoint ``_check_cdp_endpoint`` refuses.
     """
     if not switch_on(BROWSER_VAR):
         raise ValidationError(f"the browser fallback is off; set {BROWSER_VAR}=on to enable it")
@@ -573,18 +573,12 @@ def configure_browser(
         conn.commit()
         return {"browser": None}
 
-    # CDP without venv is an error
-    if cdp_endpoint and not venv_path:
+    if not venv_path:
         raise ValidationError("venv_path is required (playwright Python client must be installed)")
-
-    # Validate venv
-    if venv_path:
-        resolved = Path(venv_path).resolve()
-        if not resolved.is_absolute():
-            raise ValidationError("venv_path must be an absolute path")
-        venv_python = _find_venv_python(resolved)
-        if not venv_python:
-            raise ValidationError(f"Python executable not found in venv at {venv_path}")
+    if not Path(venv_path).is_absolute():
+        raise ValidationError("venv_path must be an absolute path")
+    if not _find_venv_python(venv_path):
+        raise ValidationError(f"Python executable not found in venv at {venv_path}")
 
     # Determine mode
     if cdp_endpoint:

@@ -1270,6 +1270,21 @@ def test_configure_browser_invalid_venv(tmp_path):
         configure_browser(conn, venv_path="/nonexistent/venv")
 
 
+@pytest.mark.parametrize("arguments", [{"venv_path": "browser"}, {"venv_path": ""}, {"cdp_endpoint": ""}])
+def test_a_refused_browser_configuration_leaves_the_stored_one(kb_conn, tmp_path, monkeypatch, arguments):
+    """A relative venv, and one argument left out of the pair that disables."""
+    venv = tmp_path / "browser"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").touch()
+    monkeypatch.chdir(tmp_path)
+    stored = configure_browser(kb_conn, venv_path=str(venv))
+
+    with pytest.raises(ValidationError, match="venv_path"):
+        configure_browser(kb_conn, **arguments)
+
+    assert configure_browser(kb_conn) == stored
+
+
 def test_configure_browser_cdp_without_venv(tmp_path):
     """CDP endpoint without venv raises ValidationError."""
     conn = get_connection(tmp_path / "test.db")
