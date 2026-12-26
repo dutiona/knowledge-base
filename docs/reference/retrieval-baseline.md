@@ -38,12 +38,6 @@ in part (grade 1). Every search asks for 20 results.
 - **MRR**: one over the rank of the first grade-2 passage, 0 when none is in the first 20.
 - **The legs**: `fts` is the keyword search alone, `vec` the vector search alone, `hybrid` their fusion, which
   `search_index` runs by default.
-- **The folder boost table** compares each search with and without [the folder boost](../usage/searching.md), on the
-  corpus as it is and on a copy where a fixed half of the file documents has been moved outside the folders. Without
-  the boost a search does not read where a document is, so one run without it serves both: the rows of the moved half
-  compare the moved copy with the boost against that run, and a test pins that moving alone changes no rank. A
-  question is *lost with the boost* when its answer is in the first 10 without the boost and not with it, *gained* in
-  the reverse case; the last column is the mean change of nDCG@10 with its 95% bootstrap interval.
 
 ## When a change moves the ranking
 
@@ -73,7 +67,26 @@ tests skip on a machine that does not hold the snapshot.
   lower bound (`tests/memarchbench/fixtures/README.md`).
 - **The order depends on the number of results asked for**: each leg contributes three times that number of
   candidates to the fusion. The runs ask for 20; the tool's default of 10 fuses a shallower pool.
-- **The moved half keeps the folder summaries of the whole corpus**: recomputing them needs the embedder.
 - **Another CPU, or another build of SQLite or sqlite-vec, may order near-equal distances differently.** Record on the
   host that gates. A dependency change that moves a rank is a ranking change, recorded like any other; a second gating
   platform gets a recorded run of its own when it exists.
+
+## Tried and dropped: the folder boost
+
+The search multiplied by 1.15 the fused score of each hit whose folder was among the 5 folder summaries nearest to the
+query. It was removed ([#713](https://github.com/dutiona/knowledge-base/issues/713)): these questions showed a harm to
+documents outside the summarised folders and no gain beyond chance. Each row compares the search with the boost against
+the search without it, on the corpus as it is and on a copy where a fixed half of the file documents was moved outside
+the folders.
+A question is *lost with the boost* when its answer is in the first 10 without the boost and not with it, *gained* in
+the reverse case; the last column is the mean change of nDCG@10 with its 95% bootstrap interval.
+
+| Folder boost, on against off | Lost with the boost | Gained with the boost | nDCG@10, on minus off |
+| --- | ---: | ---: | --- |
+| vec, the corpus as it is | 0 | 0 | +0.000 [+0.000, +0.000] |
+| vec, half of the file documents outside the folders | 0 | 1 | -0.018 [-0.064, +0.016] |
+| hybrid, the corpus as it is | 0 | 0 | +0.000 [+0.000, +0.000] |
+| hybrid, half of the file documents outside the folders | 2 | 0 | -0.029 [-0.064, -0.001] |
+
+The moved half kept the folder summaries of the whole corpus. A judged set with questions that depend on the folder,
+large enough to tell +0.02 of nDCG@10 from 0, would reopen the question.

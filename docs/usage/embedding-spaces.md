@@ -209,7 +209,7 @@ Compatible models: Qwen3-Embedding (32--1024), nomic-embed-text-v2-moe (256--768
 
 ### Comparing spaces
 
-Before promoting a new embedding space, you can quantitatively compare its search behavior against the current active space (or any other space). Both spaces rank the same chunks, those both hold a vector for, and neither gets the [folder boost](searching.md#folder-context-boosting), so a difference comes from the embeddings alone. Compare while nothing is ingested or removed: the two searches run one after the other. The comparison tools compute three metrics:
+Before promoting a new embedding space, you can quantitatively compare its search behavior against the current active space (or any other space). Both spaces rank the same chunks, those both hold a vector for, so a difference comes from the embeddings alone. Compare while nothing is ingested or removed: the two searches run one after the other. The comparison tools compute three metrics:
 
 - **Overlap@K** -- fraction of results in common (relative to `min(K, |results_a|, |results_b|)`). A value of 1.0 means both spaces return the same chunks.
 - **Jaccard index** -- `|intersection| / |union|` over the two result sets. More conservative than Overlap@K when result set sizes differ.
