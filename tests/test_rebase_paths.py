@@ -116,6 +116,7 @@ def test_one_files_whole_name_moves_into_a_folder_that_holds_documents(store):
         (OLD, "/", "neither"),
         ("/corpus/nothing", NEW, "no name is stored"),
         (OLD, "/srv//corpus", "plain path"),
+        (OLD, "//srv/corpus", "plain path"),
         (OLD, "/srv/../corpus", "plain path"),
         ("/corpus/./agent-memory", NEW, "plain path"),
     ],

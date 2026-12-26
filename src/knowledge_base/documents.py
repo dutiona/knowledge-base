@@ -47,7 +47,8 @@ def rebase_paths(conn: sqlite3.Connection, old: str, new: str) -> dict[str, int]
             raise ValidationError(f"{prefix!r} is not an absolute path")
     old, new = old.rstrip("/"), new.rstrip("/")
     for prefix in (old, new):
-        if prefix and posixpath.normpath(prefix) != prefix:  # ingest stores resolved paths: no file would match it
+        # ingest stores resolved paths, so no file would match another spelling; normpath keeps a leading '//'
+        if prefix and (posixpath.normpath(prefix) != prefix or prefix.startswith("//")):
             raise ValidationError(f"{prefix!r} is not a plain path: write it without '//', '.' or '..'")
     if f"{new}/".startswith(f"{old}/") or f"{old}/".startswith(f"{new}/"):
         raise ValidationError(f"{old or '/'} and {new or '/'} must differ, and neither may lie under the other")
