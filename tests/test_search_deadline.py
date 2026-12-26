@@ -14,13 +14,17 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from fastmcp.exceptions import ToolError
 
 from knowledge_base import utils
+from knowledge_base.db import open_declared_db
 from knowledge_base.embeddings import _TURNS, OllamaProvider, OpenAICompatProvider, _provider_cache, _Turns
+from knowledge_base.ingest import ingest_text
+from knowledge_base.routes.search import search_index
 from knowledge_base.search import KeywordSearchExpired, _fts_search
 from knowledge_base.utils import DeadlineExceeded, bound_by_deadline, egress_deadline
 from tests.declared_env import TEST_EMBED_DIM
@@ -340,15 +344,19 @@ def test_a_spent_deadline_claims_no_trial(monkeypatch, first_answers):
 # --- the keyword leg ---
 
 
-@pytest.fixture
-def quokkas(kb_conn) -> sqlite3.Connection:
-    """A store of 2,000 chunks that all match ``quokkas``: a keyword leg of many steps."""
-    kb_conn.executemany(
+def _add_quokkas(conn: sqlite3.Connection) -> None:
+    """Add 2,000 chunks that all match ``quokkas``, so the keyword leg outlasts the progress handler's period."""
+    conn.executemany(
         "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
-        " VALUES (?, 'quokkas', 'note', 'content:///q', ?)",
+        " VALUES (?, 'quokkas', 'note', 'content:///n', ?)",
         [(f"h{i}", i) for i in range(2000)],
     )
-    kb_conn.commit()
+    conn.commit()
+
+
+@pytest.fixture
+def quokkas(kb_conn) -> sqlite3.Connection:
+    _add_quokkas(kb_conn)
     return kb_conn
 
 
@@ -383,3 +391,57 @@ def test_a_broken_index_reads_as_itself_under_a_deadline(quokkas):
     quokkas.execute("DROP TABLE chunks_fts")
     with egress_deadline(10), pytest.raises(sqlite3.OperationalError, match="chunks_fts"):
         _fts_search(quokkas, "quokkas", 10)
+
+
+# --- the tool ---
+
+
+@pytest.fixture
+def store(start, monkeypatch, tmp_path) -> Iterator[tuple[sqlite3.Connection, Embedder]]:
+    """A store of one document and the one embedder it declares, with a deadline of 1 s."""
+    embedder = start()
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_PROVIDER", "openai_compat")
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_URL", embedder.url)
+    monkeypatch.setenv("KNOWLEDGE_BASE_SEARCH_DEADLINE", "1")
+    conn = open_declared_db(tmp_path / "test.db")
+    ingest_text(conn, "Quokkas live on Rottnest Island.", source_uri="content:///q.md", source_type="markdown")
+    with patch("knowledge_base.routes.search._get_conn", return_value=conn):
+        yield conn, embedder
+    conn.close()
+
+
+def _rows(conn: sqlite3.Connection) -> list[tuple]:
+    return [tuple(row) for row in conn.execute("SELECT failure, fts_chunk_ids, result_chunk_ids FROM query_log")]
+
+
+def test_an_expired_search_index_is_a_retryable_error_and_a_failed_row(store):
+    conn, embedder = store
+    embedder.mode = "stall"
+    with _within(2), pytest.raises(ToolError) as error:
+        search_index("quokkas")
+    kind = "the embedding service did not answer within 1 s"
+    assert str(error.value) == f"{kind}; retry later, or search with mode='fts'"
+    assert _rows(conn) == [(kind, "[1]", None)]
+    assert len(json.loads(search_index("quokkas", mode="fts"))) == 1
+
+
+@pytest.mark.parametrize("mode", ["fts", "hybrid"])
+def test_an_expired_keyword_leg_is_a_failed_row(store, monkeypatch, mode):
+    conn, embedder = store
+    _add_quokkas(conn)
+    now = [1000.0]
+    monkeypatch.setattr(utils, "monotonic", lambda: now[0])
+    asked = len(embedder.clients)
+
+    def pass_the_deadline(statement: str) -> None:
+        now[0] += 100 if "bm25" in statement else 0
+
+    conn.set_trace_callback(pass_the_deadline)
+    with pytest.raises(ToolError) as error:
+        search_index("quokkas", mode=mode)
+    conn.set_trace_callback(None)
+    refusal = "the keyword search did not finish in time; use a shorter query"
+    assert str(error.value) == refusal
+    assert _rows(conn) == [(refusal, None, None)]
+    assert len(embedder.clients) == asked
+    assert json.loads(search_index("quokkas", mode=mode))

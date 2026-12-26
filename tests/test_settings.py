@@ -15,6 +15,7 @@ from knowledge_base.settings import (
     FETCH_MAX_REDIRECTS_VAR,
     HOST_ADDRESSES_VAR,
     IDENTITY_FIELDS,
+    SEARCH_DEADLINE_VAR,
     EmbedSettings,
     FetchLimits,
     check_environment,
@@ -26,6 +27,7 @@ from knowledge_base.settings import (
     load_embed_settings,
     require_identity,
     routes_by_model,
+    search_deadline,
     serving_identity,
     switch_on,
 )
@@ -368,6 +370,19 @@ def test_fetch_limits_refuse_malformed(monkeypatch, name, value):
 def test_check_environment_validates_fetch_limits(monkeypatch):
     monkeypatch.setenv(FETCH_DEADLINE_VAR, "soon")
     with pytest.raises(ValidationError, match=rf"^{FETCH_DEADLINE_VAR}"):
+        check_environment()
+
+
+def test_the_search_deadline_defaults_to_ten_seconds(monkeypatch):
+    assert search_deadline() == 10
+    monkeypatch.setenv(SEARCH_DEADLINE_VAR, "30")
+    assert search_deadline() == 30
+
+
+@pytest.mark.parametrize("value", ["0", "1.5", "soon"])
+def test_check_environment_refuses_a_malformed_search_deadline(monkeypatch, value):
+    monkeypatch.setenv(SEARCH_DEADLINE_VAR, value)
+    with pytest.raises(ValidationError, match=rf"^{SEARCH_DEADLINE_VAR}"):
         check_environment()
 
 

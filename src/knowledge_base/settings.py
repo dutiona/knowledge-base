@@ -34,6 +34,7 @@ __all__ = [
     "IDENTITY_FIELDS",
     "LLM_API_KEY_VAR",
     "LLM_VAR",
+    "SEARCH_DEADLINE_VAR",
     "URLS_VAR",
     "VARIABLES",
     "VISION_VAR",
@@ -51,6 +52,7 @@ __all__ = [
     "require_identity",
     "require_key",
     "routes_by_model",
+    "search_deadline",
     "serving_identity",
     "switch_on",
 ]
@@ -94,6 +96,7 @@ HOST_ADDRESSES_VAR = "KNOWLEDGE_BASE_HOST_ADDRESSES"
 FETCH_MAX_BYTES_VAR = "KNOWLEDGE_BASE_FETCH_MAX_BYTES"
 FETCH_MAX_REDIRECTS_VAR = "KNOWLEDGE_BASE_FETCH_MAX_REDIRECTS"
 FETCH_DEADLINE_VAR = "KNOWLEDGE_BASE_FETCH_DEADLINE"
+SEARCH_DEADLINE_VAR = "KNOWLEDGE_BASE_SEARCH_DEADLINE"
 _ONNX_MODEL_VAR = "ONNX_EMBED_MODEL_PATH"
 _DEPRECATED_VAR = "EMBED_PROVIDER"
 
@@ -463,8 +466,16 @@ def fetch_limits() -> FetchLimits:
     )
 
 
+def search_deadline() -> int:
+    """Seconds one search may take, its keyword leg and every wait for the embedder included (#675).
+
+    With three URLs, 10 s gives each 3.3 s, above the slowest healthy search measured (2.2 s, behind 8 ingests).
+    """
+    return _count(SEARCH_DEADLINE_VAR, 10, minimum=1)
+
+
 def check_environment() -> EmbedSettings:
-    """The whole startup check: the declaration, the switches, the host addresses and the fetch limits.
+    """The whole startup check: the declaration, the switches, the host addresses, the fetch limits and the deadline.
 
     Touches nothing on disk.
     """
@@ -473,4 +484,5 @@ def check_environment() -> EmbedSettings:
         switch_on(var)
     host_networks()
     fetch_limits()
+    search_deadline()
     return settings

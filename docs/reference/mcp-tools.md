@@ -13,8 +13,8 @@ Complete reference for the knowledge-base MCP tools: 48 tools over stdio, 4 over
   ingested over stdio by its server path (its `source_uri`): a document name no HTTP caller can make KB read.
 
 Every failure of `search_index`, `judge_query`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
-wrote: a refusal gives its reason, an embedder failure gives its kind (`HTTP 503`, `ConnectError`) and never the
-endpoint, with "retry later" only when a retry can help. A failed ingest stored no text. Over HTTP, any other
+wrote: a refusal gives its reason, an embedder failure gives its kind (`HTTP 503`, `ConnectError`, for a search `did not
+answer within 10 s`) and never the endpoint, with "retry later" only when a retry can help. A failed ingest stored no text. Over HTTP, any other
 exception reads `Error calling tool '<name>'`; its detail goes only to the server log. Every other tool reports a
 failure the same way, as a tool error whose text says why; a successful result is never an `{"error": ...}` object
 (a benchmark's per-space `error` entry belongs to a successful result). A failed call leaves no transaction open:
@@ -209,7 +209,9 @@ Tools for querying the index.
 
 Search the research index using hybrid semantic + keyword search. Served over stdio and HTTP. Failures are tool
 errors (see Surfaces); while the embedder is down, `mode="fts"` still answers. When the call runs the FTS leg
-(`fts` or `hybrid` mode, a query with terms), a missing full-text index fails it with "the full-text index is unusable".
+(`fts` or `hybrid` mode, a query with terms), a missing full-text index fails it with "the full-text index is unusable",
+and a query so long that the leg passes the [search deadline](../usage/searching.md#search-deadline) with "the keyword
+search did not finish in time; use a shorter query".
 
 | Parameter        | Type          | Required | Default    | Description                                                                  |
 | ---------------- | ------------- | -------- | ---------- | ---------------------------------------------------------------------------- |

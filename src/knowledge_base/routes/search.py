@@ -16,7 +16,9 @@ from ..embed_swap import get_embed_config, get_space
 from ..exceptions import KnowledgeBaseError
 from ..prediction_errors import detect_and_log, get_prediction_error_count
 from ..query_log import judge, log_search
-from ..search import SearchTrace, search
+from ..search import KeywordSearchExpired, SearchTrace, search
+from ..settings import search_deadline
+from ..utils import DeadlineExceeded, egress_deadline
 from . import embedder_failure, tool
 
 mcp = FastMCP("search-routes")
@@ -72,23 +74,27 @@ def search_index(
         trace=trace,
     )
     try:
-        results = search(
-            conn,
-            query,
-            top_k=top_k,
-            source_type=source_type,
-            mode=mode,
-            keyword_prefilter=keyword_prefilter,
-            chunk_strategy=chunk_strategy,
-            space_name=space_name,
-            rerank=rerank,
-            trace=trace,
-        )
+        with egress_deadline(search_deadline()):
+            results = search(
+                conn,
+                query,
+                top_k=top_k,
+                source_type=source_type,
+                mode=mode,
+                keyword_prefilter=keyword_prefilter,
+                chunk_strategy=chunk_strategy,
+                space_name=space_name,
+                rerank=rerank,
+                trace=trace,
+            )
     except KnowledgeBaseError as e:
         if trace != SearchTrace():  # raised once retrieval had begun; an untouched trace is a refused call
             log(results=None, failure=type(e).__name__)
         raise
-    except httpx.HTTPError as e:
+    except KeywordSearchExpired as e:
+        log(results=None, failure=str(e))
+        raise ToolError(str(e)) from e
+    except (httpx.HTTPError, DeadlineExceeded) as e:
         kind, retryable = embedder_failure(e)
         log(results=None, failure=kind)
         raise ToolError(

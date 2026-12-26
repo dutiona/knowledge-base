@@ -141,6 +141,7 @@ database whose store lock another process holds.
 | `KNOWLEDGE_BASE_FETCH_MAX_BYTES` | optional | the byte cap on a fetched page or image body (default `52428800`, 50 MiB) |
 | `KNOWLEDGE_BASE_FETCH_MAX_REDIRECTS` | optional | redirects a fetch follows (default `5`; `0` follows none) |
 | `KNOWLEDGE_BASE_FETCH_DEADLINE` | optional | seconds a whole fetch may take, every hop included (default `60`) |
+| `KNOWLEDGE_BASE_SEARCH_DEADLINE` | optional | seconds a `search_index` call may take, its wait for the embedder and the failover included, a whole number of at least 1 (default `10`; see "Search deadline" in the searching guide) |
 
 `EMBED_PROVIDER` is no longer read and is refused when set. No embedding provider has a
 default endpoint: nothing falls back to `https://api.openai.com` or to an auto-detected
