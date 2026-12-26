@@ -674,7 +674,7 @@ def test_store_resolved_description_and_chunk_id_same_provenance(tmp_path, table
     add_chunk(conn, "chunk one", source_uri=source_uri, metadata="{}")
     add_chunk(conn, "chunk two", source_uri=source_uri, chunk_index=1, metadata="{}")
     conn.commit()
-    chunks = conn.execute("SELECT id FROM chunks ORDER BY chunk_index").fetchall()
+    chunks = conn.execute("SELECT id FROM passages ORDER BY chunk_index").fetchall()
     chunk_1 = chunks[0]["id"]
     chunk_2 = chunks[1]["id"]
 
@@ -1181,7 +1181,7 @@ def test_map_reduce_logs_per_chunk_progress(tmp_path, caplog):
     chunks = [
         {"id": row["id"], "content": row["content"]}
         for row in conn.execute(
-            "SELECT id, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+            "SELECT id, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
             (str(md.resolve()),),
         ).fetchall()
     ]
@@ -1212,7 +1212,7 @@ def test_map_reduce_logs_revised_eta_every_5_chunks(tmp_path, caplog):
     chunks = [
         {"id": row["id"], "content": row["content"]}
         for row in conn.execute(
-            "SELECT id, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+            "SELECT id, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
             (str(md.resolve()),),
         ).fetchall()
     ]
@@ -1243,7 +1243,7 @@ def test_map_reduce_logs_failed_chunk(tmp_path, caplog):
     chunks = [
         {"id": row["id"], "content": row["content"]}
         for row in conn.execute(
-            "SELECT id, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+            "SELECT id, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
             (str(md.resolve()),),
         ).fetchall()
     ]
@@ -1280,7 +1280,7 @@ def test_map_reduce_logs_entity_resolution(tmp_path, caplog):
     chunks = [
         {"id": row["id"], "content": row["content"]}
         for row in conn.execute(
-            "SELECT id, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+            "SELECT id, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
             (str(md.resolve()),),
         ).fetchall()
     ]
@@ -1307,7 +1307,7 @@ def test_map_reduce_result_includes_timing(tmp_path):
     chunks = [
         {"id": row["id"], "content": row["content"]}
         for row in conn.execute(
-            "SELECT id, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+            "SELECT id, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
             (str(md.resolve()),),
         ).fetchall()
     ]
@@ -2049,7 +2049,7 @@ def test_a_failed_chunk_is_recorded_without_the_endpoint(tmp_path, caplog):
     chunks = [
         {"id": row["id"], "content": row["content"]}
         for row in conn.execute(
-            "SELECT id, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+            "SELECT id, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
             (str(md.resolve()),),
         ).fetchall()
     ]
@@ -2084,7 +2084,7 @@ def test_a_request_floor_failure_in_a_chunk_names_no_host(tmp_path, caplog, fake
     chunks = [
         {"id": row["id"], "content": row["content"]}
         for row in conn.execute(
-            "SELECT id, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+            "SELECT id, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
             (str(md.resolve()),),
         ).fetchall()
     ]

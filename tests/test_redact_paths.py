@@ -118,7 +118,7 @@ def test_file_ingest_redacts_markdown_code_and_pdf(kb_conn, stub_document_embedd
     with patch.object(ingest, "parse_pdf", return_value=pages):
         ingest.ingest_file(kb_conn, pdf, source_type="pdf")
     _assert_clean(kb_conn, stub_document_embedder, GITHUB_TOKEN, AWS_KEY)
-    names = [json.loads(r["metadata"]).get("name") for r in kb_conn.execute("SELECT metadata FROM chunks")]
+    names = [json.loads(r["metadata"]).get("name") for r in kb_conn.execute("SELECT metadata FROM passages")]
     assert "region" in names  # the redacted code still parses into its AST chunks
 
 
@@ -154,7 +154,7 @@ def test_chunk_metadata_keys_are_redacted(kb_conn, stub_document_embedder):
         GITHUB_TOKEN: "value",
     }
     ingest.ingest_text(kb_conn, "ordinary prose", source_uri="content:///m", source_type="markdown", metadata=meta)
-    raw = kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"]
+    raw = kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"]
     assert json.loads(raw) == {
         "title": "Deploy [REDACTED:github-pat]",
         "pages": [1, 2],
@@ -180,7 +180,7 @@ def test_metadata_hex_under_a_context_key_is_redacted(kb_conn):
     ingest._insert_chunk(
         kb_conn, content_hash="h", content="c", source_type="markdown", source_uri="/m.md", chunk_index=0, metadata=raw
     )
-    stored = json.loads(kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"])
+    stored = json.loads(kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"])
     assert stored == {"api_key": "[REDACTED:hex-secret]", "commit": hex40}
 
 
@@ -189,7 +189,7 @@ def test_clean_metadata_is_stored_byte_for_byte(kb_conn):
     ingest._insert_chunk(
         kb_conn, content_hash="h", content="c", source_type="pdf", source_uri="/p.pdf", chunk_index=0, metadata=raw
     )
-    assert kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"] == raw
+    assert kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"] == raw
 
 
 def test_metadata_urls_keep_their_query(kb_conn):
@@ -210,7 +210,7 @@ def test_metadata_urls_keep_their_query(kb_conn):
         chunk_index=0,
         metadata=json.dumps(meta),
     )
-    stored = json.loads(kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"])
+    stored = json.loads(kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"])
     assert stored["source_url"] == f"https://docs.example.test/a?sig={QUERY_VALUE}"
     assert stored["image_url"] == f"HTTPS://docs.example.test/i.png?sig={QUERY_VALUE}"
     assert stored["other_url"] == "Http://x.example.test/p?k=v"
@@ -252,7 +252,7 @@ def test_ingest_url_stores_the_url_without_userinfo(
     assert result["url"] == url  # the caller's own input, echoed
     assert result["source_uri"] == "https://docs.example.test/page?v=2"
     assert seen == ["https://docs.example.test/page?v=2"]
-    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM chunks")}
+    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM passages")}
     assert uris == {"https://docs.example.test/page?v=2"}
     again = web.ingest_url(kb_conn, url)
     assert (again["chunks_added"], again["source_uri"]) == (0, "https://docs.example.test/page?v=2")
@@ -277,7 +277,7 @@ def test_source_uris_keep_their_identity(
     ingest.ingest_file(kb_conn, doc, source_type="markdown")
     with patch("knowledge_base.routes.ingestion._get_conn", return_value=kb_conn):
         stored = json.loads(ingest_text(f"notes/{GITHUB_TOKEN}.md", "other notes"))["source_uri"]
-    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM chunks")}
+    uris = {r[0] for r in kb_conn.execute("SELECT source_uri FROM passages")}
     assert uris == {url, doc.resolve().as_posix(), stored}
     doc.write_text("ordinary notes, revised")
     assert ingest.reingest_file(kb_conn, doc, source_type="markdown")["chunks_added"] == 1
@@ -354,12 +354,12 @@ def test_figure_text_is_neither_stored_nor_embedded(
     ):
         assert site(kb_conn, tmp_path, http_requests) == 1
     _assert_clean(kb_conn, stub_document_embedder, GITHUB_TOKEN, AWS_KEY)
-    meta = kb_conn.execute("SELECT metadata FROM chunks").fetchone()["metadata"]
+    meta = kb_conn.execute("SELECT metadata FROM passages").fetchone()["metadata"]
     assert not _leaks(GITHUB_TOKEN, meta) and not _leaks(AWS_KEY, meta)
 
 
 def _figure_ids(conn: sqlite3.Connection) -> list[int]:
-    return [r[0] for r in conn.execute("SELECT id FROM chunks WHERE source_type = 'figure' ORDER BY id")]
+    return [r[0] for r in conn.execute("SELECT id FROM passages WHERE source_type = 'figure' ORDER BY id")]
 
 
 def _another_figure() -> list[dict]:

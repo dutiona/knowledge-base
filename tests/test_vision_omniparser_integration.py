@@ -234,7 +234,7 @@ def test_ocr_section_appears_with_caption_and_description(mock_img_dir, mock_vis
     assert result["chunks_created"] >= 1
     assert result["omniparser_enriched"] >= 1
 
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'figure'").fetchone()
     assert fig_chunk is not None
 
     content = fig_chunk["content"]
@@ -272,7 +272,7 @@ def test_enrichment_layers_includes_omniparser(mock_img_dir, mock_vision, mock_e
 
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(fig_chunk["metadata"])
 
     assert "enrichment_layers" in meta
@@ -308,7 +308,7 @@ def test_ocr_source_metadata(mock_img_dir, mock_vision, mock_embed, tmp_path):
 
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(fig_chunk["metadata"])
 
     assert meta.get("ocr_source") == "omniparser", f"Expected ocr_source='omniparser', got: {meta.get('ocr_source')!r}"
@@ -346,7 +346,7 @@ def test_ocr_text_not_in_description_section(mock_img_dir, mock_vision, mock_emb
 
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     content = fig_chunk["content"]
 
     # Parse sections: extract the text after each marker
@@ -430,7 +430,7 @@ def test_no_ocr_section_for_blank_image(mock_img_dir, mock_vision, mock_embed, t
     # OmniParser should find nothing on a blank image
     assert result["omniparser_enriched"] == 0
 
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'figure'").fetchone()
     content = fig_chunk["content"]
     meta = json.loads(fig_chunk["metadata"])
 

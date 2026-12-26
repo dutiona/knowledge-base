@@ -205,7 +205,7 @@ def test_schema_accepts_figure_source_type(tmp_path):
     )
     conn.commit()
 
-    row = conn.execute("SELECT source_type FROM chunks WHERE content_hash = 'fig_hash'").fetchone()
+    row = conn.execute("SELECT source_type FROM passages WHERE content_hash = 'fig_hash'").fetchone()
     assert row["source_type"] == "figure"
 
 
@@ -848,7 +848,7 @@ def test_extract_figures_end_to_end(mock_vision, mock_embed, tmp_path):
     assert result["errors"] == []
 
     # Verify chunk in DB
-    rows = conn.execute("SELECT * FROM chunks WHERE source_type = 'figure'").fetchall()
+    rows = conn.execute("SELECT * FROM passages WHERE source_type = 'figure'").fetchall()
     assert len(rows) == 1
 
     row = rows[0]
@@ -888,7 +888,7 @@ def test_extract_figures_idempotent(mock_vision, mock_embed, tmp_path):
 
     # First run
     extract_figures(conn, paper_id=paper_id, pages=[0])
-    count_1 = conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"]
+    count_1 = conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"]
 
     # Second run — old chunks should be deleted first
     # Use a different description so content_hash differs
@@ -902,13 +902,13 @@ def test_extract_figures_idempotent(mock_vision, mock_embed, tmp_path):
     ]
     mock_vision.return_value = mock_figures_2
     extract_figures(conn, paper_id=paper_id, pages=[0])
-    count_2 = conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"]
+    count_2 = conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"]
 
     assert count_1 == 1
     assert count_2 == 1  # No duplicates — old one was deleted
 
     # Verify it's the new one
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert "v2" in row["content"]
 
 
@@ -936,7 +936,7 @@ def test_extract_figures_idempotent_with_fk_references(mock_vision, mock_embed, 
     result1 = extract_figures(conn, paper_id=paper_id, pages=[0])
     assert result1["chunks_created"] == 1
 
-    fig_chunk_id = conn.execute("SELECT id FROM chunks WHERE source_type = 'figure'").fetchone()["id"]
+    fig_chunk_id = conn.execute("SELECT id FROM passages WHERE source_type = 'figure'").fetchone()["id"]
 
     # Simulate extract_structure creating FK references to figure chunks:
     # 1. entity_mentions referencing the figure chunk
@@ -1024,7 +1024,7 @@ def test_extract_figures_cleans_conclusions_and_other_fk_refs(mock_vision, mock_
     result1 = extract_figures(conn, paper_id=paper_id, pages=[0])
     assert result1["chunks_created"] == 1
 
-    fig_chunk_id = conn.execute("SELECT id FROM chunks WHERE source_type = 'figure'").fetchone()["id"]
+    fig_chunk_id = conn.execute("SELECT id FROM passages WHERE source_type = 'figure'").fetchone()["id"]
 
     # --- Create FK references to the figure chunk in ALL missing tables ---
 
@@ -1125,7 +1125,7 @@ def test_extract_figures_pages_hint(mock_vision, mock_embed, tmp_path):
     assert mock_vision.call_count == 1
 
     # Verify chunk_index encodes page 1
-    row = conn.execute("SELECT chunk_index FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT chunk_index FROM passages WHERE source_type = 'figure'").fetchone()
     assert row["chunk_index"] == _FIGURE_BASE + 1 * _FIGS_PER_PAGE + 0
 
 
@@ -1166,7 +1166,7 @@ def test_extract_figures_scoped_delete_preserves_other_pages(mock_vision, mock_e
 
     # Both pages should have figure chunks
     rows = conn.execute(
-        "SELECT chunk_index, content FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index"
+        "SELECT chunk_index, content FROM passages WHERE source_type = 'figure' ORDER BY chunk_index"
     ).fetchall()
     assert len(rows) == 2
     assert rows[0]["chunk_index"] == _FIGURE_BASE + 0 * _FIGS_PER_PAGE + 0  # page 0
@@ -1186,7 +1186,7 @@ def test_extract_figures_scoped_delete_preserves_other_pages(mock_vision, mock_e
     extract_figures(conn, paper_id=paper_id, pages=[0])
 
     rows = conn.execute(
-        "SELECT chunk_index, content FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index"
+        "SELECT chunk_index, content FROM passages WHERE source_type = 'figure' ORDER BY chunk_index"
     ).fetchall()
     assert len(rows) == 2, f"Expected 2 figure chunks, got {len(rows)}: page 2 was destroyed"
     assert rows[0]["chunk_index"] == _FIGURE_BASE + 0 * _FIGS_PER_PAGE + 0
@@ -1228,7 +1228,7 @@ def test_extract_figures_fig_idx_overflow_capped(mock_vision, mock_embed, tmp_pa
     assert len(overflow_warnings) == 5
 
     # All chunk_index values must stay within page 0's slot
-    rows = conn.execute("SELECT chunk_index FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index").fetchall()
+    rows = conn.execute("SELECT chunk_index FROM passages WHERE source_type = 'figure' ORDER BY chunk_index").fetchall()
     for row in rows:
         assert _FIGURE_BASE + 0 * _FIGS_PER_PAGE <= row["chunk_index"] < _FIGURE_BASE + 1 * _FIGS_PER_PAGE, (
             f"chunk_index {row['chunk_index']} overflows page 0 slot"
@@ -1256,13 +1256,13 @@ def test_extract_figures_full_extraction_deletes_all(mock_vision, mock_embed, tm
     mock_vision.return_value = fig
     mock_embed.return_value = ([[0.1] * TEST_EMBED_DIM], {})
     extract_figures(conn, paper_id=paper_id, pages=[0])
-    assert conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"] == 1
+    assert conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"] == 1
 
     # Full extraction (pages=None) — should wipe page 0's figure even if heuristic
     # only processes page 0 again (the DELETE is unscoped)
     mock_vision.return_value = []  # no figures found
     extract_figures(conn, paper_id=paper_id, pages=None)
-    assert conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"] == 0
 
 
 def test_extract_figures_empty_pages_is_noop(tmp_path):
@@ -1280,7 +1280,7 @@ def test_extract_figures_empty_pages_is_noop(tmp_path):
     assert result["pages_processed"] == 0
     assert result["figures_found"] == 0
     # The existing figure chunk must NOT have been deleted
-    assert conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"] == 1
+    assert conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"] == 1
 
 
 @patch("knowledge_base.vision._embed_with_config")
@@ -1565,7 +1565,7 @@ def test_extract_figures_transaction_rollback(mock_vision, mock_embed, tmp_path)
         extract_figures(conn, paper_id=paper_id, pages=[0])
 
     # Rollback should have cleaned up: no figure chunks at all
-    figure_count = conn.execute("SELECT COUNT(*) as c FROM chunks WHERE source_type = 'figure'").fetchone()["c"]
+    figure_count = conn.execute("SELECT COUNT(*) as c FROM passages WHERE source_type = 'figure'").fetchone()["c"]
     assert figure_count == 0, "Transaction should have been rolled back"
 
     vec_count = conn.execute("SELECT COUNT(*) as c FROM chunks_vec").fetchone()["c"]
@@ -2072,7 +2072,7 @@ def test_extract_figures_with_omniparser_single_figure(mock_omni, mock_vision, m
     assert result["omniparser_enriched"] == 1
 
     # Verify description was enriched
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert "A bar chart showing results" in row["content"]
     assert "X-axis label" in row["content"]
     assert "data point" in row["content"]
@@ -2118,7 +2118,7 @@ def test_extract_figures_with_omniparser_multi_figure(mock_omni, mock_vision, mo
 
     # OCR text should be in the [OCR] section, NOT in [Description]
     rows = conn.execute(
-        "SELECT content, metadata FROM chunks WHERE source_type = 'figure' ORDER BY chunk_index"
+        "SELECT content, metadata FROM passages WHERE source_type = 'figure' ORDER BY chunk_index"
     ).fetchall()
     for row in rows:
         # OCR should appear in content (via [OCR] section)
@@ -2158,7 +2158,7 @@ def test_extract_figures_omniparser_failure_graceful(mock_omni, mock_vision, moc
     assert result["chunks_created"] == 1
     assert result["omniparser_enriched"] == 0
 
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert row["content"] == "Original caption only"
 
 
@@ -2187,7 +2187,7 @@ def test_extract_figures_without_omniparser(mock_vision, mock_embed, tmp_path):
     assert result["chunks_created"] == 1
     assert result.get("omniparser_enriched", 0) == 0
 
-    row = conn.execute("SELECT content FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content FROM passages WHERE source_type = 'figure'").fetchone()
     assert row["content"] == "Architecture diagram"
 
 
@@ -2689,7 +2689,7 @@ def test_extract_figures_uses_extracted_images(mock_embed, mock_vision, mock_ima
     call_args = mock_vision.call_args
     assert "figure image extracted from a research paper" in call_args[0][1]
     # The metadata should indicate source_image
-    row = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(row["metadata"])
     assert meta.get("source_image") == "image_0.png"
 
@@ -3511,7 +3511,7 @@ def test_extract_figures_hybrid_content(mock_vision, mock_embed, mock_img_dir, t
     assert result["chunks_created"] >= 1
 
     # Check the created chunk has structured content
-    fig_chunk = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'figure'").fetchone()
     assert fig_chunk is not None
     content = fig_chunk["content"]
 
@@ -3550,7 +3550,7 @@ def test_extract_figures_metadata_enrichment_layers(mock_vision, mock_embed, tmp
     conn, paper_id, _ = _setup_paper_with_pdf(tmp_path)
     extract_figures(conn, paper_id=paper_id, pages=[0], confirmed=True)
 
-    fig_chunk = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    fig_chunk = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchone()
     meta = json.loads(fig_chunk["metadata"])
     assert "enrichment_layers" in meta
     assert "vision_llm" in meta["enrichment_layers"]

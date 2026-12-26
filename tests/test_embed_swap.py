@@ -418,7 +418,9 @@ def _mixed_corpus(conn, tmp_path, monkeypatch) -> None:
 
 
 def _chunk_ids(conn, strategy: str | None = None) -> set[int]:
-    return {r[0] for r in conn.execute("SELECT id FROM chunks WHERE ? IS NULL OR chunk_strategy = ?", (strategy,) * 2)}
+    return {
+        r[0] for r in conn.execute("SELECT id FROM passages WHERE ? IS NULL OR chunk_strategy = ?", (strategy,) * 2)
+    }
 
 
 def _vector_ids(conn, space_name: str) -> set[int]:

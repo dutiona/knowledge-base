@@ -427,7 +427,7 @@ def test_migrate_paper_paths_from_existing(tmp_path):
 
     conn.execute(
         "INSERT INTO papers (title, abstract_chunk_id) "
-        "VALUES (?, (SELECT id FROM chunks WHERE source_uri = ? LIMIT 1))",
+        "VALUES (?, (SELECT id FROM passages WHERE source_uri = ? LIMIT 1))",
         ("Old Paper", source_uri),
     )
     conn.commit()
@@ -611,12 +611,12 @@ def test_relocate_paper(tmp_path):
     assert paths[0]["content_hash"] is not None
 
     # chunks.source_uri updated
-    chunks = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(new_path.resolve()),)).fetchall()
+    chunks = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (str(new_path.resolve()),)).fetchall()
     assert len(chunks) >= 1
 
     # Old path has no chunks
     old_chunks = conn.execute(
-        "SELECT id FROM chunks WHERE source_uri = ?",
+        "SELECT id FROM passages WHERE source_uri = ?",
         (str((old_dir / "paper.md").resolve()),),
     ).fetchall()
     assert len(old_chunks) == 0

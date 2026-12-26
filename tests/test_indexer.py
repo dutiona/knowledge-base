@@ -221,7 +221,7 @@ def test_cmd_ingest_directory(tmp_path, capsys):
     cmd_ingest(args)
 
     conn = get_connection(db_path)
-    sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM chunks").fetchone()["n"]
+    sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM passages").fetchone()["n"]
     assert sources == 2
 
 
@@ -846,7 +846,7 @@ _PAGE = "https://docs.example.test/page"
 
 
 def _chunk_ids(conn, source_uri: str) -> list[int]:
-    return [r["id"] for r in conn.execute("SELECT id FROM chunks WHERE source_uri = ? ORDER BY id", (source_uri,))]
+    return [r["id"] for r in conn.execute("SELECT id FROM passages WHERE source_uri = ? ORDER BY id", (source_uri,))]
 
 
 def _vector_ids(conn, table: str) -> set[int]:

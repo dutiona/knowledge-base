@@ -348,7 +348,7 @@ def test_reingest_relinks_paper_abstract_chunk(tmp_path):
     assert new_chunk_id != old_chunk_id, "Should point to new chunk, not old one"
 
     # Verify the new chunk actually exists and belongs to the same source_uri
-    chunk = conn.execute("SELECT * FROM chunks WHERE id = ?", (new_chunk_id,)).fetchone()
+    chunk = conn.execute("SELECT * FROM passages WHERE id = ?", (new_chunk_id,)).fetchone()
     assert chunk is not None
     assert chunk["source_uri"] == str(md.resolve())
     assert chunk["chunk_index"] == 0
@@ -465,12 +465,12 @@ def test_reingest_keeps_conclusion_with_remaining_chunk_refs(tmp_path):
     md1 = tmp_path / "evidence1.md"
     md1.write_text("First piece of evidence.\n")
     ingest_file(conn, md1)
-    chunk_id_1 = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(md1.resolve()),)).fetchone()["id"]
+    chunk_id_1 = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (str(md1.resolve()),)).fetchone()["id"]
 
     md2 = tmp_path / "evidence2.md"
     md2.write_text("Second piece of evidence.\n")
     ingest_file(conn, md2)
-    chunk_id_2 = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(md2.resolve()),)).fetchone()["id"]
+    chunk_id_2 = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (str(md2.resolve()),)).fetchone()["id"]
 
     record_conclusion(conn, "Multi-evidence claim", 0.9, [chunk_id_1, chunk_id_2])
 
@@ -550,7 +550,7 @@ def test_reingest_relinks_method_by_name_search(tmp_path):
 
     # Verify we got multiple chunks
     chunks = conn.execute(
-        "SELECT id, chunk_index, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+        "SELECT id, chunk_index, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
         (str(md.resolve()),),
     ).fetchall()
     assert len(chunks) >= 2, f"Expected >=2 chunks, got {len(chunks)}"
@@ -596,7 +596,7 @@ def test_reingest_relinks_dataset_by_name_search(tmp_path):
     ingest_file(conn, md)
 
     chunks = conn.execute(
-        "SELECT id, chunk_index, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+        "SELECT id, chunk_index, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
         (str(md.resolve()),),
     ).fetchall()
     assert len(chunks) >= 2
@@ -634,7 +634,7 @@ def test_reingest_relinks_metric_by_name_search(tmp_path):
     ingest_file(conn, md)
 
     chunks = conn.execute(
-        "SELECT id, chunk_index, content FROM chunks WHERE source_uri = ? ORDER BY chunk_index",
+        "SELECT id, chunk_index, content FROM passages WHERE source_uri = ? ORDER BY chunk_index",
         (str(md.resolve()),),
     ).fetchall()
     assert len(chunks) >= 2
@@ -670,7 +670,7 @@ def test_reingest_relinks_entity_at_chunk_index_zero(tmp_path):
     ingest_file(conn, md)
 
     first_chunk = conn.execute(
-        "SELECT id FROM chunks WHERE source_uri = ? AND chunk_index = 0",
+        "SELECT id FROM passages WHERE source_uri = ? AND chunk_index = 0",
         (str(md.resolve()),),
     ).fetchone()
     old_chunk_id = first_chunk["id"]
@@ -701,7 +701,7 @@ def test_reingest_leaves_null_when_no_name_match(tmp_path):
     ingest_file(conn, md)
 
     chunk = conn.execute(
-        "SELECT id FROM chunks WHERE source_uri = ? LIMIT 1",
+        "SELECT id FROM passages WHERE source_uri = ? LIMIT 1",
         (str(md.resolve()),),
     ).fetchone()
 
@@ -735,7 +735,7 @@ def test_reingest_does_not_relink_unrelated_entities(tmp_path):
     ingest_file(conn, md_b)
 
     chunk_b = conn.execute(
-        "SELECT id FROM chunks WHERE source_uri = ? LIMIT 1",
+        "SELECT id FROM passages WHERE source_uri = ? LIMIT 1",
         (str(md_b.resolve()),),
     ).fetchone()
 
@@ -866,7 +866,7 @@ def test_reingest_batches_in_clauses(tmp_path):
     # Paper should be re-linked to new first chunk
     papers = get_paper(conn, paper_id=paper["paper_id"])
     assert papers[0]["abstract_chunk_id"] is not None
-    new_chunk = conn.execute("SELECT * FROM chunks WHERE id = ?", (papers[0]["abstract_chunk_id"],)).fetchone()
+    new_chunk = conn.execute("SELECT * FROM passages WHERE id = ?", (papers[0]["abstract_chunk_id"],)).fetchone()
     assert new_chunk["chunk_index"] == 0
     assert new_chunk["source_uri"] == source_uri
 
@@ -920,7 +920,7 @@ def test_ingest_url_basic(tmp_path):
     assert result["source_type"] == "web"
 
     # Check chunk is stored with correct source_uri
-    rows = conn.execute("SELECT source_uri, source_type FROM chunks").fetchall()
+    rows = conn.execute("SELECT source_uri, source_type FROM passages").fetchall()
     assert all(r["source_uri"] == "https://example.com/paper" for r in rows)
     assert all(r["source_type"] == "web" for r in rows)
 
@@ -978,7 +978,7 @@ def test_ingest_url_stores_title_in_metadata(tmp_path):
 
     ingest_url(conn, "https://example.com/paper")
 
-    row = conn.execute("SELECT metadata FROM chunks LIMIT 1").fetchone()
+    row = conn.execute("SELECT metadata FROM passages LIMIT 1").fetchone()
     meta = json.loads(row["metadata"])
     assert "title" in meta
 
@@ -1104,7 +1104,7 @@ def test_ingest_python_file_uses_ast(tmp_path):
     assert result["chunks_added"] >= 3
 
     # Check metadata is stored
-    rows = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'code'").fetchall()
+    rows = conn.execute("SELECT metadata FROM passages WHERE source_type = 'code'").fetchall()
     for row in rows:
         meta = json.loads(row["metadata"])
         assert "name" in meta
@@ -1179,12 +1179,12 @@ def test_reingest_preserves_unrelated_entity_mentions(tmp_path):
     md1 = tmp_path / "file1.md"
     md1.write_text("Content about BERT.\n")
     ingest_file(conn, md1)
-    chunk_id_1 = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(md1),)).fetchone()["id"]
+    chunk_id_1 = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (str(md1),)).fetchone()["id"]
 
     md2 = tmp_path / "file2.md"
     md2.write_text("Content about GPT.\n")
     ingest_file(conn, md2)
-    chunk_id_2 = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (str(md2),)).fetchone()["id"]
+    chunk_id_2 = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (str(md2),)).fetchone()["id"]
 
     paper_id = register_paper(conn, "Test Paper")["paper_id"]
     _create_entity_with_mention(conn, paper_id, "bert", chunk_id_1, "BERT")
@@ -1696,7 +1696,7 @@ def test_extract_web_figures_success(mock_vision_cfg, mock_vision_call, tmp_path
     assert count == 1
 
     row = conn.execute(
-        "SELECT content, source_type, source_uri, metadata FROM chunks WHERE source_type = 'figure'"
+        "SELECT content, source_type, source_uri, metadata FROM passages WHERE source_type = 'figure'"
     ).fetchone()
     assert row is not None
     assert "bar chart" in row["content"]
@@ -1753,7 +1753,7 @@ def test_extract_web_figures_dedup(mock_vision_cfg, mock_vision_call, tmp_path):
     assert count2 == 1
 
     total = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure'",
+        "SELECT COUNT(*) as cnt FROM passages WHERE source_uri = ? AND source_type = 'figure'",
         ("https://example.com/page",),
     ).fetchone()["cnt"]
     assert total == 1
@@ -2101,7 +2101,7 @@ def test_extract_html_images_srcset_end_to_end(_mock_ip, mock_vision_cfg, mock_v
     count = _extract_html_images(conn, html, "https://example.com/page")
     assert count == 1
 
-    row = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'figure'").fetchone()
+    row = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'figure'").fetchone()
     assert row is not None
     meta = json.loads(row["metadata"])
     assert meta["figure_type"] == "web_image"
@@ -2133,7 +2133,7 @@ def test_extract_html_images_basic(_mock_ip, mock_vision_cfg, mock_vision_call, 
     assert count == 1
 
     row = conn.execute(
-        "SELECT content, source_type, source_uri, chunk_index, metadata FROM chunks WHERE source_type = 'figure'"
+        "SELECT content, source_type, source_uri, chunk_index, metadata FROM passages WHERE source_type = 'figure'"
     ).fetchone()
     assert row is not None
     assert "neural network" in row["content"]
@@ -2624,13 +2624,14 @@ def test_extract_html_images_stale_cleanup(_mock_ip, mock_vision_cfg, mock_visio
 
     # Only one chunk should remain (old one cleaned up)
     total = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT COUNT(*) as cnt FROM passages"
+        " WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()["cnt"]
     assert total == 1
     # And it should be the new one
     row = conn.execute(
-        "SELECT content FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT content FROM passages WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()
     assert "New figure" in row["content"]
@@ -2663,7 +2664,8 @@ def test_extract_html_images_reingest_same_description(
     assert count2 == 1
 
     total = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT COUNT(*) as cnt FROM passages"
+        " WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()["cnt"]
     assert total == 1
@@ -2708,7 +2710,8 @@ def test_extract_html_images_embed_failure_preserves_old(
 
     # Old chunk should still be there
     total = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT COUNT(*) as cnt FROM passages"
+        " WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()["cnt"]
     assert total == 1
@@ -2735,7 +2738,8 @@ def test_cleanup_stale_inline_images_on_zero_new(_mock_ip, mock_vision_cfg, mock
     assert count == 1
 
     before = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT COUNT(*) as cnt FROM passages"
+        " WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()["cnt"]
     assert before == 1
@@ -2745,7 +2749,8 @@ def test_cleanup_stale_inline_images_on_zero_new(_mock_ip, mock_vision_cfg, mock
     assert deleted == 1
 
     after = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT COUNT(*) as cnt FROM passages"
+        " WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()["cnt"]
     assert after == 0
@@ -2799,7 +2804,7 @@ def test_extract_html_images_rendered_dom_dedup(_mock_ip, mock_vision_cfg, mock_
 
     urls = {
         json.loads(r["metadata"])["image_url"]
-        for r in conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchall()
+        for r in conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchall()
     }
     assert urls == {
         "https://example.com/shared.png",
@@ -2858,7 +2863,7 @@ def test_extract_html_images_aborts_on_extra_source_parse_failure(
     add_chunk(conn, "existing figure", source_uri="https://example.com/page", source_type="figure", chunk_index=10000)
     conn.commit()
     before = conn.execute(
-        "SELECT COUNT(*) FROM chunks WHERE source_uri = ? AND source_type = 'figure'",
+        "SELECT COUNT(*) FROM passages WHERE source_uri = ? AND source_type = 'figure'",
         ("https://example.com/page",),
     ).fetchone()[0]
     assert before == 1
@@ -2881,7 +2886,7 @@ def test_extract_html_images_aborts_on_extra_source_parse_failure(
     assert count == 0, "should abort when extra source parse fails"
 
     after = conn.execute(
-        "SELECT COUNT(*) FROM chunks WHERE source_uri = ? AND source_type = 'figure'",
+        "SELECT COUNT(*) FROM passages WHERE source_uri = ? AND source_type = 'figure'",
         ("https://example.com/page",),
     ).fetchone()[0]
     assert after == before, "existing figure chunks must not be deleted"
@@ -2917,7 +2922,8 @@ def test_ingest_url_preserves_figures_on_extraction_failure(
     assert result.get("figures_extracted", 0) >= 1
 
     before = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT COUNT(*) as cnt FROM passages"
+        " WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()["cnt"]
     assert before >= 1
@@ -2930,7 +2936,8 @@ def test_ingest_url_preserves_figures_on_extraction_failure(
         ingest_url(conn, source_url)
 
     after = conn.execute(
-        "SELECT COUNT(*) as cnt FROM chunks WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
+        "SELECT COUNT(*) as cnt FROM passages"
+        " WHERE source_uri = ? AND source_type = 'figure' AND chunk_index >= 2000000",
         (source_url,),
     ).fetchone()["cnt"]
     assert after == before, "Figures deleted despite extraction failure — data loss!"
@@ -3169,7 +3176,7 @@ def test_ingest_pdf_uses_markdown_chunks(tmp_path):
 
     assert result["chunks_added"] >= 1
 
-    rows = conn.execute("SELECT content, metadata FROM chunks WHERE source_type = 'pdf'").fetchall()
+    rows = conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'pdf'").fetchall()
     assert len(rows) >= 1
     # At least one chunk should start with a heading
     assert any(r["content"].startswith("##") for r in rows)
@@ -3198,7 +3205,7 @@ def test_reingest_pdf_uses_markdown(tmp_path):
     assert result["chunks_added"] >= 1
     assert result["chunks_deleted"] >= 1
 
-    rows = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'pdf'").fetchall()
+    rows = conn.execute("SELECT metadata FROM passages WHERE source_type = 'pdf'").fetchall()
     for r in rows:
         meta = json.loads(r["metadata"])
         assert "extractor" in meta
@@ -3217,7 +3224,7 @@ def test_pdf_chunk_metadata_extractor(tmp_path):
     with _parsed(_SIMPLE_PAGES):
         ingest_file(conn, pdf, source_type="pdf")
 
-    rows = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'pdf'").fetchall()
+    rows = conn.execute("SELECT metadata FROM passages WHERE source_type = 'pdf'").fetchall()
     assert len(rows) >= 1
     for r in rows:
         meta = json.loads(r["metadata"])
@@ -3492,7 +3499,7 @@ def test_ingest_file_mechanical_default(tmp_path):
     ingest_file(conn, md)
 
     rows = conn.execute(
-        "SELECT chunk_strategy FROM chunks WHERE source_uri = ?",
+        "SELECT chunk_strategy FROM passages WHERE source_uri = ?",
         (str(md.resolve()),),
     ).fetchall()
     assert len(rows) >= 1
@@ -3514,7 +3521,7 @@ def test_ingest_file_semantic_nonpdf(tmp_path):
     ingest_file(conn, md)
 
     rows = conn.execute(
-        "SELECT chunk_strategy FROM chunks WHERE source_uri = ?",
+        "SELECT chunk_strategy FROM passages WHERE source_uri = ?",
         (str(md.resolve()),),
     ).fetchall()
     assert len(rows) >= 1
@@ -3639,7 +3646,7 @@ class TestElementCapture:
         count = _extract_element_captures(conn, "https://example.com/dashboard", captures)
 
         assert count == 1
-        row = conn.execute("SELECT * FROM chunks WHERE source_type = 'figure' AND chunk_index >= 3000000").fetchone()
+        row = conn.execute("SELECT * FROM passages WHERE source_type = 'figure' AND chunk_index >= 3000000").fetchone()
         assert row is not None
         meta = json.loads(row["metadata"])
         assert meta["figure_type"] == "chart"
@@ -3733,7 +3740,7 @@ class TestElementCapture:
         result = ingest_url(conn, "https://example.com/viz")
 
         assert result["figures_extracted"] >= 1
-        row = conn.execute("SELECT * FROM chunks WHERE source_type = 'figure' AND chunk_index >= 3000000").fetchone()
+        row = conn.execute("SELECT * FROM passages WHERE source_type = 'figure' AND chunk_index >= 3000000").fetchone()
         assert row is not None
         assert "scatter plot" in row["content"].lower()
 
@@ -3796,7 +3803,7 @@ class TestElementCapture:
             "https://x.com",
             [{"path": png, "tag": "canvas", "width": 200, "height": 200}],
         )
-        old_count = conn.execute("SELECT COUNT(*) as c FROM chunks WHERE chunk_index >= 3000000").fetchone()["c"]
+        old_count = conn.execute("SELECT COUNT(*) as c FROM passages WHERE chunk_index >= 3000000").fetchone()["c"]
         assert old_count == 1
 
         # Re-extract with new description
@@ -3812,7 +3819,7 @@ class TestElementCapture:
             "https://x.com",
             [{"path": png, "tag": "canvas", "width": 200, "height": 200}],
         )
-        rows = conn.execute("SELECT content FROM chunks WHERE chunk_index >= 3000000").fetchall()
+        rows = conn.execute("SELECT content FROM passages WHERE chunk_index >= 3000000").fetchall()
         assert len(rows) == 1
         assert "New chart" in rows[0]["content"]
 
@@ -3841,7 +3848,7 @@ class TestElementCapture:
             [{"path": png, "tag": "svg", "width": 300, "height": 200}],
         )
         meta = json.loads(
-            conn.execute("SELECT metadata FROM chunks WHERE chunk_index >= 3000000").fetchone()["metadata"]
+            conn.execute("SELECT metadata FROM passages WHERE chunk_index >= 3000000").fetchone()["metadata"]
         )
         assert meta["figure_type"] == "svg_capture"
         assert meta["element_tag"] == "svg"
@@ -3905,7 +3912,7 @@ def test_ingest_intra_document_duplicate_chunks(tmp_path, monkeypatch):
     assert n_vec == 2
     # positional indices are preserved (gap where the duplicate sat) — downstream
     # consumers order by chunk_index, so gaps are coherent
-    indices = [r[0] for r in conn.execute("SELECT chunk_index FROM chunks ORDER BY chunk_index")]
+    indices = [r[0] for r in conn.execute("SELECT chunk_index FROM passages ORDER BY chunk_index")]
     assert indices == [0, 2]
     assert _sessions(conn, f) == ["dupsess"]
 
@@ -4002,7 +4009,7 @@ def test_reingest_rolls_back_on_midway_failure(tmp_path, monkeypatch):
         reingest_file(conn, f)
 
     # The insert rolled back: the original chunks and vec rows survive intact.
-    rows = [r["content"] for r in conn.execute("SELECT content FROM chunks ORDER BY chunk_index")]
+    rows = [r["content"] for r in conn.execute("SELECT content FROM passages ORDER BY chunk_index")]
     assert rows == ["alpha body", "beta body"]
     assert conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == 2
 
@@ -4067,7 +4074,7 @@ def test_ingest_url_with_the_browser_off_launches_nothing(kb_conn, http_requests
 
 def _rows(conn, source_uri):
     return conn.execute(
-        "SELECT id, content, source_type, metadata FROM chunks WHERE source_uri = ? ORDER BY id", (source_uri,)
+        "SELECT id, content, source_type, metadata FROM passages WHERE source_uri = ? ORDER BY id", (source_uri,)
     ).fetchall()
 
 
@@ -4182,10 +4189,10 @@ def test_reingest_links_a_chunk_another_document_holds(kb_conn, tmp_path, sessio
     b.write_text(_SHARED_FN + "\n\ndef own_helper():\n    return 42\n")
     ingest_file(kb_conn, a)
     ingest_file(kb_conn, b, session_id="s-1")
-    shared_id = kb_conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (a.resolve().as_posix(),)).fetchone()[
+    shared_id = kb_conn.execute("SELECT id FROM passages WHERE source_uri = ?", (a.resolve().as_posix(),)).fetchone()[
         "id"
     ]
-    own_id = kb_conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (b.resolve().as_posix(),)).fetchone()["id"]
+    own_id = kb_conn.execute("SELECT id FROM passages WHERE source_uri = ?", (b.resolve().as_posix(),)).fetchone()["id"]
     ingest_file(kb_conn, b, session_id="s-2")
     pid = kb_conn.execute("INSERT INTO papers (title, abstract_chunk_id) VALUES ('B', ?)", (own_id,)).lastrowid
     kb_conn.execute("INSERT INTO methods (name, paper_id, chunk_id) VALUES ('shared_attention', ?, ?)", (pid, own_id))

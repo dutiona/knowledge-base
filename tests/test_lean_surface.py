@@ -332,12 +332,12 @@ def test_no_http_tool_deletes(
                 assert grown, r[name]
         else:
             assert after[table] == rows, table  # e.g. no job queued, no relationship touched
-    assert conn.execute("SELECT COUNT(*) FROM chunks WHERE source_type = 'figure'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM passages WHERE source_type = 'figure'").fetchone()[0] == 1
 
     # Control: the same URL through the local tool with vision on replaces the page's figure chunk.
     monkeypatch.setenv("KNOWLEDGE_BASE_VISION", "on")
     ingest_url(conn, url)
-    assert conn.execute("SELECT COUNT(*) FROM chunks WHERE source_type = 'figure'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM passages WHERE source_type = 'figure'").fetchone()[0] == 0
     conn.close()
 
 

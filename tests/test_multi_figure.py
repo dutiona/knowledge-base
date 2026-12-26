@@ -317,7 +317,7 @@ class TestMultiFigureIntegration:
         # elements from its own region, not all 4 elements
         import json
 
-        rows = conn.execute("SELECT metadata FROM chunks WHERE source_type = 'figure'").fetchall()
+        rows = conn.execute("SELECT metadata FROM passages WHERE source_type = 'figure'").fetchall()
         assert len(rows) == 4
         for row in rows:
             meta = json.loads(row[0])

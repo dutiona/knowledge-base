@@ -179,7 +179,7 @@ SECTION = " ".join(WORDS)
 
 def _stored(conn: sqlite3.Connection, source_uri: str) -> list[sqlite3.Row]:
     return conn.execute(
-        "SELECT content, metadata FROM chunks WHERE source_uri = ? ORDER BY chunk_index", (source_uri,)
+        "SELECT content, metadata FROM passages WHERE source_uri = ? ORDER BY chunk_index", (source_uri,)
     ).fetchall()
 
 
@@ -306,7 +306,7 @@ def test_a_piece_the_limit_split_cuts_is_still_a_redaction_fixpoint(conn, bounde
     monkeypatch.setattr(ingest, "split_inputs", lambda texts, cfg: [[t[:400], t[400:]] for t in texts])
     text = "x" * 399 + "_me_" + "0" * 32 + " plain words"
     ingest.ingest_text(conn, text, source_uri="/docs/cut.md", source_type="markdown")
-    contents = [r[0] for r in conn.execute("SELECT content FROM chunks WHERE source_uri = '/docs/cut.md'")]
+    contents = [r[0] for r in conn.execute("SELECT content FROM passages WHERE source_uri = '/docs/cut.md'")]
     assert len(contents) == 2
     assert all(c == scrub(c) for c in contents)
 
@@ -558,7 +558,7 @@ def _assert_figure_cut_recorded(conn, bounded_embedder, caplog) -> None:
     """The one stored figure keeps its whole text and is recorded cut, as a backfill records a chunk (#648)."""
     assert bounded_embedder.refused == 0
     (sent,) = [t for batch in bounded_embedder.inputs for t in batch if t.startswith("zqxsentinel")]
-    ((figure, stored),) = conn.execute("SELECT id, content FROM chunks WHERE source_type = 'figure'").fetchall()
+    ((figure, stored),) = conn.execute("SELECT id, content FROM passages WHERE source_type = 'figure'").fetchall()
     (active,) = conn.execute("SELECT name FROM embed_spaces WHERE status = 'active'").fetchone()
     assert LONG in stored
     assert count(sent) <= LIMIT < count(stored)

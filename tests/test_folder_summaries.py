@@ -403,7 +403,7 @@ def test_source_uri_uses_forward_slashes(tmp_path):
     (folder / "a.md").write_text("Paper about attention.\n")
     ingest_file(conn, folder / "a.md")
 
-    row = conn.execute("SELECT source_uri FROM chunks LIMIT 1").fetchone()
+    row = conn.execute("SELECT source_uri FROM passages LIMIT 1").fetchone()
     assert "\\" not in row["source_uri"], f"source_uri contains backslashes: {row['source_uri']}"
     assert row["source_uri"] == (folder / "a.md").as_posix()
 

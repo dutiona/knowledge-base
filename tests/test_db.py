@@ -1830,8 +1830,8 @@ def test_a_connection_older_than_a_new_space_still_deletes(kb_conn, tmp_path, st
     doc = tmp_path / "notes.md"
     doc.write_text("# Notes\n\n" + "the first version of these notes " * 40)
     ingest_file(kb_conn, doc)
-    url_ids = [r[0] for r in kb_conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (url,))]
-    old_doc_ids = [r[0] for r in kb_conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (doc.as_posix(),))]
+    url_ids = [r[0] for r in kb_conn.execute("SELECT id FROM passages WHERE source_uri = ?", (url,))]
+    old_doc_ids = [r[0] for r in kb_conn.execute("SELECT id FROM passages WHERE source_uri = ?", (doc.as_posix(),))]
     assert url_ids and old_doc_ids
     kb_conn.execute("SELECT COUNT(*) FROM chunks").fetchone()  # A has read the old schema
 
@@ -1852,11 +1852,11 @@ def test_a_connection_older_than_a_new_space_still_deletes(kb_conn, tmp_path, st
     fresh = get_connection(tmp_path / "test.db")
     try:
         if path == "remove":
-            assert fresh.execute("SELECT COUNT(*) FROM chunks WHERE source_uri = ?", (url,)).fetchone()[0] == 0
+            assert fresh.execute("SELECT COUNT(*) FROM passages WHERE source_uri = ?", (url,)).fetchone()[0] == 0
             assert _vector_rows(fresh, url_ids) == 0
         elif path == "reingest":
             contents = [
-                r[0] for r in fresh.execute("SELECT content FROM chunks WHERE source_uri = ?", (doc.as_posix(),))
+                r[0] for r in fresh.execute("SELECT content FROM passages WHERE source_uri = ?", (doc.as_posix(),))
             ]
             assert contents and all("second version" in c for c in contents)
             assert _vector_rows(fresh, old_doc_ids) == 0

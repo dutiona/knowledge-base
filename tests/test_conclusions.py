@@ -234,7 +234,9 @@ def _chain(conn, tmp_path, sources):
         if not md.exists():
             md.write_text(f"Evidence from {name}.\n")
             ingest_file(conn, md)
-        chunk = conn.execute("SELECT id FROM chunks WHERE source_uri = ?", (md.resolve().as_posix(),)).fetchone()["id"]
+        chunk = conn.execute("SELECT id FROM passages WHERE source_uri = ?", (md.resolve().as_posix(),)).fetchone()[
+            "id"
+        ]
         claim = f"claim {len(ids)}"
         if ids:
             ids.append(supersede_conclusion(conn, ids[-1], claim, 0.9, [chunk])["new_conclusion_id"])
