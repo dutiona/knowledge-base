@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from functools import partial
+from typing import Annotated
 
 import httpx
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import FailFast
 
 from .._conn import _get_conn
 from ..auth import calling_machine
@@ -34,6 +36,8 @@ def search_index(
     chunk_strategy: str | None = None,
     space_name: str | None = None,
     rerank: bool = False,
+    query_embedding: Annotated[list[float], FailFast()] | None = None,
+    query_embedding_identity: dict[str, str | int | None] | None = None,
 ) -> str:
     """Search the knowledge base using hybrid semantic + keyword search.
 
@@ -55,6 +59,9 @@ def search_index(
         rerank: Enable cross-encoder reranking for improved relevance. Needs the reranker
             installed on the server; without it, results come back in fused order
             (match_type is not 'reranked'). Default false.
+        query_embedding: The query's vector, only from a program that ran this space's own embedder, for
+            when the server's is down; the error then says how. Never make one up.
+        query_embedding_identity: The embedder that made query_embedding, as that error gives it.
     """
     conn = _get_conn()
     if space_name:
@@ -89,6 +96,8 @@ def search_index(
                 space_name=space_name,
                 rerank=rerank,
                 trace=trace,
+                query_embedding=query_embedding,
+                query_embedding_identity=query_embedding_identity,
             )
     except KnowledgeBaseError as e:
         if trace != SearchTrace():  # raised once retrieval had begun; an untouched trace is a refused call

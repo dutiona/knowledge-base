@@ -985,3 +985,30 @@ def test_a_supplied_vector_is_the_whole_output_of_a_matryoshka_embedder():
         supplied_query_vector(space, [0.5] * 4, identity)
     with pytest.raises(ValidationError, match="not zero"):
         supplied_query_vector(space, [0.0] * 4 + [0.5] * 4, identity)
+
+
+def test_a_supplied_vector_searches_a_named_space_only_with_that_spaces_identity(tmp_path, monkeypatch, http_requests):
+    """The declared endpoint cannot serve the space, and nothing is asked of it."""
+    from knowledge_base.exceptions import EmbeddingModelMismatchError
+    from knowledge_base.search import search
+
+    conn, space = _drift_store(tmp_path, monkeypatch, named=True)
+    conn.execute("UPDATE embed_spaces SET provider = 'onnx' WHERE name = ?", (space,))
+    vector = [1.0] + [0.0] * (TEST_EMBED_DIM - 1)
+    conn.execute(
+        "INSERT INTO chunks_vec_alt (rowid, embedding, chunk_id) SELECT id, ?, id FROM chunks", (json.dumps(vector),)
+    )
+    conn.commit()
+
+    def found(identity: dict[str, object]) -> list[str]:
+        hits = search(
+            conn, "words", mode="vec", space_name=space, query_embedding=vector, query_embedding_identity=identity
+        )
+        return [hit.content for hit in hits]
+
+    with pytest.raises(EmbeddingModelMismatchError, match="cannot produce this space's vectors"):
+        search(conn, "words", mode="vec", space_name=space)
+    with pytest.raises(EmbeddingModelMismatchError, match="differs in provider"):
+        found(_space_identity(conn))
+    assert found(_space_identity(conn, space)) == ["some text"]
+    assert http_requests == []
