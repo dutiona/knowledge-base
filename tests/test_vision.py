@@ -719,6 +719,16 @@ def test_vision_call_without_one_valid_figure_fails(vision_server):
     assert _vision_call("base64data", "prompt", **config) == []
 
 
+@pytest.mark.parametrize("answer", ["I see no figure.", '{"figures": [], "notes": "none"}', "null", '"none"'])
+def test_vision_call_refuses_an_answer_that_is_not_a_list(vision_server, answer):
+    """Read as an empty list, it would remove the stored figures."""
+    from knowledge_base.vision import _vision_call
+
+    vision_server.handlers[VISION_HOST] = _chat_reply(answer)
+    with pytest.raises(ValueError, match="Vision model returned"):
+        _vision_call("base64data", "prompt", base_url=VISION_URL, model="test", floor=True, allow_loopback=False)
+
+
 def test_vision_call_unwraps_dict_wrapper(vision_server):
     """Response as {"figures": [...]} is unwrapped."""
     from knowledge_base.vision import _vision_call
