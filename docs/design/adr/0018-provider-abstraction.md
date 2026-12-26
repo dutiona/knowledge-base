@@ -278,8 +278,8 @@ field _without weakening that rule_:
   model and the _same_ vectors leaves `W, μ` valid (the metric is provider-independent
   once whitened). Switching to a provider that serves a _different_ model is, by
   definition, a new space → a reconstruction → `W, μ` **must be recomputed** and the
-  RMT/CSLS caches invalidated, exactly as ADR 0017's content fingerprint
-  (`hash{epoch, W_version, csls_k, row_count_bucket}`) requires. The provider field
+  RMT/CSLS caches invalidated, exactly as ADR 0017's metric fingerprint
+  (`hash{epoch, W_version, csls_k}`) requires. The provider field
   thus participates in space identity but, alone, does not invalidate the metric.
 
 ### 6. No hard SDK dependencies

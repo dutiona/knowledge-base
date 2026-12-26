@@ -164,18 +164,18 @@ Four triggers × maintenance strategy. RAG-scoped triggers: **ingest** (new chun
 
 Three new pieces of infrastructure that every cache above depends on:
 
-- **`DerivedStructureRegistry`** — one row per `(structure_kind × space)` carrying `dirty_since` / `status` / a **content fingerprint**. This is the scheduler's source of truth for what is stale.
+- **`DerivedStructureRegistry`** — one row per `(structure_kind × space)` carrying `dirty_since` / `status` / a **metric fingerprint**. This is the scheduler's source of truth for what is stale.
 - **`SpaceEpochCounter`** — a `config` u64 row, **bumped inside the promote/reindex transaction** so any reader who sees the promoted vectors also sees the new epoch. (KB's `config` is already K/V, so this is one row, no migration.)
 - **`IngestDirtyNotifier`** — extends the ingest path (`ingest.py` → `jobs.py`): on commit, flip registry dirty _and_ do inline real-time-tier compute (LID, FRC, χ increment).
 - **`MaterializationScheduler`** — a `jobs.py` sub-step that claims dirty rows (`status='rebuilding'`), runs the CPU-heavy build off-path, flips to `fresh`. Two mandatory startup consistency checks: re-dirty anything whose `last_computed_at < MAX(chunk created)` (crash between commit and notify), and `status='rebuilding' → 'dirty'` (crash mid-build).
 
-**Critical correctness rule — epoch alone is insufficient (note 35 C2).** `SpaceEpochCounter` guards _embedding-space swaps_ only. But edge weights also change when the whitening matrix `W` is retuned, or the CSLS `k` is changed, **without** a promote — epoch unchanged, yet the metric is now wrong: _"looks fresh, is corrupt"_ — the single most dangerous failure mode. Therefore the registry's invalidation key is a **content fingerprint**:
+**Critical correctness rule — epoch alone is insufficient (note 35 C2).** `SpaceEpochCounter` guards _embedding-space swaps_ only. But edge weights also change when the whitening matrix `W` is retuned, or the CSLS `k` is changed, **without** a promote — epoch unchanged, yet the metric is now wrong: _"looks fresh, is corrupt"_ — the single most dangerous failure mode. Therefore the registry's invalidation key is a **metric fingerprint**:
 
 ```
-fingerprint = hash{ space_epoch, W_version, csls_k, row_count_bucket }
+fingerprint = hash{ space_epoch, W_version, csls_k }
 ```
 
-Invalidate on **fingerprint mismatch**, never on epoch alone. This is a load-bearing line and goes verbatim into ADR-0017.
+Invalidate on a **fingerprint mismatch or a `dirty_since` mark**, never on epoch alone: the fingerprint catches a changed metric, the mark a changed corpus. ADR-0017 §3 states this rule.
 
 ### 4.5 Mapping onto KB's actual schema
 
@@ -264,7 +264,7 @@ The crisp line between what KB and ME **share verbatim** and what each owns.
 
 - The **faithful-metric definition**: whitened/isotropic space as the metric ground truth; `metric = CSLS over W(v−μ)`. Both layers' similarity _means_ the same thing.
 - The **embedding-identity tuple** (ADR-0015, already shared verbatim) `(model, provider, dim, matryoshka_base_dim, element_type)` — the key everything geometric is parameterized by.
-- The **content-fingerprint invalidation rule** `hash{epoch, W_version, csls_k, row_count_bucket}` and the "epoch-alone-is-insufficient" guarantee. A shared correctness invariant.
+- The **two-gate freshness rule**, the metric fingerprint `hash{epoch, W_version, csls_k}` and the `dirty_since` mark, and the "epoch-alone-is-insufficient" guarantee. A shared correctness invariant.
 - The **operator math and verdict tiers** (notes 34/35) — the same verified taxonomy grounds both programs; neither re-derives it.
 - The **StorageBackend port shape** (KB delta 9 mirrors ME #628) so a vector lives in the same abstract place in both.
 
