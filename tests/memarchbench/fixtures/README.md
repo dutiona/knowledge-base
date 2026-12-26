@@ -66,10 +66,10 @@ near-answer was graded 1.
 They come from the third trial of a procedure to write questions that search cannot find by a rare word (q0101 to q0124,
 2026-12-26), 4 in each category but `named_terms`. #716 holds the procedure, #719 the first two trials, which failed.
 
-1. **Draw, then write blind.** A passage is drawn at random. A Claude model states its fact in other words, and another
-   that sees only that sentence writes the question. Neither text may share with the passage a word that fewer than 1% of
-   the stored passages hold, nor hold 8 words in a row of any stored passage. The four `section_words` queries skip this: they are the passage's
-   words on purpose.
+1. **Draw, then write blind.** A passage is drawn at random. A Claude model states its fact in other words, and
+   another that sees only that sentence writes the question. Neither text may share with the passage a word that fewer
+   than 1% of the stored passages hold, nor hold 8 words in a row of any stored passage. The four `section_words`
+   queries skip this: they are the passage's words on purpose.
 2. **Grade blind**, with the same two graders and the lower grade standing, but each passage graded as if it were the
    only one. An `unanswerable` question stays when both grade every passage 0, over three wordings; the first is here.
 3. **Four tripwires, set before the draw and read on 12 of the questions**: 4 `paraphrase`, 4 `same_subject`, 4
