@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +25,7 @@ from knowledge_base.embed_swap import (
     list_spaces,
     promote_space,
 )
+from tests.conftest import add_chunk
 
 
 def _declare(monkeypatch, model: str, dim: int) -> None:
@@ -63,15 +63,9 @@ def _setup(tmp_path: Path, dim: int = 4) -> sqlite3.Connection:
 
 
 def _add_chunk(conn: sqlite3.Connection, content: str, index: int = 0) -> int:
-    h = hashlib.sha256(content.encode()).hexdigest()[:16]
-    cursor = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES (?, ?, 'pdf', '/test/paper.pdf', ?)",
-        (h, content, index),
-    )
+    chunk_id = add_chunk(conn, content, source_uri="/test/paper.pdf", source_type="pdf", chunk_index=index)
     conn.commit()
-    assert cursor.lastrowid is not None
-    return cursor.lastrowid
+    return chunk_id
 
 
 # ---------------------------------------------------------------------------
@@ -627,10 +621,7 @@ def test_a_refusal_ends_with_its_chunk_its_content_or_its_space(tmp_path, monkey
     conn.commit()
     assert refusals() == 0
 
-    rewritten = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h2', 'zero', 'pdf', '/test/paper.pdf', 1)"
-    ).lastrowid
+    rewritten = add_chunk(conn, "zero", source_uri="/test/paper.pdf", source_type="pdf", chunk_index=1)
     conn.commit()
     with patch("knowledge_base.embed_swap.get_provider", return_value=_RefusingProvider()):
         backfill_space(conn, "s")

@@ -19,7 +19,7 @@ from knowledge_base.indexer import (
     cmd_status,
     main,
 )
-from tests.conftest import fake_embedding_provider
+from tests.conftest import add_chunk, fake_embedding_provider
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -862,11 +862,7 @@ def test_remove_a_url_document(tmp_path, capsys, stub_document_embedder):
 
     conn, db = _setup(tmp_path)
     ingest_text(conn, "A page about attention mechanisms.", source_uri=_PAGE, source_type="web")
-    figure = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('fig-hash', 'A figure of the page.', 'figure', ?, 9000)",
-        (_PAGE,),
-    ).lastrowid
+    figure = add_chunk(conn, "A figure of the page.", source_uri=_PAGE, source_type="figure", chunk_index=9000)
     assert figure is not None
     insert_chunk_vec(conn, figure, [0.1] * TEST_EMBED_DIM)
     ingest_text(conn, "Another document entirely.", source_uri="content:///other", source_type="markdown")

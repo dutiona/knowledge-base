@@ -14,13 +14,11 @@ import pytest
 from knowledge_base import migrate as m
 from knowledge_base.db import _migrate_normalize_source_uri, get_connection, init_schema
 from knowledge_base.exceptions import KnowledgeBaseError
+from tests.conftest import add_chunk
 
 
 def _seed(conn: sqlite3.Connection) -> int:
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
-        " VALUES ('h1', 'c1', 'note', 'a.md', 0)"
-    )
+    add_chunk(conn, "c1", source_uri="a.md", source_type="note")
     conn.commit()
     return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
 

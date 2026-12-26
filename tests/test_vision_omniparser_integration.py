@@ -27,6 +27,7 @@ import pytest
 
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.vision import configure_omniparser, extract_figures
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 # ---------------------------------------------------------------------------
@@ -151,12 +152,7 @@ def _setup_paper(tmp_path: Path, pdf_path: str) -> tuple:
     init_schema(conn)
 
     # Insert base chunk so paper has a source_uri
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('abs_hash', 'abstract text', 'pdf', ?, 0)",
-        (pdf_path,),
-    )
-    chunk_id = conn.execute("SELECT id FROM chunks WHERE content_hash = 'abs_hash'").fetchone()["id"]
+    chunk_id = add_chunk(conn, "abstract text", source_uri=pdf_path, source_type="pdf")
     conn.execute(
         "INSERT INTO papers (title, abstract_chunk_id) VALUES ('Test Paper', ?)",
         (chunk_id,),
@@ -183,15 +179,13 @@ def _setup_extracted_image(conn, source_uri: str, image_dir: Path, image_name: s
         "Figure 1: Accuracy comparison across training epochs.\n\n"
         "The chart shows ResNet accuracy improving over 30 epochs."
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, "
-        "chunk_index, metadata) VALUES (?, ?, 'pdf', ?, 1, ?)",
-        (
-            f"caption_hash_{image_name}",
-            chunk_text,
-            source_uri,
-            json.dumps({"images": [image_name], "pages": [1]}),
-        ),
+    add_chunk(
+        conn,
+        chunk_text,
+        source_uri=source_uri,
+        source_type="pdf",
+        chunk_index=1,
+        metadata=json.dumps({"images": [image_name], "pages": [1]}),
     )
     conn.commit()
 

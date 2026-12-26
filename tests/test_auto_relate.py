@@ -1,6 +1,5 @@
 """Tests for auto-relationship discovery via embedding similarity (#105)."""
 
-import hashlib
 import struct
 
 import pytest
@@ -10,6 +9,7 @@ from knowledge_base.db import (
     get_connection,
     init_schema,
 )
+from tests.conftest import add_chunk
 
 
 def _serialize_f32(vec: list[float]) -> bytes:
@@ -52,12 +52,7 @@ def _make_paper(conn, title, source_uri=None):
 
 def _add_chunk(conn, source_uri, content, chunk_index, embedding):
     """Insert chunk + embedding. Returns chunk_id."""
-    h = hashlib.sha256(content.encode()).hexdigest()
-    cursor = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, 'pdf', ?, ?)",
-        (h, content, source_uri, chunk_index),
-    )
-    chunk_id = cursor.lastrowid
+    chunk_id = add_chunk(conn, content, source_uri=source_uri, source_type="pdf", chunk_index=chunk_index)
     conn.execute(
         "INSERT INTO chunks_vec (rowid, embedding, chunk_id) VALUES (?, ?, ?)",
         (chunk_id, _serialize_f32(embedding), chunk_id),

@@ -11,6 +11,7 @@ from knowledge_base.vision import (
     _split_cluster_x,
     _CLUSTER_GAP_THRESHOLD,
 )
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -241,12 +242,7 @@ class TestMultiFigureIntegration:
         init_schema(conn)
 
         # Register paper
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-            "VALUES ('abc', 'abstract', 'pdf', ?, 0)",
-            (str(pdf_path),),
-        )
-        chunk_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        chunk_id = add_chunk(conn, "abstract", source_uri=str(pdf_path), source_type="pdf")
         conn.execute(
             "INSERT INTO papers (title, abstract_chunk_id) VALUES ('Test Paper', ?)",
             (chunk_id,),

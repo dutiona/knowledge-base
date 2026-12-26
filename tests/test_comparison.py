@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +14,7 @@ from knowledge_base.comparison import (
 )
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.embed_swap import backfill_space, create_space
+from tests.conftest import add_chunk
 
 DIM = 4
 
@@ -41,14 +41,11 @@ def _setup(tmp_path, dim=DIM):
 
 
 def _add_chunk(conn, content, index=0, strategy="mechanical"):
-    h = hashlib.sha256(content.encode()).hexdigest()[:16]
-    cursor = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, chunk_strategy) "
-        "VALUES (?, ?, 'pdf', '/test/paper.pdf', ?, ?)",
-        (h, content, index, strategy),
+    chunk_id = add_chunk(
+        conn, content, source_uri="/test/paper.pdf", source_type="pdf", chunk_index=index, chunk_strategy=strategy
     )
     conn.commit()
-    return cursor.lastrowid
+    return chunk_id
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,5 @@
 """Smoke tests for schema and basic operations."""
 
-import hashlib
 import shutil
 import sqlite3
 import struct
@@ -28,6 +27,7 @@ from knowledge_base.db import (
 from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.settings import load_embed_settings
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL, TEST_EMBED_PROVIDER
 
 
@@ -55,10 +55,7 @@ def test_fts_trigger(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('abc123', 'transformers attention mechanism', 'pdf', '/tmp/paper.pdf', 0)"
-    )
+    add_chunk(conn, "transformers attention mechanism", source_uri="/tmp/paper.pdf", source_type="pdf")
     conn.commit()
 
     rows = conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'attention'").fetchall()
@@ -71,11 +68,7 @@ def test_vec_insert_and_query(tmp_path):
     init_schema(conn)
 
     # Insert a chunk
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('vec_test', 'test vector content', 'note', '/tmp/test.md', 0)"
-    )
-    chunk_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    chunk_id = add_chunk(conn, "test vector content", source_uri="/tmp/test.md", source_type="note")
 
     # Insert embedding
     fake_emb = [0.1] * TEST_EMBED_DIM
@@ -157,30 +150,18 @@ def test_co_occurrence_pairs_basic(tmp_path):
     init_schema(conn)
 
     # Two docs in session-A
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "
-        "VALUES ('h1', 'c1', 'note', '/tmp/a.md', 0, 'session-A')"
-    )
-    cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    cid = add_chunk(conn, "c1", source_uri="/tmp/a.md", source_type="note")
     conn.execute(
         "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'session-A')",
         (cid,),
     )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "
-        "VALUES ('h2', 'c2', 'note', '/tmp/b.md', 0, 'session-A')"
-    )
-    cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    cid = add_chunk(conn, "c2", source_uri="/tmp/b.md", source_type="note")
     conn.execute(
         "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'session-A')",
         (cid,),
     )
     # A third doc in a different session — no co-occurrence with a.md/b.md
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "
-        "VALUES ('h3', 'c3', 'note', '/tmp/c.md', 0, 'session-B')"
-    )
-    cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    cid = add_chunk(conn, "c3", source_uri="/tmp/c.md", source_type="note")
     conn.execute(
         "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'session-B')",
         (cid,),
@@ -202,32 +183,18 @@ def test_co_occurrence_pairs_min_sessions(tmp_path):
 
     # a.md and b.md share TWO sessions
     for sess in ("s1", "s2"):
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "  # noqa: S608  # trusted test literal (loop over fixed tuple), not user input
-            f"VALUES ('a_{sess}', 'ca', 'note', '/tmp/a.md', 0, ?)",
-            (sess,),
-        )
-        cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        cid = add_chunk(conn, f"a {sess}", source_uri="/tmp/a.md", source_type="note")
         conn.execute(
             "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
             (cid, sess),
         )
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "  # noqa: S608  # trusted test literal (loop over fixed tuple), not user input
-            f"VALUES ('b_{sess}', 'cb', 'note', '/tmp/b.md', 0, ?)",
-            (sess,),
-        )
-        cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        cid = add_chunk(conn, f"b {sess}", source_uri="/tmp/b.md", source_type="note")
         conn.execute(
             "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
             (cid, sess),
         )
     # c.md shares only ONE session with a.md
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "
-        "VALUES ('c_s1', 'cc', 'note', '/tmp/c.md', 0, 's1')"
-    )
-    cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    cid = add_chunk(conn, "cc", source_uri="/tmp/c.md", source_type="note")
     conn.execute("INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)", (cid, "s1"))
     conn.commit()
 
@@ -247,14 +214,8 @@ def test_co_occurrence_ignores_null_sessions(tmp_path):
     conn = get_connection(db_path)
     init_schema(conn)
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('n1', 'c1', 'note', '/tmp/a.md', 0)"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('n2', 'c2', 'note', '/tmp/b.md', 0)"
-    )
+    add_chunk(conn, "c1", source_uri="/tmp/a.md", source_type="note")
+    add_chunk(conn, "c2", source_uri="/tmp/b.md", source_type="note")
     conn.commit()
 
     pairs = co_occurrence_pairs(conn)
@@ -388,11 +349,7 @@ def test_chunk_sessions_table_exists(tmp_path):
     assert cols == {"chunk_id", "session_id"}
 
     # UNIQUE constraint works
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h1', 'c1', 'note', '/tmp/a.md', 0)"
-    )
-    chunk_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    chunk_id = add_chunk(conn, "c1", source_uri="/tmp/a.md", source_type="note")
     conn.execute(
         "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, 'sess-1')",
         (chunk_id,),
@@ -465,14 +422,8 @@ def test_co_occurrence_pairs_uses_join_table(tmp_path):
     init_schema(conn)
 
     # Insert chunks WITHOUT session_id on the chunk itself
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h1', 'c1', 'note', '/tmp/a.md', 0)"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h2', 'c2', 'note', '/tmp/b.md', 0)"
-    )
+    add_chunk(conn, "c1", source_uri="/tmp/a.md", source_type="note")
+    add_chunk(conn, "c2", source_uri="/tmp/b.md", source_type="note")
     conn.commit()
 
     # Manually populate chunk_sessions (simulating the new write path)
@@ -598,12 +549,7 @@ def test_char_escape_like_roundtrip_no_wildcard_injection():
 
 
 def _char_insert_doc_session(conn, content_hash, source_uri, session_id):
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id) "
-        "VALUES (?, 'c', 'note', ?, 0, ?)",
-        (content_hash, source_uri, session_id),
-    )
-    cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    cid = add_chunk(conn, "c", source_uri=source_uri, source_type="note", content_hash=content_hash)
     conn.execute(
         "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
         (cid, session_id),
@@ -694,16 +640,9 @@ def test_char_co_occurrence_result_ordered_by_co_sessions_desc(tmp_path):
 
 
 def _char_add_chunk(conn, content, index=0) -> int:
-    h = hashlib.sha256(content.encode()).hexdigest()[:16]
-    cursor = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES (?, ?, 'pdf', '/test/paper.pdf', ?)",
-        (h, content, index),
-    )
+    chunk_id = add_chunk(conn, content, source_uri="/test/paper.pdf", source_type="pdf", chunk_index=index)
     conn.commit()
-    rowid = cursor.lastrowid
-    assert rowid is not None  # lastrowid is always set after a successful INSERT
-    return rowid
+    return chunk_id
 
 
 def _char_active_count(conn):
@@ -1481,12 +1420,7 @@ def test_char_bootstrap_counts_existing_vecs_and_forces_mechanical(tmp_path):
     # Insert K chunks + K embeddings into the legacy default chunks_vec table.
     k = 3
     for i in range(k):
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-            "VALUES (?, ?, 'note', ?, 0)",
-            (f"h{i}", f"content {i}", f"/p/{i}.md"),
-        )
-        cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        cid = add_chunk(conn, f"content {i}", source_uri=f"/p/{i}.md", source_type="note")
         conn.execute(
             "INSERT INTO chunks_vec (rowid, embedding, chunk_id) VALUES (?, ?, ?)",
             (cid, _serialize_f32([0.1] * TEST_EMBED_DIM), cid),
@@ -2024,10 +1958,7 @@ def test_a_space_created_before_the_cascade_writes_loses_the_chunks_vectors_too(
     import knowledge_base.db as db_mod
     from knowledge_base.db import insert_chunk_vec
 
-    chunk = kb_conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h', 'x', 'markdown', '/d.md', 0)"
-    ).lastrowid
+    chunk = add_chunk(kb_conn, "x", source_uri="/d.md")
     kb_conn.commit()
     real = db_mod._batched_execute
     created: list[str] = []

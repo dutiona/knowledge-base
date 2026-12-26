@@ -18,6 +18,7 @@ import sqlite3
 from unittest.mock import patch
 
 from knowledge_base.routes.search import co_occurrence
+from tests.conftest import add_chunk
 
 
 def _add_chunk(
@@ -36,13 +37,14 @@ def _add_chunk(
     co-occurrence query joins it back to ``chunks`` on ``chunk_id`` to derive
     each document's (source_uri, session_id) set. Returns the new chunk id.
     """
-    cur = conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, session_id)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (content_hash, content, source_type, source_uri, chunk_index, session_id),
+    chunk_id = add_chunk(
+        conn,
+        content,
+        source_uri=source_uri,
+        source_type=source_type,
+        chunk_index=chunk_index,
+        content_hash=content_hash,
     )
-    chunk_id = cur.lastrowid
-    assert chunk_id is not None  # lastrowid is set after a successful INSERT
     conn.execute(
         "INSERT INTO chunk_sessions (chunk_id, session_id) VALUES (?, ?)",
         (chunk_id, session_id),

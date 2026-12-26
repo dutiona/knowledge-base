@@ -24,6 +24,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 import knowledge_base.routes.embeddings as emb
+from tests.conftest import add_chunk
 
 
 # --------------------------------------------------------------------------- #
@@ -111,12 +112,7 @@ def _insert_chunk(conn: sqlite3.Connection, content: str = "hello world") -> Non
     order/content flaky.
     """
     n = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-    conn.execute(
-        "INSERT INTO chunks"
-        " (content_hash, content, source_type, source_uri, chunk_index)"
-        " VALUES (?, ?, 'note', 'mem://x', ?)",
-        (f"hash{n}", content, n),
-    )
+    add_chunk(conn, content, source_uri="mem://x", source_type="note", chunk_index=n)
     conn.commit()
 
 

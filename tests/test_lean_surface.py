@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from knowledge_base import server
-from tests.conftest import machine_token, names_the_embedder
+from tests.conftest import add_chunk, machine_token, names_the_embedder
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -157,7 +157,6 @@ def test_ingest_text_refuses_a_lone_surrogate_name(kb_http):
 def test_a_concurrent_duplicate_rolls_back_and_a_retry_completes(kb_http, stub_document_embedder):
     from knowledge_base.chunking import chunk_text
     from knowledge_base.db import get_connection
-    from knowledge_base.utils import content_hash
     from tests.declared_env import TEST_EMBED_DIM
 
     second = chunk_text(_DOCUMENT)[1]
@@ -167,11 +166,7 @@ def test_a_concurrent_duplicate_rolls_back_and_a_retry_completes(kb_http, stub_d
         if not raced:  # another machine stores the same passage while this call embeds
             raced.append(True)
             other = get_connection()
-            other.execute(
-                "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (content_hash(second), second, "markdown", "content://desktop/other.md", 0),
-            )
+            add_chunk(other, second, source_uri="content://desktop/other.md")
             other.commit()
             other.close()
         return [[0.1] * (expected_dim or TEST_EMBED_DIM) for _ in batch]
@@ -284,7 +279,6 @@ def test_no_http_tool_deletes(
     from knowledge_base.db import get_connection
     from knowledge_base.ingest import ingest_text
     from knowledge_base.papers import register_paper
-    from knowledge_base.utils import content_hash
     from knowledge_base.web import ingest_url
 
     url = "https://page.example.test/article"
@@ -299,11 +293,7 @@ def test_no_http_tool_deletes(
     conn = get_connection()
     ingest_text(conn, "the original notes about quokkas", source_uri="content:///notes.md", source_type="markdown")
     ingest_text(conn, "the original page about quokkas " * 30, source_uri=url, source_type="web")
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index)"
-        " VALUES (?, ?, 'figure', ?, ?)",
-        (content_hash("a figure"), "a figure", url, 2_000_000),
-    )
+    add_chunk(conn, "a figure", source_uri=url, source_type="figure", chunk_index=2_000_000)
     conn.commit()
     register_paper(conn, "A paper", source_uri=url)
     ids = [r[0] for r in conn.execute("SELECT id FROM chunks ORDER BY id LIMIT 2")]

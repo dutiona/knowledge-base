@@ -32,7 +32,7 @@ from knowledge_base.extraction import (
 )
 from knowledge_base.ingest import ingest_file
 from knowledge_base.papers import register_paper
-from tests.conftest import fake_embedding_provider
+from tests.conftest import add_chunk, fake_embedding_provider
 
 
 def _setup(tmp_path):
@@ -671,16 +671,8 @@ def test_store_resolved_description_and_chunk_id_same_provenance(tmp_path, table
 
     # Create two chunks directly — this test targets _store_resolved,
     # not the chunking logic.
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES ('hash1', 'chunk one', 'markdown', ?, 0, '{}')",
-        (source_uri,),
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index, metadata) "
-        "VALUES ('hash2', 'chunk two', 'markdown', ?, 1, '{}')",
-        (source_uri,),
-    )
+    add_chunk(conn, "chunk one", source_uri=source_uri, metadata="{}")
+    add_chunk(conn, "chunk two", source_uri=source_uri, chunk_index=1, metadata="{}")
     conn.commit()
     chunks = conn.execute("SELECT id FROM chunks ORDER BY chunk_index").fetchall()
     chunk_1 = chunks[0]["id"]
@@ -1941,11 +1933,7 @@ class TestProvenanceColumn:
         conn = _setup(tmp_path)
         p = register_paper(conn, "Test Paper")["paper_id"]
         # Create a chunk linked to the paper
-        conn.execute(
-            "INSERT INTO chunks (content, source_uri, content_hash, source_type, chunk_index) VALUES (?, ?, ?, ?, ?)",
-            ("Some research text about Transformers.", "test.pdf", "abc123", "pdf", 0),
-        )
-        chunk_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        chunk_id = add_chunk(conn, "Some research text about Transformers.", source_uri="test.pdf", source_type="pdf")
         conn.execute("INSERT INTO paper_paths (paper_id, path) VALUES (?, ?)", (p, "test.pdf"))
         conn.commit()
 

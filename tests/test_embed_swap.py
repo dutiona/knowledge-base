@@ -10,6 +10,7 @@ from knowledge_base.db import get_connection, init_schema
 from knowledge_base.embed_swap import backfill_space, create_space, get_embed_config, re_embed
 from knowledge_base.ingest import ingest_file
 from knowledge_base.utils import serialize_f32 as _serialize_f32
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 
@@ -188,10 +189,7 @@ def test_folder_summary_refuses_an_active_space_of_another_provider(kb_conn, htt
     from knowledge_base.exceptions import EmbeddingModelMismatchError
     from knowledge_base.folder_summaries import update_folder_summary
 
-    kb_conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h1', 'some text', 'markdown', '/docs/a.md', 0)"
-    )
+    add_chunk(kb_conn, "some text", source_uri="/docs/a.md")
     kb_conn.execute("UPDATE embed_spaces SET provider = 'onnx' WHERE status = 'active'")
     kb_conn.commit()
     with pytest.raises(EmbeddingModelMismatchError, match="provider 'onnx'"):

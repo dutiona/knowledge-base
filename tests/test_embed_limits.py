@@ -15,6 +15,8 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from tests.conftest import add_chunk
+
 LIMIT = 64
 DIM = 8
 
@@ -81,10 +83,7 @@ def test_an_over_length_folder_summary_no_longer_fails_its_batch(conn, bounded_e
     from knowledge_base.folder_summaries import update_folder_summary
 
     for i in range(3):  # each file contributes 200 characters of two-character words to the summary
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, 0)",
-            (f"h{i}", "ab " * 100, "markdown", f"/docs/f/file{i}.md"),
-        )
+        add_chunk(conn, "ab " * 100, source_uri=f"/docs/f/file{i}.md", content_hash=f"h{i}")
     conn.commit()
     summary_tokens = count(" ".join(f"file{i}.md: " + ("ab " * 100)[:200] for i in range(3)))
     assert summary_tokens > LIMIT
@@ -116,10 +115,7 @@ def _folder_of(conn: sqlite3.Connection, n_files: int, words: int) -> None:
     """*n_files* documents in /docs/f whose first chunks hold *words* two-character words each."""
     conn.execute(r"DELETE FROM chunks WHERE source_uri LIKE '/docs/f/%'")
     for i in range(n_files):
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, 0)",
-            (f"h{words}-{i}", "ab " * words, "markdown", f"/docs/f/file{i}.md"),
-        )
+        add_chunk(conn, "ab " * words, source_uri=f"/docs/f/file{i}.md", content_hash=f"h{words}-{i}")
     conn.commit()
 
 
@@ -275,10 +271,7 @@ def test_a_space_recording_another_limit_is_refused_before_any_request(conn, bou
     from knowledge_base.embed_swap import backfill_space, create_space
     from knowledge_base.exceptions import EmbeddingModelMismatchError
 
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES ('h', ?, ?, ?, 0)",
-        (SECTION, "markdown", "/docs/a.md"),
-    )
+    add_chunk(conn, SECTION, source_uri="/docs/a.md")
     conn.commit()
     create_space(conn, "alt", "Qwen/Qwen3-Embedding-0.6B", DIM)
     conn.execute("UPDATE embed_spaces SET max_input_tokens = ? WHERE name = 'alt'", (LIMIT * 2,))
@@ -401,13 +394,7 @@ SHORT = "a short stored note"
 
 def _store(conn: sqlite3.Connection, *chunks: tuple[str, str]) -> list[int]:
     """Insert chunks raw, as stored before #604 split long ones; their ids in order."""
-    ids = [
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, 0)",
-            (f"h{n}", text, "markdown", uri),
-        ).lastrowid
-        for n, (uri, text) in enumerate(chunks)
-    ]
+    ids = [add_chunk(conn, text, source_uri=uri, content_hash=f"h{n}") for n, (uri, text) in enumerate(chunks)]
     conn.commit()
     return [i for i in ids if i is not None]
 
@@ -489,13 +476,9 @@ def _windows(text: str, size: int = 12) -> set[str]:
 
 def _store_dirty(conn: sqlite3.Connection) -> tuple[int, int]:
     """A short and a long row stored before redaction; their content changes on rewrite, so the trigger fires."""
-    from knowledge_base.utils import content_hash
 
     ids = [
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, 0)",
-            (content_hash(text), text, "markdown", uri),
-        ).lastrowid
+        add_chunk(conn, text, source_uri=uri)
         for uri, text in (("/docs/short.md", "a short note " + SECRET_A), ("/docs/long.md", LONG + " " + SECRET_B))
     ]
     conn.commit()

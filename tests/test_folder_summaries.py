@@ -7,6 +7,7 @@ import pytest
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.folder_summaries import compute_folder_hash, update_folder_summary
 from knowledge_base.ingest import ingest_file
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -203,14 +204,8 @@ def test_folder_boost_multiplies_scores(tmp_path):
     init_schema(conn)
 
     # Manually insert two chunks in different folders
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, ?)",
-        ("h1", "attention content", "markdown", "/papers/ml/a.md", 0),
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, ?)",
-        ("h2", "biology content", "markdown", "/papers/bio/b.md", 0),
-    )
+    add_chunk(conn, "attention content", source_uri="/papers/ml/a.md")
+    add_chunk(conn, "biology content", source_uri="/papers/bio/b.md")
     chunk_ids = [1, 2]
     dim = TEST_EMBED_DIM
 
@@ -249,14 +244,8 @@ def test_folder_boost_zero_distance_does_not_boost_all(tmp_path):
     distant_vec = [0.9] * dim
 
     # Two chunks in different folders
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, ?)",
-        ("h1", "ml content", "markdown", "/papers/ml/a.md", 0),
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, ?)",
-        ("h2", "bio content", "markdown", "/papers/bio/b.md", 0),
-    )
+    add_chunk(conn, "ml content", source_uri="/papers/ml/a.md")
+    add_chunk(conn, "bio content", source_uri="/papers/bio/b.md")
 
     # Two folder summaries: one exact match, one distant
     conn.execute(
@@ -444,10 +433,7 @@ def test_backslash_uris_break_folder_summary_matching(tmp_path):
     init_schema(conn)
 
     # Simulate a Windows-style backslash source_uri in the DB
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) VALUES (?, ?, ?, ?, ?)",
-        ("h1", "some content", "markdown", "C:\\Users\\foo\\papers\\a.md", 0),
-    )
+    add_chunk(conn, "some content", source_uri="C:\\Users\\foo\\papers\\a.md")
     conn.commit()
 
     # Forward-slash LIKE query (what folder_summaries uses) should NOT match

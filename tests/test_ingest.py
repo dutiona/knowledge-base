@@ -44,6 +44,7 @@ from knowledge_base.conclusions import (
 )
 from knowledge_base.exceptions import NotFoundError, ValidationError
 from knowledge_base.extraction import record_method, record_dataset, record_metric
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 import httpx
 import pytest
@@ -2852,11 +2853,7 @@ def test_extract_html_images_aborts_on_extra_source_parse_failure(
     http_requests.handlers["example.com"] = _respond(content=png_bytes)
 
     # Pre-seed a figure chunk to verify it survives
-    conn.execute(
-        "INSERT INTO chunks (source_uri, source_type, chunk_index, content, content_hash)"
-        " VALUES (?, 'figure', 10000, 'existing figure', 'hash_existing')",
-        ("https://example.com/page",),
-    )
+    add_chunk(conn, "existing figure", source_uri="https://example.com/page", source_type="figure", chunk_index=10000)
     conn.commit()
     before = conn.execute(
         "SELECT COUNT(*) FROM chunks WHERE source_uri = ? AND source_type = 'figure'",

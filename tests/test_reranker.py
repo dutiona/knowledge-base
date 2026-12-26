@@ -16,6 +16,7 @@ from knowledge_base.reranker import (
     get_reranker,
 )
 from knowledge_base.search import search
+from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -101,10 +102,7 @@ def test_sigmoid():
 def test_rerank_disabled_by_default(tmp_path):
     """Search without rerank=True uses RRF ordering, no reranker called."""
     conn = _setup_db(tmp_path)
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h1', 'alpha beta gamma', 'markdown', '/tmp/a.md', 0)"
-    )
+    add_chunk(conn, "alpha beta gamma", source_uri="/tmp/a.md")
     conn.commit()
 
     with patch("knowledge_base.reranker.rerank") as mock_rerank:
@@ -119,14 +117,8 @@ def test_rerank_reorders_results(tmp_path):
     """With rerank=True, mock reranker reorders results differently from RRF."""
     conn = _setup_db(tmp_path)
     # Insert two chunks; FTS will rank "alpha" first
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h1', 'alpha beta gamma', 'markdown', '/tmp/a.md', 0)"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('h2', 'alpha delta epsilon', 'markdown', '/tmp/b.md', 0)"
-    )
+    add_chunk(conn, "alpha beta gamma", source_uri="/tmp/a.md")
+    add_chunk(conn, "alpha delta epsilon", source_uri="/tmp/b.md")
     conn.commit()
 
     def _reverse_rerank(query, candidates, **_kw):
@@ -166,10 +158,7 @@ def test_rerank_score_monotonic(tmp_path):
     """
     conn = _setup_db(tmp_path)
     for i in range(4):
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "  # noqa: S608  # trusted internal identifier, not user input
-            f"VALUES ('m{i}', 'neural network layer {i}', 'markdown', '/tmp/{i}.md', 0)"
-        )
+        add_chunk(conn, f"neural network layer {i}", source_uri=f"/tmp/{i}.md")
     conn.commit()
 
     with patch("knowledge_base.reranker.rerank", _fake_rerank):
@@ -186,10 +175,7 @@ def test_rerank_score_monotonic(tmp_path):
 def test_rerank_match_type(tmp_path):
     """Reranked results have match_type='reranked'."""
     conn = _setup_db(tmp_path)
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('mt1', 'transformer architecture overview', 'markdown', '/tmp/t.md', 0)"
-    )
+    add_chunk(conn, "transformer architecture overview", source_uri="/tmp/t.md")
     conn.commit()
 
     with patch("knowledge_base.reranker.rerank", _fake_rerank):
@@ -204,14 +190,8 @@ def test_rerank_match_type(tmp_path):
 def test_rerank_with_source_type_filter(tmp_path):
     """source_type filtering applies before reranking."""
     conn = _setup_db(tmp_path)
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('sf1', 'convolution kernel methods', 'markdown', '/tmp/a.md', 0)"
-    )
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('sf2', 'convolution kernel methods in pdf', 'pdf', '/tmp/b.pdf', 0)"
-    )
+    add_chunk(conn, "convolution kernel methods", source_uri="/tmp/a.md")
+    add_chunk(conn, "convolution kernel methods in pdf", source_uri="/tmp/b.pdf", source_type="pdf")
     conn.commit()
 
     calls = []
@@ -234,10 +214,7 @@ def test_rerank_with_source_type_filter(tmp_path):
 def test_search_index_rerank_passthrough(tmp_path):
     """server.py passes rerank parameter through to search()."""
     conn = _setup_db(tmp_path)
-    conn.execute(
-        "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-        "VALUES ('sp1', 'passthrough test content', 'markdown', '/tmp/p.md', 0)"
-    )
+    add_chunk(conn, "passthrough test content", source_uri="/tmp/p.md")
     conn.commit()
 
     with patch("knowledge_base.reranker.rerank", _fake_rerank):
@@ -261,11 +238,7 @@ def _insert_graded_chunks(conn, n):
     """
     for i in range(n):
         content = " ".join(["signal"] * (n - i)) + f" filler{i}"
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-            "VALUES (?, ?, 'markdown', ?, 0)",
-            (f"g{i}", content, f"/tmp/graded_{i}.md"),
-        )
+        add_chunk(conn, content, source_uri=f"/tmp/graded_{i}.md")
     conn.commit()
 
 
@@ -348,18 +321,10 @@ def test_rerank_tiering_with_source_type_filter(tmp_path):
     # 3 pdf chunks (graded relevance) + 2 markdown decoys that rank well
     for i in range(3):
         content = " ".join(["signal"] * (5 - i)) + f" pdffiller{i}"
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-            "VALUES (?, ?, 'pdf', ?, 0)",
-            (f"p{i}", content, f"/tmp/pdf_{i}.pdf"),
-        )
+        add_chunk(conn, content, source_uri=f"/tmp/pdf_{i}.pdf", source_type="pdf")
     for i in range(2):
         content = " ".join(["signal"] * (5 - i)) + f" mdfiller{i}"
-        conn.execute(
-            "INSERT INTO chunks (content_hash, content, source_type, source_uri, chunk_index) "
-            "VALUES (?, ?, 'markdown', ?, 0)",
-            (f"m{i}", content, f"/tmp/md_{i}.md"),
-        )
+        add_chunk(conn, content, source_uri=f"/tmp/md_{i}.md")
     conn.commit()
 
     def _poor_rerank(query, candidates, **_kw):
