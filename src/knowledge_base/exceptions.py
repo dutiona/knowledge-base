@@ -13,6 +13,7 @@ __all__ = [
     "ExtractionError",
     "KnowledgeBaseError",
     "NotFoundError",
+    "NotTextError",
     "PdfParseError",
     "RequestFloorError",
     "ValidationError",
@@ -50,6 +51,10 @@ class EmbeddingModelMismatchError(KnowledgeBaseError):
 
 class PdfParseError(KnowledgeBaseError):
     """The parser failed on a PDF, or was killed at its memory or time limit (#687); it names the file."""
+
+
+class NotTextError(KnowledgeBaseError):
+    """A file to ingest as text holds something else (#436); it names the file."""
 
 
 class ExtractionError(KnowledgeBaseError):

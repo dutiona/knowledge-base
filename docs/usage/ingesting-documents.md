@@ -25,6 +25,8 @@ Markdown (`.md`), plain text (`.txt`), Typst (`.typ`), and reStructuredText (`.r
 }
 ```
 
+Every file but a PDF is read as UTF-8, whatever its extension. One that holds NUL bytes near its start, as a Word document, an image or UTF-16 text does, is refused, and nothing of it is stored; convert it to text or PDF first.
+
 ## Text and Markdown Content
 
 Use the `ingest_text` tool to store a document you pass in, without a file: over HTTP it is how a document ingested
@@ -217,7 +219,8 @@ it. It embeds nothing, so it needs no embedding declaration, and prints
 `{"source_uri": …, "chunks_deleted": N, "chunks_kept": M}`. An unknown `source_uri` exits 1 and changes nothing.
 
 A file document is removed only once its file is gone, deleted or moved; while the file exists, `remove` refuses and
-`reingest` replaces it. Removing a file document also drops its folder's summary, so the folder's other documents lose
+`reingest` replaces it. A binary file stored before `ingest` refused such files is refused by `reingest` too: move the
+file away, then remove its document. Removing a file document also drops its folder's summary, so the folder's other documents lose
 their folder boost in ranking until the folder's next ingest or reingest, or `redact --rewrite`, rebuilds it; `remove`
 still embeds nothing. For a moved file, ingest the new path and remove the old one, in either order. A registered paper's file that moved is moved with
 `relocate_paper_tool` instead, which keeps its chunks, also when the new path was already ingested; after a `remove`, a relocation moves only the paper's record.

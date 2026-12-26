@@ -514,9 +514,9 @@ def _check_cdp_endpoint(endpoint: str, *, allow_loopback: bool) -> str:
 def _get_browser_config(conn: sqlite3.Connection) -> dict | None:
     """Read browser rendering configuration from config table.
 
-    Returns a dict with mode/endpoint/venv keys, or None when unconfigured or while the
-    browser fallback is off: Playwright runs page JavaScript, so it runs only when switched
-    on (#569).
+    Returns a dict with mode and venv keys, and endpoint in cdp mode, or None when unconfigured,
+    when the stored endpoint is refused, or while the browser fallback is off: Playwright runs
+    page JavaScript, so it runs only when switched on (#569).
     """
     if not switch_on(BROWSER_VAR):
         return None
@@ -548,15 +548,17 @@ def configure_browser(
     cdp_endpoint: str | None = None,
     venv_path: str | None = None,
 ) -> dict:
-    """Configure browser rendering for JS-heavy web pages.
+    """Configure browser rendering for JS-heavy web pages, and return the configuration as ``browser``.
+
+    Pass both arguments as an empty string to disable it, neither to query it.
 
     Args:
-        cdp_endpoint: WebSocket CDP endpoint (ws:// or wss://).
-                      Requires venv_path too.
-        venv_path: Absolute path to Python venv with playwright installed.
-        Pass both as empty string to disable.  Both None to query.
+        conn: Open connection to the knowledge-base database, which holds the configuration.
+        cdp_endpoint: WebSocket CDP endpoint (ws:// or wss://); requires venv_path too. Without it, a local browser.
+        venv_path: Absolute path to a Python venv with playwright installed.
 
-    Refuses while the browser fallback is off.
+    Raises ValidationError while the browser fallback is off, for a venv that is missing, relative or
+    without a Python executable, and for an endpoint ``_check_cdp_endpoint`` refuses.
     """
     if not switch_on(BROWSER_VAR):
         raise ValidationError(f"the browser fallback is off; set {BROWSER_VAR}=on to enable it")
@@ -572,18 +574,12 @@ def configure_browser(
         conn.commit()
         return {"browser": None}
 
-    # CDP without venv is an error
-    if cdp_endpoint and not venv_path:
+    if not venv_path:
         raise ValidationError("venv_path is required (playwright Python client must be installed)")
-
-    # Validate venv
-    if venv_path:
-        resolved = Path(venv_path).resolve()
-        if not resolved.is_absolute():
-            raise ValidationError("venv_path must be an absolute path")
-        venv_python = _find_venv_python(resolved)
-        if not venv_python:
-            raise ValidationError(f"Python executable not found in venv at {venv_path}")
+    if not Path(venv_path).is_absolute():
+        raise ValidationError("venv_path must be an absolute path")
+    if not _find_venv_python(venv_path):
+        raise ValidationError(f"Python executable not found in venv at {venv_path}")
 
     # Determine mode
     if cdp_endpoint:
@@ -617,9 +613,11 @@ def _render_with_browser(
 ) -> dict | None:
     """Render a URL via Playwright subprocess.
 
-    Returns ``{"html": str, "screenshot_path": Path, "tmpdir": Path}``
-    on success, or ``None`` on failure.  Caller owns tmpdir cleanup on
-    success; tmpdir is cleaned on failure.
+    Returns ``None`` on failure, else a dict of ``html``, ``screenshot_path`` (None without
+    a screenshot), ``final_url`` (None when unknown), ``element_captures`` (the dicts
+    ``_extract_element_captures`` takes, or None when their list is unreadable) and
+    ``tmpdir``, which holds the files.  Caller owns tmpdir cleanup on success; tmpdir is
+    cleaned on failure.
     """
     tmpdir = Path(tempfile.mkdtemp(prefix="ri-browser-"))
     venv_python_path = _find_venv_python(browser_config["venv"])
@@ -679,7 +677,7 @@ def _render_with_browser(
                 }
                 for entry in raw
             ]
-        except (json.JSONDecodeError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):  # ValueError: neither UTF-8 nor JSON
             logger.warning("Failed to parse elements.json for %s", without_userinfo(url))
             element_captures = None  # unknown, which is not none: the stored ones stay
 
@@ -1014,6 +1012,14 @@ def ingest_url(
 
     Uses trafilatura for content extraction (strips boilerplate, extracts main content).
     Falls back to browser rendering when trafilatura extracts insufficient content.
+
+    The document is stored under the URL without its userinfo, in *session_id* when one is given. Its text is
+    insert-only, as ``ingest_text`` stores it; its figures are replaced, but one whose new description fails stays and
+    is counted in ``figures_failed``.
+
+    Returns ``url``, ``source_uri``, ``source_type``, ``browser_rendered``, ``figures_extracted``, ``figures_failed``,
+    ``chunks_added`` and ``chunks_skipped``, and ``title`` when a chunk was added. Raises ValidationError for a URL
+    that is refused or cannot be fetched.
     """
     try:
         parsed = urlparse(url)

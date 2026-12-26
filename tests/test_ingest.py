@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -41,7 +42,7 @@ from knowledge_base.conclusions import (
     get_conclusions,
     supersede_conclusion,
 )
-from knowledge_base.exceptions import NotFoundError, ValidationError
+from knowledge_base.exceptions import NotFoundError, NotTextError, ValidationError
 from knowledge_base.extraction import record_method, record_dataset, record_metric
 from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
@@ -1267,6 +1268,21 @@ def test_configure_browser_invalid_venv(tmp_path):
 
     with pytest.raises(ValidationError, match="Python executable not found"):
         configure_browser(conn, venv_path="/nonexistent/venv")
+
+
+@pytest.mark.parametrize("arguments", [{"venv_path": "browser"}, {"venv_path": ""}, {"cdp_endpoint": ""}])
+def test_a_refused_browser_configuration_leaves_the_stored_one(kb_conn, tmp_path, monkeypatch, arguments):
+    """A relative venv, and one argument left out of the pair that disables."""
+    venv = tmp_path / "browser"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").touch()
+    monkeypatch.chdir(tmp_path)
+    stored = configure_browser(kb_conn, venv_path=str(venv))
+
+    with pytest.raises(ValidationError, match="venv_path"):
+        configure_browser(kb_conn, **arguments)
+
+    assert configure_browser(kb_conn) == stored
 
 
 def test_configure_browser_cdp_without_venv(tmp_path):
@@ -3283,6 +3299,55 @@ def test_ingest_directory_explicit_session_id(tmp_path):
     assert _sessions(conn, docs / "a.md") == _sessions(conn, docs / "b.md") == ["my-custom-session"]
 
 
+@pytest.mark.parametrize(
+    ("extensions", "stored"),
+    [(None, ["notes.md", "sub/deep/paper.txt"]), ({".py"}, ["sub/code.py"])],
+    ids=["default", "given"],
+)
+def test_ingest_directory_stores_every_matching_file_at_any_depth(
+    kb_conn, stub_document_embedder, tmp_path, extensions, stored
+):
+    docs = tmp_path / "docs"
+    for name in ("notes.md", "sub/deep/paper.txt", "sub/code.py", "sheet.csv"):
+        (docs / name).parent.mkdir(parents=True, exist_ok=True)
+        (docs / name).write_text(f"value = 'the text of {name}'")
+
+    results = ingest_directory(kb_conn, docs, extensions=extensions)
+
+    files = [(docs / name).resolve() for name in stored]
+    found = [r["source_uri"] for r in kb_conn.execute("SELECT DISTINCT source_uri FROM passages ORDER BY source_uri")]
+    assert found == [r["file"] for r in results] == [f.as_posix() for f in files]
+    summaries = kb_conn.execute("SELECT folder_path FROM folder_summaries").fetchall()
+    assert {r["folder_path"] for r in summaries} == {f.parent.as_posix() for f in files}
+
+
+# --- a file that is not text (#436) ---
+
+_WORD_FILE = b"PK\x03\x04\x14\x00\x00\x00\x08\x00 word/document.xml"
+
+
+@pytest.mark.parametrize("content", [_WORD_FILE, "A note.".encode("utf-16")], ids=["binary", "utf-16"])
+def test_a_file_that_is_not_text_is_refused(kb_conn, stub_document_embedder, tmp_path, content):
+    path = tmp_path / "report.docx"
+    path.write_bytes(content)
+
+    with pytest.raises(NotTextError, match=r"report\.docx is not UTF-8 text"):
+        ingest_file(kb_conn, path)
+
+    assert kb_conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+
+
+def test_a_file_that_is_not_text_does_not_stop_its_directory(kb_conn, stub_document_embedder, tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.txt").write_bytes(_WORD_FILE)
+    (tmp_path / "docs" / "b.txt").write_text("A note.")
+
+    refused, stored = ingest_directory(kb_conn, tmp_path / "docs")
+
+    assert "a.txt is not UTF-8 text" in refused["error"]
+    assert (stored["chunks_added"], "error" in stored) == (1, False)
+
+
 # --- the sessions a document was ingested in (#139) ---
 
 
@@ -3566,6 +3631,24 @@ class TestElementCapture:
                 "height": 300,
             },
         ]
+
+    @pytest.mark.parametrize("manifest", [b"[{", b'[{"tag": "canvas"}]', b"null", b"\xff"])
+    def test_an_unreadable_manifest_is_not_an_empty_one(self, manifest):
+        """None keeps the stored element figures, where an empty list would remove them (#410)."""
+
+        def _fake_subprocess_run(cmd, **_kwargs):
+            (Path(cmd[3]) / "page.html").write_text("<html></html>")
+            (Path(cmd[3]) / "elements.json").write_bytes(manifest)
+
+        with (
+            patch("knowledge_base.web._find_venv_python", return_value=Path("/usr/bin/python3")),
+            patch("knowledge_base.web.subprocess.run", side_effect=_fake_subprocess_run),
+        ):
+            result = _render_with_browser("https://example.com", {"venv": "/fake", "mode": "local"})
+
+        assert result is not None
+        shutil.rmtree(result["tmpdir"])
+        assert result["element_captures"] is None
 
     @pytest.mark.usefixtures("stub_document_embedder")
     @patch("knowledge_base.vision._vision_call")

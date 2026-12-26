@@ -34,7 +34,7 @@ from .migrate import _main_db_path
 from .redact import redact_json, scrub
 from .embed_swap import declared_provider_config, record_truncation, space_embedder
 from .embeddings import Cuts, split_inputs
-from .exceptions import KnowledgeBaseError, NotFoundError, PdfParseError, ValidationError
+from .exceptions import KnowledgeBaseError, NotFoundError, NotTextError, PdfParseError, ValidationError
 from .folder_summaries import drop_summary, update_folder_summary
 from .pdf_parser import parse_pdf
 from .utils import content_hash as _content_hash
@@ -312,6 +312,9 @@ _HASH_READ_CHUNK_BYTES = 8192  # streaming read size when hashing the source fil
 _FILE_HASH_HEX_LEN = 16  # chars of the sha256 hex digest kept for the dir name
 _STEM_MAX_LEN = 64  # max chars of the sanitized file stem kept for the dir name
 
+# How far into a text file a NUL marks it as binary; git reads as many.
+_BINARY_PROBE_BYTES = 8000
+
 # Separator inserted between per-page texts when joining PDF markdown pages.
 _PAGE_SEPARATOR = "\n\n"
 
@@ -375,7 +378,13 @@ def _extract_pdf(path: Path, image_dir: Path) -> tuple[str, dict[int, int]]:
 
 
 def _extract_markdown_text(path: Path) -> str:
-    """Read a markdown/text file as UTF-8, replacing undecodable bytes, and redact it."""
+    """Read a markdown/text file as UTF-8, replacing undecodable bytes, and redact it.
+
+    Raises :class:`NotTextError` for a file with a NUL near its start, git's own test for a binary one (#436).
+    """
+    with path.open("rb") as f:
+        if b"\0" in f.read(_BINARY_PROBE_BYTES):
+            raise NotTextError(f"{path} is not UTF-8 text: it holds NUL bytes, as a binary file or UTF-16 text does")
     return scrub(path.read_text(encoding="utf-8", errors="replace"))
 
 
@@ -610,6 +619,16 @@ def ingest_file(
     session_id: str | None = None,
     _skip_folder_summary: bool = False,
 ) -> dict:
+    """Store the file at *path* as one document, in one transaction, and update its folder's summary.
+
+    *source_type* is the extension's unless given. Insert-only: a passage already stored is skipped, and one the file
+    no longer has stays until :func:`reingest_file`. When every passage was skipped, ``duplicate_of_paper_id`` names
+    the paper registered with the same bytes, if there is one.
+
+    Returns ``file``, ``chunks_added`` and ``chunks_skipped``. Raises ``PdfParseError`` or ``NotTextError`` when the
+    file cannot be read as its type; nothing is then stored. *_skip_folder_summary* leaves the summary to the caller,
+    which updates it once for many files.
+    """
     path = path.resolve()
     if source_type is None:
         source_type = _detect_source_type(path)
@@ -689,7 +708,8 @@ def reingest_file(
     A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
     are let go (``release_chunks``), and the papers and named entities left without a link are linked to the new ones.
     Extracted figures stay while the file's bytes are the ones its registered paper recorded. Every new passage is
-    embedded before the first write; any failure changes nothing.
+    embedded before the first write; any failure changes nothing. Raises ``NotFoundError`` for a file that is gone or
+    was never ingested, and what ``ingest_file`` raises.
     """
     path = path.resolve()
     source_uri = path.as_posix()
@@ -794,6 +814,13 @@ def ingest_directory(
     extensions: set[str] | None = None,
     session_id: str | None = None,
 ) -> list[dict]:
+    """Ingest every file under *directory*, at any depth, whose suffix is in *extensions*; one result a file.
+
+    By default those are PDF, Markdown, text, Typst and reStructuredText files, not code. The files share one session,
+    a new one unless *session_id* is given, and each folder's summary is updated once, at the end. A result is
+    ``ingest_file``'s. A file that cannot be read as its type fails alone, its result holding the ``error`` too; any
+    other failure stops the call and keeps the files stored before it.
+    """
     import uuid
 
     if extensions is None:
@@ -806,7 +833,7 @@ def ingest_directory(
         if f.is_file() and f.suffix.lower() in extensions:
             try:
                 result = ingest_file(conn, f, session_id=session_id, _skip_folder_summary=True)
-            except PdfParseError as exc:  # the document's own failure: the next file is ingested (#687)
+            except (PdfParseError, NotTextError) as exc:  # the document's own failure: the next file is ingested (#687)
                 logger.warning("%s", exc)
                 source_uri = f.resolve().as_posix()
                 results.append({"file": source_uri, "chunks_added": 0, "chunks_skipped": 0, "error": str(exc)})
