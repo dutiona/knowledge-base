@@ -6,9 +6,9 @@ import contextlib
 import json
 import re
 import sqlite3
-from pathlib import Path
 
 from .db import RELATIONSHIP_TYPES, escape_like, rename_document
+from .documents import document_name, document_path
 from .exceptions import NotFoundError, ValidationError
 from .redact import redact_json
 from .utils import TITLE_STOPWORDS as _STOPWORDS, compute_file_hash  # re-export
@@ -97,7 +97,7 @@ def relocate_paper(
     Validates: new_path must exist, must not be owned by another paper,
     and content hash must match if previous hash is known.
     """
-    new_path = Path(new_path).resolve().as_posix()
+    new_path = document_name(conn, new_path)
 
     current = conn.execute(
         "SELECT id, path, content_hash FROM paper_paths WHERE paper_id = ? AND is_primary = TRUE LIMIT 1",
@@ -108,7 +108,7 @@ def relocate_paper(
 
     old_path = current["path"]
 
-    p = Path(new_path)
+    p = document_path(new_path)
     if not p.exists():
         raise ValidationError(f"New path does not exist: {new_path}")
 
@@ -156,14 +156,14 @@ def register_paper(
 ) -> dict:
     """Register a paper. Optionally link to already-ingested chunks via source_uri.
 
-    Its text is stored redacted; ``source_uri`` identifies a file and is stored as given.
+    Its text is stored redacted; ``source_uri`` is a file's path or the name a result cites, and is stored as that name.
     """
     title, authors, venue, doi, bibtex = redact_json([title, authors or [], venue, doi, bibtex])
     authors_json = json.dumps(authors)
 
     # Canonicalize source_uri before any lookups
     if source_uri:
-        source_uri = Path(source_uri).resolve().as_posix()
+        source_uri = document_name(conn, source_uri)
 
     # Link abstract to first chunk from this source_uri if available
     abstract_chunk_id = None
@@ -184,11 +184,9 @@ def register_paper(
     path_conflict = None  # hoisted: used after the if-block
     if source_uri:
         file_hash = None
-        p = Path(source_uri)
-        if p.exists():
-            # Hash is best-effort; paper is still registered if hashing fails
-            with contextlib.suppress(OSError):
-                file_hash = compute_file_hash(p)
+        # Hash is best-effort: the paper is still registered when its file is not on this machine or cannot be read
+        with contextlib.suppress(OSError, ValidationError):
+            file_hash = compute_file_hash(document_path(source_uri))
 
         # Check if path is already owned by another paper
         existing_path = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()

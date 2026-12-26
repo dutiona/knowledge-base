@@ -13,7 +13,7 @@ from pathlib import Path
 from .exceptions import OutsideCorpusError, ValidationError
 from .settings import CORPUS_ROOT_VAR, corpus_root
 
-__all__ = ["IS_FILE", "NAME_COLUMNS", "document_name", "document_path", "rebase_paths"]
+__all__ = ["IS_FILE", "NAME_COLUMNS", "document_name", "document_path", "naming_folder", "rebase_paths"]
 
 _CORPUS = "corpus:/"
 _IS_CORPUS_FILE = f"source_uri GLOB '{_CORPUS}*'"

@@ -26,6 +26,7 @@ from .db import (
     rename_document,
     require_active_space,
 )
+from .documents import IS_FILE
 from .embed_swap import record_truncation, space_embedder, truncated_chunks
 from .folder_summaries import update_folder_summary
 from .chunking import CHUNK_OVERLAP
@@ -281,7 +282,7 @@ def _rebuild_summaries(conn: sqlite3.Connection) -> int:
     """Rebuild every file folder's summary that is missing or stale; each one commits on its own."""
     folders = {
         posixpath.dirname(u)
-        for (u,) in conn.execute("SELECT DISTINCT source_uri FROM chunk_occurrences WHERE source_uri LIKE '/%'")
+        for (u,) in conn.execute(f"SELECT DISTINCT source_uri FROM chunk_occurrences WHERE {IS_FILE}")  # noqa: S608  # literal condition
     }
     folders |= {p for (p,) in conn.execute("SELECT folder_path FROM folder_summaries")}
     return sum(update_folder_summary(conn, folder) for folder in sorted(folders))

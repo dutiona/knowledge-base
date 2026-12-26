@@ -80,7 +80,7 @@ def reingest(
     result = reingest_file(conn, p, source_type, session_id=session_id)
 
     # Invalidate stale "similar" relationships for all papers linked to this file
-    source_uri = p.as_posix()
+    source_uri = result["file"]  # the document's name, which the paper has too
     affected = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchall()
     if affected:
         from ..jobs import submit_job
