@@ -579,10 +579,15 @@ def test_rewrite_redacts_a_secret_the_old_chunker_cut_between_windows(kb_conn, t
     assert _run(db, "redact") == 0
 
 
-def test_rewrite_redacts_a_private_key_over_two_windows(kb_conn, tmp_path, vectors, capsys):
-    """#742: neither window holds the whole key, and its lines are too short for any rule to see one alone."""
+@pytest.mark.parametrize(
+    ("line", "count"),
+    [("Zq7Xw3Rt9Lp2Vb6{:02}Ay", 35), ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDZq7Xw3Rt9L{:02}", 50)],
+    ids=["short-lines-over-two-windows", "a-4096-bit-key-over-five"],
+)
+def test_rewrite_redacts_a_private_key_the_old_chunker_cut(kb_conn, tmp_path, vectors, capsys, line, count):
+    """#742: no window holds the whole key. A second run finds nothing more, and no full line is left in the file."""
     db = tmp_path / "test.db"
-    lines = [f"Zq7Xw3Rt9Lp2Vb6{i:02}Ay" for i in range(35)]
+    lines = [line.format(i) for i in range(count)]
     key = "\n".join(["-----BEGIN PRIVATE " + "KEY-----", *lines, "-----END PRIVATE " + "KEY-----"])
     text = ("lorem ipsum " * 200)[:700] + key + "\n" + "dolor sit amet " * 80
     windows = _legacy_windows(text)
@@ -593,7 +598,7 @@ def test_rewrite_redacts_a_private_key_over_two_windows(kb_conn, tmp_path, vecto
     kb_conn.close()
 
     assert _run(db, "redact", "--rewrite") == 0
-    assert not any(_shows(_file_bytes(db), line, 19) for line in lines)
+    assert not any(line in _file_bytes(db).decode(errors="ignore") for line in lines)
     capsys.readouterr()
     assert _run(db, "redact") == 0
 
