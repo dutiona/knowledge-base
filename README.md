@@ -214,8 +214,9 @@ several documents still names only the first: ingest the others again to
 [record them](docs/usage/ingesting-documents.md#passages-shared-by-documents). Each folder summary is rebuilt at its
 folder's next ingest.
 
-To roll back, stop the unit, run this on the database, then start the previous build on the same file (for a build on v5,
-also run the v6 statement below):
+To roll back, stop the unit, run this on the database with `sqlite3 -bail <knowledge.db>` (without `-bail`, the shell goes
+on after an error and commits the rest), then start the previous build on the same file (for a build on v5, also run the
+v6 statement below):
 
 ```sql
 BEGIN IMMEDIATE;
