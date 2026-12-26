@@ -42,8 +42,8 @@ No text of a paper is committed: a `slow` test refuses a question that holds a r
 
 ### The first 24
 
-They are the questions #250 started from (q0001 to q0024), all `named_terms`: each names the terms of the paper it expects. They
-had expected papers and no passage. Their passages were graded on 2026-12-26:
+They are the questions #250 started from (q0001 to q0024), all `named_terms`. They had expected
+papers and no passage. Their passages were graded on 2026-12-26:
 
 1. **The pool.** `python -m tests.memarchbench pool <id>` prints the passages to grade: the first 10 of every run, the
    passages the question already names and their neighbours in the document, shuffled, each under its hash. The output

@@ -75,21 +75,20 @@ tests skip on a machine that does not hold the snapshot; with it they fail there
 ## Limits
 
 - **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that rises, an
-  unjudged one that moves, and a missed question whose answer is now found all leave it green.
+  unjudged one that moves, and an answer nobody has judged that is now found all leave it green.
 - **Two small sets.** The first 24 questions name the terms of the paper they expect, which favours the keyword leg.
-  The 20 hard ones that are scored have 4 of each kind (a paraphrase, two papers, two passages of one paper, a table, a
-  section's own words), which says nothing of a kind taken alone. A difference of one or two questions between two
-  versions is within what sets of this size can tell apart by chance.
-- **The hard set is one that search mostly misses, on purpose.** Its questions were kept although two of the four checks
-  set for them in advance failed (`tests/memarchbench/fixtures/README.md` says which, and why). For three of them no leg
-  has a judged passage in its first 20: the gate says nothing of those until one enters.
+  The hard ones have 4 of each kind, which says nothing of a kind taken alone. A difference of one or two questions
+  between two versions is within what sets of this size can tell apart by chance. Do not read Coverage against the 60%
+  and 80% thresholds of #250: that decision needs questions of every kind, judged by the owner.
+- **The hard set is one that search often misses, on purpose.** It was kept although two of
+  the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
+  nothing of a question for which no leg finds a judged passage, until one enters.
 - **The questions the corpus cannot answer are not replayed.** They wait for a rule of abstention to test.
-  Do not read Coverage against the 60% and 80% thresholds of #250: that decision needs questions of every kind, judged
-  by the owner.
-- **Recall equals Coverage in the first table**, whose questions have one part. In the second, a question in two parts
-  with one of them found counts for half in Recall and for nothing in Coverage.
-- **A grade depends on what else was in the pool**: a near-answer beside a better passage was graded 1. Coverage is a
-  lower bound (`tests/memarchbench/fixtures/README.md`).
+- **Recall equals Coverage in the first table**, whose questions have one part. They differ in the second, where
+  some have two.
+- **In the first set, a grade depends on what else was in the pool**: a near-answer beside a better passage was graded
+  1, so Coverage is a lower bound (`tests/memarchbench/fixtures/README.md`). The hard set's passages were graded one by
+  one.
 - **The order depends on the number of results asked for**: each leg contributes three times that number of
   candidates to the fusion. The runs ask for 20; the tool's default of 10 fuses a shallower pool.
 - **Another CPU, or another build of SQLite or sqlite-vec, may order near-equal distances differently.** Record on the

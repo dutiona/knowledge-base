@@ -41,7 +41,7 @@ def score(question: golden.Question, ranks: dict[str, int]) -> Score:
 
 
 def _mean(values: list[float]) -> str:
-    return f"{sum(values) / len(values):.3f}" if values else "n/a"
+    return f"{sum(values) / len(values):.3f}"
 
 
 def _legs(questions: list[golden.Question], runs: dict) -> list[str]:

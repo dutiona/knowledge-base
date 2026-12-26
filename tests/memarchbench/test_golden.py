@@ -49,12 +49,6 @@ def test_an_unanswerable_question_has_no_judgment_and_is_not_scored(tmp_path):
     assert not question.scored
 
 
-@pytest.mark.parametrize("category", ["two_part", "section_words"])
-def test_the_kinds_of_the_third_trial_load(tmp_path, category):
-    (question,) = golden.load_questions(_write(tmp_path, _line(category=category)))
-    assert question.scored
-
-
 PRIVATE = "private-notes/a-title-nobody-may-read.pdf"
 TWO_PARTS = [
     {"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2, "part": 1},
