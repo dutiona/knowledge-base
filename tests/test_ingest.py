@@ -41,7 +41,7 @@ from knowledge_base.conclusions import (
     get_conclusions,
     supersede_conclusion,
 )
-from knowledge_base.exceptions import NotFoundError, ValidationError
+from knowledge_base.exceptions import NotFoundError, NotTextError, ValidationError
 from knowledge_base.extraction import record_method, record_dataset, record_metric
 from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM
@@ -3281,6 +3281,52 @@ def test_ingest_directory_explicit_session_id(tmp_path):
     ingest_directory(conn, docs, session_id="my-custom-session")
 
     assert _sessions(conn, docs / "a.md") == _sessions(conn, docs / "b.md") == ["my-custom-session"]
+
+
+@pytest.mark.parametrize(
+    ("extensions", "stored"),
+    [(None, ["notes.md", "sub/deep/paper.txt"]), ({".py"}, ["sub/code.py"])],
+    ids=["default", "given"],
+)
+def test_ingest_directory_stores_every_matching_file_at_any_depth(
+    kb_conn, stub_document_embedder, tmp_path, extensions, stored
+):
+    docs = tmp_path / "docs"
+    for name in ("notes.md", "sub/deep/paper.txt", "sub/code.py", "sheet.csv"):
+        (docs / name).parent.mkdir(parents=True, exist_ok=True)
+        (docs / name).write_text(f"value = 'the text of {name}'")
+
+    results = ingest_directory(kb_conn, docs, extensions=extensions)
+
+    found = [r["source_uri"] for r in kb_conn.execute("SELECT DISTINCT source_uri FROM passages ORDER BY source_uri")]
+    assert found == [r["file"] for r in results] == [(docs / name).resolve().as_posix() for name in stored]
+
+
+# --- a file that is not text (#436) ---
+
+_WORD_FILE = b"PK\x03\x04\x14\x00\x00\x00\x08\x00 word/document.xml"
+
+
+@pytest.mark.parametrize("content", [_WORD_FILE, "A note.".encode("utf-16")], ids=["binary", "utf-16"])
+def test_a_file_that_is_not_text_is_refused(kb_conn, stub_document_embedder, tmp_path, content):
+    path = tmp_path / "report.docx"
+    path.write_bytes(content)
+
+    with pytest.raises(NotTextError, match=r"report\.docx is not UTF-8 text"):
+        ingest_file(kb_conn, path)
+
+    assert kb_conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+
+
+def test_a_file_that_is_not_text_does_not_stop_its_directory(kb_conn, stub_document_embedder, tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.txt").write_bytes(_WORD_FILE)
+    (tmp_path / "docs" / "b.txt").write_text("A note.")
+
+    refused, stored = ingest_directory(kb_conn, tmp_path / "docs")
+
+    assert "a.txt is not UTF-8 text" in refused["error"]
+    assert (stored["chunks_added"], "error" in stored) == (1, False)
 
 
 # --- the sessions a document was ingested in (#139) ---

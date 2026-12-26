@@ -67,8 +67,9 @@ Ingest a file or directory into the research index.
 
 Uses content-hash deduplication -- unchanged chunks are skipped. A file is stored in one transaction: one that fails
 stores nothing of itself, and a directory ingest stops at the first such file, keeping the files stored before it.
-A PDF the parser cannot read, or that breaks its memory or time limit, does not stop the directory: it is listed in
-`details` with an `error` and counted in `files_failed`.
+A PDF the parser cannot read, or that breaks its memory or time limit, does not stop the directory, nor does a text
+file that holds NUL bytes (a binary file, or UTF-16): it is listed in `details` with an `error` and counted in
+`files_failed`.
 
 ### reingest
 

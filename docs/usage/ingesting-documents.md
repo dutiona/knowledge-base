@@ -25,6 +25,8 @@ Markdown (`.md`), plain text (`.txt`), Typst (`.typ`), and reStructuredText (`.r
 }
 ```
 
+A file is read as UTF-8 whatever its extension. One that holds NUL bytes near its start, as a Word document, an image or UTF-16 text does, is refused, and nothing of it is stored; convert it to text or PDF first.
+
 ## Text and Markdown Content
 
 Use the `ingest_text` tool to store a document you pass in, without a file: over HTTP it is how a document ingested

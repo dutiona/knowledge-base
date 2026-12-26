@@ -34,7 +34,7 @@ from .migrate import _main_db_path
 from .redact import redact_json, scrub
 from .embed_swap import declared_provider_config, record_truncation, space_embedder
 from .embeddings import Cuts, split_inputs
-from .exceptions import KnowledgeBaseError, NotFoundError, PdfParseError, ValidationError
+from .exceptions import KnowledgeBaseError, NotFoundError, NotTextError, PdfParseError, ValidationError
 from .folder_summaries import drop_summary, update_folder_summary
 from .pdf_parser import parse_pdf
 from .utils import content_hash as _content_hash
@@ -312,6 +312,9 @@ _HASH_READ_CHUNK_BYTES = 8192  # streaming read size when hashing the source fil
 _FILE_HASH_HEX_LEN = 16  # chars of the sha256 hex digest kept for the dir name
 _STEM_MAX_LEN = 64  # max chars of the sanitized file stem kept for the dir name
 
+# How far into a text file a NUL marks it as binary; git reads as many bytes.
+_BINARY_PROBE_CHARS = 8000
+
 # Separator inserted between per-page texts when joining PDF markdown pages.
 _PAGE_SEPARATOR = "\n\n"
 
@@ -375,8 +378,14 @@ def _extract_pdf(path: Path, image_dir: Path) -> tuple[str, dict[int, int]]:
 
 
 def _extract_markdown_text(path: Path) -> str:
-    """Read a markdown/text file as UTF-8, replacing undecodable bytes, and redact it."""
-    return scrub(path.read_text(encoding="utf-8", errors="replace"))
+    """Read a markdown/text file as UTF-8, replacing undecodable bytes, and redact it.
+
+    Raises :class:`NotTextError` for a file with a NUL near its start, git's own test for a binary one (#436).
+    """
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if "\0" in text[:_BINARY_PROBE_CHARS]:
+        raise NotTextError(f"{path} is not UTF-8 text: it holds NUL bytes, as a binary file or UTF-16 text does")
+    return scrub(text)
 
 
 #: A chunk to store: its index in the document, its text, the text's hash and its metadata JSON.
@@ -806,7 +815,7 @@ def ingest_directory(
         if f.is_file() and f.suffix.lower() in extensions:
             try:
                 result = ingest_file(conn, f, session_id=session_id, _skip_folder_summary=True)
-            except PdfParseError as exc:  # the document's own failure: the next file is ingested (#687)
+            except (PdfParseError, NotTextError) as exc:  # the document's own failure: the next file is ingested (#687)
                 logger.warning("%s", exc)
                 source_uri = f.resolve().as_posix()
                 results.append({"file": source_uri, "chunks_added": 0, "chunks_skipped": 0, "error": str(exc)})
