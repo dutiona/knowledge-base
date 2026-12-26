@@ -228,6 +228,20 @@ images extracted from a removed PDF stay unsearchable under the data directory, 
 bytes stay in the database file's free pages, FTS segments and WAL until `knowledge-base-ingest redact --rewrite`,
 which always purges them.
 
+## Moving a Corpus
+
+A file document is stored under its absolute path, so a file ingested again from another folder is a second document.
+When a corpus moves (another folder, another machine), rename the stored names before you ingest from its new place,
+with the server stopped:
+
+```bash
+knowledge-base-ingest rebase-paths /home/alice/papers /srv/papers
+```
+
+`reingest` of a file at its new place then finds its document. The README's
+[Moving the corpus](https://github.com/dutiona/knowledge-base/blob/master/README.md#moving-the-corpus) gives the
+procedure, which tries the move and the way back on a copy first.
+
 ## Chunking Strategy
 
 Two chunking strategies are available for PDFs, selectable via the `configure_chunking` tool:

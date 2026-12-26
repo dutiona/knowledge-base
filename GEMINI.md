@@ -25,6 +25,7 @@ uv sync
 uv run ruff check src/ tests/          # zero warnings
 uv run ruff format --check src/ tests/ # no reformats
 uv run pytest tests/ -q -m "not slow"
+GOLDEN_SNAPSHOT=required uv run pytest tests/memarchbench -q -m slow  # the golden gate (#250): no judged rank moves
 uv sync --all-groups                   # the type-check resolves the optional groups' imports
 uv run basedpyright src/ tests/
 uv run --group docs sphinx-build -W -E -q -b html docs docs/_build  # zero warnings: an orphan page or a broken link fails it
@@ -43,6 +44,11 @@ clean tree (an earlier `uv sync` may already have rewritten a drifted `uv.lock`)
 results in the PR. `.github/workflows/ci.yml` no longer runs, so CI is not relied on and a CI
 status is never evidence.
 
+The golden gate replays 24 judged questions on a pinned snapshot of the corpus store, offline: no model, no network,
+a few seconds. A rank that moves is recorded again and explained in the PR, question by question
+(`docs/reference/retrieval-baseline.md` says how). A machine without the snapshot fails this step, and the PR says so
+instead of passing it (`tests/memarchbench/fixtures/README.md` says where the snapshot is placed).
+
 The image step (#617) builds `HEAD`'s `git archive`, as the deployment builds a tag. A lock that pulls in a package
 without a Linux wheel, or a Containerfile edit, passes every other step and fails only there. It is heavy: a CPU quota
 bounds it to 16 CPUs (rootless podman is delegated only the cpu, memory and pids controllers, so `--cpuset-cpus` fails)
@@ -55,6 +61,7 @@ Source lives in `src/knowledge_base/`. Each module owns its domain:
 
 - `server.py` — FastMCP entry point, tool registration
 - `db.py` — SQLite schema, migrations, batched SQL helpers
+- `documents.py` — document names: moving a store's file names from one folder to another
 - `ingest.py` — ingestion pipeline (PDF via pymupdf4llm, Python via AST, web via trafilatura, fixed-size chunking for the rest)
 - `redact.py` — secret redaction (memory-engine's rules); `redact_store.py` — the `redact` maintenance command
 - `search.py` — hybrid search: FTS5 BM25 + sqlite-vec cosine, merged via RRF (k=60)

@@ -34,6 +34,7 @@ uv sync
 uv run ruff check src/ tests/          # zero warnings
 uv run ruff format --check src/ tests/ # no reformats
 uv run pytest tests/ -q -m "not slow"
+GOLDEN_SNAPSHOT=required uv run pytest tests/memarchbench -q -m slow  # the golden gate (#250): no judged rank moves
 uv sync --all-groups                   # the type-check resolves the optional groups' imports
 uv run basedpyright src/ tests/
 uv run --group docs sphinx-build -W -E -q -b html docs docs/_build  # zero warnings: an orphan page or a broken link fails it
@@ -51,6 +52,11 @@ This list is the merge gate: run every command, in this order, at the PR's final
 clean tree (an earlier `uv sync` may already have rewritten a drifted `uv.lock`), and quote the
 results in the PR. `.github/workflows/ci.yml` no longer runs, so CI is not relied on and a CI
 status is never evidence.
+
+The golden gate replays 24 judged questions on a pinned snapshot of the corpus store, offline: no model, no network,
+a few seconds. A rank that moves is recorded again and explained in the PR, question by question
+(`docs/reference/retrieval-baseline.md` says how). A machine without the snapshot fails this step, and the PR says so
+instead of passing it (`tests/memarchbench/fixtures/README.md` says where the snapshot is placed).
 
 The image step (#617) builds `HEAD`'s `git archive`, as the deployment builds a tag. A lock that pulls in a package
 without a Linux wheel, or a Containerfile edit, passes every other step and fails only there. It is heavy: a CPU quota
@@ -82,6 +88,7 @@ Read these when the task touches the corresponding area:
 | Thread-local DB connections                                     | `src/knowledge_base/_conn.py`             | `docs/design/architecture-overview.md`    |
 | Chunking (text, markdown, Python AST)                           | `src/knowledge_base/chunking.py`          | `docs/usage/ingesting-documents.md`       |
 | Ingestion (PDF, code, markdown)                                 | `src/knowledge_base/ingest.py`            | `docs/usage/ingesting-documents.md`       |
+| Document names (moving a store's file names to another folder)  | `src/knowledge_base/documents.py`         | `docs/usage/ingesting-documents.md`       |
 | Redaction (secrets before storage and embedding)                | `src/knowledge_base/redact.py`            | `docs/usage/ingesting-documents.md`       |
 | Web ingestion (URL, SSRF, browser)                              | `src/knowledge_base/web.py`               | `docs/usage/ingesting-documents.md`       |
 | SSRF floor and pinned client (`egress_client`)                  | `src/knowledge_base/utils.py`             | `docs/usage/ingesting-documents.md`       |
