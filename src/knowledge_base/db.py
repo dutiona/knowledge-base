@@ -1335,7 +1335,7 @@ def _create_base_schema(conn: sqlite3.Connection, embed_dim: int) -> None:
     CREATE INDEX IF NOT EXISTS idx_prediction_errors_unresolved
         ON prediction_errors(detected_at) WHERE resolved_at IS NULL;
 
-    -- Folder summaries (#126): written, but no search reads them
+    -- Folder summaries (#126)
     CREATE TABLE IF NOT EXISTS folder_summaries (
         folder_path TEXT PRIMARY KEY,
         summary TEXT NOT NULL,

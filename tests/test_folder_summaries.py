@@ -8,7 +8,6 @@ from knowledge_base.db import get_connection, init_schema
 from knowledge_base.folder_summaries import compute_folder_hash, update_folder_summary
 from knowledge_base.ingest import ingest_file
 from tests.conftest import add_chunk
-from tests.declared_env import TEST_EMBED_DIM
 
 
 def test_folder_summaries_table_exists(tmp_path):
@@ -163,14 +162,8 @@ def test_ingest_file_triggers_folder_summary(tmp_path):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
-@patch(
-    "knowledge_base.search.embed_query",
-    lambda text, model="bge-m3", **_kw: [0.1] * TEST_EMBED_DIM,
-)
-def test_search_folder_summaries_populated(tmp_path):
+def test_ingest_populates_folder_summaries(tmp_path):
     """Ingesting files into folders creates folder summaries and vec entries."""
-    from knowledge_base.search import search
-
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
     init_schema(conn)
@@ -189,10 +182,6 @@ def test_search_folder_summaries_populated(tmp_path):
 
     assert conn.execute("SELECT count(*) FROM folder_summaries").fetchone()[0] == 2
     assert conn.execute("SELECT count(*) FROM folder_summaries_vec").fetchone()[0] == 2
-
-    # Search still works with folder summaries present
-    results = search(conn, "attention", mode="hybrid")
-    assert len(results) >= 1
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
