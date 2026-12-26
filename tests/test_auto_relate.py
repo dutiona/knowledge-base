@@ -629,3 +629,14 @@ class TestStaleCleanup:
         cites = conn.execute("SELECT count(*) FROM relationships WHERE relation_type = 'cites'").fetchone()[0]
         assert similar == 0
         assert cites == 1  # preserved
+
+
+def test_identical_embeddings_relate_with_confidence_one(conn):
+    """A float32 cosine of two equal vectors can round above 1.0, which add_relationship refuses."""
+    from knowledge_base.auto_relate import auto_relate
+
+    first, _ = _paper_with_chunks(conn, "A", "/a.pdf", [[0.2, 0.5]])
+    _paper_with_chunks(conn, "B", "/b.pdf", [[0.2, 0.5]])
+
+    assert auto_relate(conn, first)["relationships_created"] == 1
+    assert conn.execute("SELECT confidence FROM relationships").fetchone()[0] == 1.0

@@ -146,7 +146,7 @@ def auto_relate(
         evidence_chunk_id = best_s_cid
 
         # Upsert: creates new edge or updates confidence/evidence on re-run
-        confidence = avg_score
+        confidence = min(avg_score, 1.0)  # a float32 cosine can round above it
         add_relationship(conn, lo, hi, "similar", confidence, evidence_chunk_id)
         created += 1
 
