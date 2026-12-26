@@ -2,7 +2,8 @@
 
 This page describes what is built. Why knowledge has a store of its own, apart from an agent's memory, is argued in
 [The Missing Knowledge Layer in Cognitive Architectures for AI Agents](https://dutiona.github.io/papers/missing-knowledge-layer/):
-knowledge, memory, wisdom and intelligence each persist in their own way, and this project is the knowledge layer.
+knowledge, memory and wisdom each persist in their own way, while intelligence, the model at work, keeps nothing. This
+project is the knowledge layer.
 
 ## High-Level Architecture
 
