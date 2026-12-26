@@ -172,8 +172,7 @@ connects to the address it checked. Endpoints the operator's environment declare
   fallbacks behind an unchanged first URL needs only a restart. Every process that opens the store (the server, each
   `knowledge-base-ingest` run or timer, a stdio session) must carry the same declaration.
 - **Removing a document** (server stopped): `knowledge-base-ingest remove <source_uri>` deletes a URL or content
-  document, or a file document whose file is gone, with its chunks and every reference to them. A passage is stored once, under the first document that held it, so a later
-  document that repeated it loses it too. See
+  document, or a file document whose file is gone, with its passages and every reference to them; a passage that another document holds stays. See
   [Removing a Document](docs/usage/ingesting-documents.md#removing-a-document).
 - **Redacting rows stored before redaction existed** (server stopped): `knowledge-base-ingest redact` reports them
   (exit 1 if any, never printing the text), `knowledge-base-ingest redact --rewrite` redacts them, re-embeds and
@@ -378,7 +377,7 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | Tool                     | Description                                                                       |
 | ------------------------ | --------------------------------------------------------------------------------- |
 | `ingest`                 | Ingest a local file (PDF, markdown, code)                                         |
-| `reingest`               | Re-ingest a previously ingested file (deletes old chunks, preserves FK integrity) |
+| `reingest`               | Re-ingest a previously ingested file (replaces the passages that changed)        |
 | `ingest_url`             | Fetch and ingest a web page via trafilatura (with SSRF protection)                |
 | `ingest_text`            | Ingest a text or markdown document passed in, as `content://<machine>/<name>`      |
 | `configure_chunking`     | Configure chunking strategy parameters                                            |
@@ -480,7 +479,8 @@ the location with (highest precedence first) the `--db-path` CLI flag, the
 `KNOWLEDGE_BASE_DB` environment variable, or fall back to the default — the MCP server
 reads `KNOWLEDGE_BASE_DB`. Key tables:
 
-- `chunks` — document content with content-hash deduplication
+- `chunks` — the passages, each stored once by content hash
+- `chunk_occurrences` — the documents that hold each passage, and where (schema v7); the view `passages` joins the two
 - `chunks_fts` — FTS5 full-text index (auto-synced via triggers)
 - `chunks_vec` — sqlite-vec vector index
 - `papers` / `papers_fts` — paper metadata with full-text search
@@ -492,7 +492,7 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
 - `embed_refusals` — the chunks each space's embedder answered with no usable vector (schema v3)
 - `embed_truncations` — the chunks each space stored cut to fit `max_input_tokens` (schema v4)
 - `folder_summary_truncations` — the folder summaries whose vector was cut to fit `max_input_tokens` (schema v5)
-- `chunk_sessions` — N:M ingestion session tracking
+- `document_sessions` — the sessions each document was ingested in (schema v7)
 - `folder_summaries` / `folder_summaries_vec` — folder-level semantic embeddings
 - `prediction_errors` — stale result detection
 - `query_log` — every search, and the verdict given on it (schema v6)
@@ -537,7 +537,7 @@ database and checked at every start (see [Configuration](#configuration)).
 | `llm_provider`   | `ollama`      | LLM provider: `ollama` (native API) or `openai_compat` (OpenAI-compatible) |
 | `llm_model`      | `qwen3.5:27b` | Model name passed to the provider                                          |
 | `llm_base_url`   | _(unset)_     | Base URL for `openai_compat` provider (e.g. `http://192.168.1.41:1234`)    |
-| `schema_version` | `6`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
+| `schema_version` | `7`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
 
 ## Limitations
 
