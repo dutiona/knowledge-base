@@ -13,7 +13,7 @@ Part of a [four-layer cognitive architecture](https://dutiona.github.io/papers/m
 - **Map-reduce for long documents** — structured extraction handles documents of any size by splitting into chunks, extracting per-chunk, then merging with entity resolution
 - **Multi-space embeddings** — maintain multiple embedding spaces simultaneously, compare retrieval quality, promote/deprecate spaces without data loss
 - **Dual chunking** — 8K + 32K chunk strategies for fine-grained and broad-context retrieval
-- **Auto-relationship discovery** — similarity-based detection of cross-paper connections
+- **Auto-relationship discovery** — similarity-based detection of cross-paper connections (off by default)
 - **Keyword intent extraction** — pre-filter search queries for better precision
 - **Ingestion session tracking** — co-occurrence signals for retrieval ranking
 - **Configurable LLM backend** — use Ollama natively or any OpenAI-compatible endpoint (e.g. LM Studio, vLLM)

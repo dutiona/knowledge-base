@@ -117,7 +117,8 @@ def promote_embed_space_tool(name: str) -> str:
     try:
         result = promote_space(conn, name)
         result["note"] = (
-            "All 'similar' relationships removed (embedding space changed). Run scan_relationships() to recompute."
+            "All 'similar' relationships removed (embedding space changed). "
+            "scan_relationships() recomputes them where the similarity scan is on; it is off by default."
         )
         return json.dumps(result)
     except ValueError as e:
