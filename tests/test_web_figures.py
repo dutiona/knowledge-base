@@ -137,6 +137,19 @@ def test_an_element_that_fails_keeps_its_figure(page, lost):
     assert (result["figures_extracted"], result["figures_failed"]) == (1, 1)
 
 
+def test_an_unreadable_element_list_keeps_the_stored_elements(page):
+    """Unknown is not none (#410)."""
+    page.answers = {600: "canvas"}
+    page.render(elements=(600,))
+    page.ingest()
+
+    page.render()
+    page.rendered["element_captures"] = None
+    page.ingest()
+
+    assert page.figures() == ["canvas"]
+
+
 def test_a_page_rendered_since_loses_the_inline_images_it_no_longer_has(page):
     """A page first stored from its HTML, then from a browser's rendering (#275)."""
     page.images = {"a.png": _png(300)}

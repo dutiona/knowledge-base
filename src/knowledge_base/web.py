@@ -1016,7 +1016,9 @@ def ingest_url(
     insert-only, as ``ingest_text`` stores it; its figures are replaced, but one whose new description fails stays and
     is counted in ``figures_failed``.
 
-    Raises ValidationError for a URL that is refused or cannot be fetched.
+    Returns ``url``, ``source_uri``, ``source_type``, ``browser_rendered``, ``figures_extracted``, ``figures_failed``,
+    ``chunks_added`` and ``chunks_skipped``, and ``title`` when a chunk was added. Raises ValidationError for a URL
+    that is refused or cannot be fetched.
     """
     try:
         parsed = urlparse(url)

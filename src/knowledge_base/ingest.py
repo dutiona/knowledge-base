@@ -625,7 +625,9 @@ def ingest_file(
     no longer has stays until :func:`reingest_file`. When every passage was skipped, ``duplicate_of_paper_id`` names
     the paper registered with the same bytes, if there is one.
 
-    Raises ``PdfParseError`` or ``NotTextError`` when the file cannot be read as its type; nothing is then stored.
+    Returns ``file``, ``chunks_added`` and ``chunks_skipped``. Raises ``PdfParseError`` or ``NotTextError`` when the
+    file cannot be read as its type; nothing is then stored. *_skip_folder_summary* leaves the summary to the caller,
+    which updates it once for many files.
     """
     path = path.resolve()
     if source_type is None:
@@ -706,7 +708,8 @@ def reingest_file(
     A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
     are let go (``release_chunks``), and the papers and named entities left without a link are linked to the new ones.
     Extracted figures stay while the file's bytes are the ones its registered paper recorded. Every new passage is
-    embedded before the first write; any failure changes nothing.
+    embedded before the first write; any failure changes nothing. Raises ``NotFoundError`` for a file that is gone or
+    was never ingested, and what ``ingest_file`` raises.
     """
     path = path.resolve()
     source_uri = path.as_posix()

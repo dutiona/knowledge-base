@@ -3314,8 +3314,11 @@ def test_ingest_directory_stores_every_matching_file_at_any_depth(
 
     results = ingest_directory(kb_conn, docs, extensions=extensions)
 
+    files = [(docs / name).resolve() for name in stored]
     found = [r["source_uri"] for r in kb_conn.execute("SELECT DISTINCT source_uri FROM passages ORDER BY source_uri")]
-    assert found == [r["file"] for r in results] == [(docs / name).resolve().as_posix() for name in stored]
+    assert found == [r["file"] for r in results] == [f.as_posix() for f in files]
+    summaries = kb_conn.execute("SELECT folder_path FROM folder_summaries").fetchall()
+    assert {r["folder_path"] for r in summaries} == {f.parent.as_posix() for f in files}
 
 
 # --- a file that is not text (#436) ---
