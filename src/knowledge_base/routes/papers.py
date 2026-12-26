@@ -293,12 +293,18 @@ def scan_relationships(paper_id: int | None = None) -> str:
 
     Compares chunk embeddings and creates 'similar' relationships when cosine
     similarity exceeds the configured threshold. Submits background jobs.
+    Off by default: the answer is then {"status": "disabled"} with the reason, and nothing is submitted.
 
     Args:
         paper_id: Scan this paper only (1×M). If omitted, scan all papers (N×M).
     """
     conn = _get_conn()
+    from ..auto_relate import is_enabled
     from ..jobs import submit_job
+
+    if not is_enabled(conn):
+        reason = "the similarity scan is off: its cutoff is biased; see docs/usage/auto-relationships.md"
+        return json.dumps({"status": "disabled", "reason": reason})
 
     if paper_id is not None:
         job_id = submit_job(conn, paper_id, "auto_relate", {"paper_id": paper_id})

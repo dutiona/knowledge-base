@@ -34,6 +34,15 @@ def _get_paper_embeddings(conn: sqlite3.Connection, paper_id: int) -> list[sqlit
     return []
 
 
+def is_enabled(conn: sqlite3.Connection) -> bool:
+    """Whether the scan may run: only when the config row ``auto_relate_enabled`` says ``true``.
+
+    Off otherwise (#181): its cutoff is on the raw cosine, which is biased, until #494 replaces it.
+    """
+    row = conn.execute("SELECT value FROM config WHERE key = 'auto_relate_enabled'").fetchone()
+    return row is not None and row["value"] == "true"
+
+
 def auto_relate(
     conn: sqlite3.Connection,
     paper_id: int,
@@ -41,7 +50,10 @@ def auto_relate(
     *,
     only_compare_higher: bool = False,
 ) -> dict:
-    """Discover 'similar' relationships by comparing chunk embeddings."""
+    """Discover 'similar' relationships by comparing chunk embeddings; nothing unless :func:`is_enabled`."""
+    if not is_enabled(conn):
+        return {"status": "disabled", "relationships_created": 0}
+
     _TOP_K = 3
 
     # Read thresholds from config

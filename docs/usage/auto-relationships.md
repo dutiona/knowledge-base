@@ -2,6 +2,18 @@
 
 Automatic discovery of `"similar"` relationships between papers via chunk embedding similarity.
 
+> **Off by default.** The threshold below is on the raw cosine of the embeddings, which is biased: unrelated papers can
+> pass it. The scan comes back once the experiments on corrected vectors pass and #494 replaces that threshold. Until
+> then no `similar` relationship is created: a queued job ends with `{"status": "disabled"}`, and `scan_relationships`
+> says so and submits nothing. To run it anyway, add this row to the store's `config` table; without it, or with any
+> other value, the scan is off:
+>
+> ```sql
+> INSERT OR REPLACE INTO config (key, value) VALUES ('auto_relate_enabled', 'true');
+> ```
+>
+> The rest of this page describes the scan when it is on.
+
 ## How It Works
 
 For a given paper, the system:
@@ -69,6 +81,7 @@ Thresholds are stored in the `config` table and tuned for the default `bge-m3` e
 
 | Key                             | Default | Description                                                      |
 | ------------------------------- | ------- | ---------------------------------------------------------------- |
+| `auto_relate_enabled`           | no row  | The scan runs only when this is `true`                           |
 | `auto_relate_propose_threshold` | `0.82`  | Minimum top-3 average cosine similarity to create a relationship |
 | `auto_relate_accept_threshold`  | `0.95`  | Reserved for future `status` column (proposed vs auto-accepted)  |
 
@@ -79,7 +92,7 @@ Two papers are compared on the passages they do not share, so a common footer ne
 ## Stale Relationship Cleanup
 
 - **On reingest:** All `"similar"` relationships for papers linked to the reingested file are deleted, and new `auto_relate` jobs are scheduled automatically.
-- **On re-embed:** All `"similar"` relationships corpus-wide are deleted (the embedding space changed). Run `scan_relationships()` to recompute.
+- **On re-embed:** All `"similar"` relationships corpus-wide are deleted (the embedding space changed). `scan_relationships()` recomputes them.
 - Other relationship types (`cites`, `extends`, etc.) are never affected.
 
 ## Relationship to `suggest_relationships`

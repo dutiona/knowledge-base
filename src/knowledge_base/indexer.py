@@ -76,7 +76,10 @@ def _read_only(args: argparse.Namespace) -> bool:
 
 
 def _require_current_store(db: Path) -> None:
-    """Refuse a store a read-only command would otherwise create, bootstrap or migrate through ``init_schema``."""
+    """Refuse a store the command would otherwise create, bootstrap or migrate through ``init_schema``.
+
+    Only ``ingest``, ``ingest-url`` and ``migrate`` may start a store, and ``migrate`` backs an older one up first.
+    """
     if not db.is_file():
         raise KnowledgeBaseError(f"no database at {db}")
     live, current = _mig.peek_schema_version(db), _mig.CURRENT_SCHEMA_VERSION
@@ -106,17 +109,16 @@ def _print_error(data: object) -> None:
 def cmd_ingest(args: argparse.Namespace) -> None:
     from .ingest import ingest_directory, ingest_file
 
-    conn = _get_conn(args.db)
     p = Path(args.path).expanduser().resolve()
-
     if not p.exists():
         _print_error({"error": f"Path does not exist: {p}"})
         sys.exit(1)
+    if p.is_dir() and args.source_type is not None:
+        _print_error({"error": "--source-type is not supported for directories"})
+        sys.exit(1)
 
+    conn = _get_conn(args.db)
     if p.is_dir():
-        if args.source_type is not None:
-            _print_error({"error": "--source-type is not supported for directories"})
-            sys.exit(1)
         results = ingest_directory(conn, p, session_id=args.session_id)
         total_added = sum(r["chunks_added"] for r in results)
         total_skipped = sum(r["chunks_skipped"] for r in results)
@@ -143,6 +145,7 @@ def cmd_reingest(args: argparse.Namespace) -> None:
     from .ingest import reingest_file
     from .jobs import submit_job
 
+    _require_current_store(args.db)
     conn = _get_conn(args.db)
     p = Path(args.path).expanduser().resolve()
     result = reingest_file(conn, p, args.source_type, session_id=args.session_id)  # refuses a missing file
@@ -184,6 +187,7 @@ def cmd_re_embed(args: argparse.Namespace) -> None:
     """Re-embed to the declared identity (#569): set the new KNOWLEDGE_BASE_EMBED_* first, unit stopped."""
     from .embed_swap import re_embed
 
+    _require_current_store(args.db)
     conn = open_declared_db(args.db, transition="re-embed")
     result = re_embed(conn, batch_size=args.batch_size)
     _print(result, quiet=args.quiet)
@@ -191,6 +195,7 @@ def cmd_re_embed(args: argparse.Namespace) -> None:
 
 def cmd_rebind(args: argparse.Namespace) -> None:
     """Record a moved endpoint, or repair drifted config identity rows (#569); unit stopped."""
+    _require_current_store(args.db)
     open_declared_db(args.db, transition="rebind").close()
     _print({"rebound": str(args.db)}, quiet=args.quiet)
 
@@ -199,12 +204,23 @@ def cmd_remove(args: argparse.Namespace) -> None:
     """Remove one URL, content or gone file's document (#595, #631); the store lock keeps the server stopped."""
     from .ingest import remove_document
 
-    if not args.db.is_file():  # a mistyped path would otherwise be created
-        raise KnowledgeBaseError(f"no database at {args.db}")
+    _require_current_store(args.db)
     conn = get_connection(args.db)  # it embeds nothing: no declaration needed
     try:
-        init_schema(conn)
         result = remove_document(conn, args.source_uri)
+    finally:
+        conn.close()
+    _print(result, quiet=args.quiet)
+
+
+def cmd_rebase_paths(args: argparse.Namespace) -> None:
+    """Move every file name under one folder to another (#724); the store lock keeps the server stopped."""
+    from .documents import rebase_paths
+
+    _require_current_store(args.db)
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        result = rebase_paths(conn, args.old, args.new)
     finally:
         conn.close()
     _print(result, quiet=args.quiet)
@@ -215,7 +231,6 @@ def cmd_status(args: argparse.Namespace) -> None:
 
     _require_current_store(args.db)
     conn = get_connection(args.db)  # read-only report: no declaration needed
-    init_schema(conn)
 
     chunks = conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
     sources = conn.execute("SELECT COUNT(DISTINCT source_uri) AS n FROM chunk_occurrences").fetchone()["n"]
@@ -243,14 +258,9 @@ def cmd_redact(args: argparse.Namespace) -> None:
     """Report stored rows that hold a secret (#592); ``--rewrite`` (server stopped) redacts them."""
     from .redact_store import needs_rewrite, report, rewrite
 
-    if not args.db.is_file():  # a mistyped path would otherwise be created, and reported clean
-        raise KnowledgeBaseError(f"no database at {args.db}")
-    if args.rewrite:
-        conn = open_declared_db(args.db)  # it re-embeds: the declared embedder, as re-embed
-    else:
-        _require_current_store(args.db)
-        conn = get_connection(args.db)  # the report only reads: no declaration needed
-        init_schema(conn)
+    _require_current_store(args.db)
+    # the rewrite re-embeds, so it needs the declared embedder; the report only reads
+    conn = open_declared_db(args.db) if args.rewrite else get_connection(args.db)
     try:
         result = rewrite(conn) if args.rewrite else report(conn)
     finally:
@@ -388,6 +398,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # -- rebase-paths ---------------------------------------------------------
+    p_rebase = sub.add_parser(
+        "rebase-paths",
+        help="Move every file name under one folder to another, and back (server stopped).",
+        description=(
+            "Rename every stored file and folder name that is OLD, or lies under it, to NEW, in one transaction: the "
+            "documents keep their passages, sessions, papers and folder summaries. No file is read or moved, and "
+            "nothing is embedded. It refuses when something is already stored at or under NEW. Swap the arguments to "
+            "go back."
+        ),
+    )
+    p_rebase.add_argument("old", metavar="OLD", help="the absolute path of a folder, or of one file, as stored")
+    p_rebase.add_argument("new", metavar="NEW", help="the absolute path that replaces it")
+
     # -- re-embed -------------------------------------------------------------
     p_embed = sub.add_parser(
         "re-embed",
@@ -465,6 +489,7 @@ def main(argv: list[str] | None = None) -> None:
         "reingest": cmd_reingest,
         "ingest-url": cmd_ingest_url,
         "remove": cmd_remove,
+        "rebase-paths": cmd_rebase_paths,
         "re-embed": cmd_re_embed,
         "rebind": cmd_rebind,
         "status": cmd_status,

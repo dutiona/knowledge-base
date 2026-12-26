@@ -2,10 +2,14 @@
 
 import base64
 import json
+import logging
+import signal
 import subprocess
 import sys
-from io import BytesIO
+from io import BytesIO, StringIO
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from knowledge_base import _omniparser_server
 from knowledge_base._omniparser_server import OmniParserHandler, _MAX_BODY_BYTES
@@ -155,3 +159,42 @@ def test_the_server_stops_when_asked(tmp_path):
     finally:
         server.kill()
         server.wait()
+
+
+class _OneWriterAtATime(StringIO):
+    """A log stream SIGTERM reaches while it writes "Serving on". Like stderr, it refuses a nested write."""
+
+    busy = False
+
+    def write(self, text: str) -> int:
+        if self.busy:
+            raise RuntimeError("reentrant call")
+        self.busy = True
+        try:
+            if "Serving on" in text:
+                signal.raise_signal(signal.SIGTERM)
+            return super().write(text)
+        finally:
+            self.busy = False
+
+
+def test_a_signal_during_a_log_line_still_stops_the_server(tmp_path, monkeypatch):
+    """The interrupted log call swallows an error of the handler's own logging, and with it the stop (#740)."""
+    stream = _OneWriterAtATime()
+    log = logging.StreamHandler(stream)
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setattr(sys, "stdout", StringIO())
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(_omniparser_server, "HTTPServer", MagicMock())
+    monkeypatch.setattr(_omniparser_server, "_omniparser_path", None)
+    monkeypatch.setattr(_omniparser_server.logger, "level", logging.INFO)
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    _omniparser_server.logger.addHandler(log)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            _omniparser_server.main(["--port", "0", "--omniparser-path", str(tmp_path)])
+    finally:
+        _omniparser_server.logger.removeHandler(log)
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    assert stopped.value.code == 0

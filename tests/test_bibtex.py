@@ -174,6 +174,20 @@ def test_sync_bibtex_key_collision_across_entries(tmp_path):
     assert "smith2024a" in content
 
 
+def test_sync_bibtex_a_longer_id_in_the_file_does_not_hide_a_paper(tmp_path):
+    """Paper 1 is new to a file that holds papers 10 to 12 (#297)."""
+    conn = _setup(tmp_path)
+    for n in range(1, 13):
+        register_paper(conn, f"Paper {n}", [f"Author{chr(96 + n)}"], year=2024)
+    bib_path = tmp_path / "refs.bib"
+    sync_bibtex(conn, str(bib_path), paper_ids=[10, 11, 12])
+
+    result = sync_bibtex(conn, str(bib_path), paper_ids=[1, 11])
+
+    assert (result["appended"], result["skipped"]) == (1, 1)
+    assert "title = {Paper 1}" in bib_path.read_text()
+
+
 def test_sync_bibtex_different_paper_same_base_key(tmp_path):
     """Different papers with same surname+year get distinct keys, not skipped."""
     conn = _setup(tmp_path)

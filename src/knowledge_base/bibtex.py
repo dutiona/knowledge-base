@@ -154,6 +154,8 @@ def sync_bibtex(
     p = Path(output_path).expanduser().resolve()
     existing_text = p.read_text(encoding="utf-8") if p.exists() else ""
     file_keys = _extract_bibtex_keys(existing_text)
+    # Old files hold research-index-id markers.
+    file_ids = {int(i) for i in re.findall(r"% (?:knowledge-base|research-index)-id: (\d+)", existing_text)}
 
     rows = _query_papers(conn, paper_ids, title_pattern)
 
@@ -178,12 +180,8 @@ def sync_bibtex(
             new_entries.append(row["bibtex"])
         else:
             # Idempotency: skip if this paper's ID marker is in the file
-            # Accept both old (research-index-id) and new (knowledge-base-id) markers
             paper_id = row["id"]
-            if (
-                f"% knowledge-base-id: {paper_id}" in existing_text
-                or f"% research-index-id: {paper_id}" in existing_text
-            ):
+            if paper_id in file_ids:
                 skipped += 1
                 continue
             paper = {
