@@ -264,7 +264,8 @@ _HOSTILE = {  # the hostile shapes, each a builder of n bytes; the ids are the c
     "interleaved": lambda n: ("me_" + "0" * 32 + " Ab3dE5fG7hI9jK1lM2nO ") * (n // 57),
     "assignment-run": lambda n: "password=" * (n // 9),
     "open-quotes": lambda n: 'password="' * (n // 10),
-    "escape-run": lambda n: 'password="' + "\\" * n + "x",
+    # The opening escapes set how far the closing quote is looked for, over a run that never closes (#720).
+    "escape-run": lambda n: "password=" + "\\" * (n // 2) + '"' + "\\" * (n // 2) + "x",
     "one-long-name": lambda n: "a-" * (n // 2) + "password: hunter2",
 }
 
