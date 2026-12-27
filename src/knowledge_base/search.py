@@ -29,7 +29,9 @@ class SearchResult:
     """A single hybrid-search hit: a chunk plus its fusion/rerank score and provenance.
 
     ``source_uri``, ``source_type`` and ``chunk_index`` are those of the first document holding the chunk that passes
-    the filters; ``also_in`` names the others that hold it.
+    the filters; ``also_in`` names the others that hold it. ``revision`` counts for the cited document only, and
+    ``ingested_at`` is when its row was stored. ``observed_at``, the last time an ingest found the document's current
+    text, is None when the cited passage is not part of it. Times are in UTC.
     """
 
     chunk_id: int
@@ -39,7 +41,14 @@ class SearchResult:
     chunk_index: int
     score: float
     match_type: str  # 'fts', 'vec', 'hybrid', 'reranked'
+    revision: int
+    ingested_at: str
+    observed_at: str | None
     also_in: list[str] = field(default_factory=list)
+
+    @property
+    def superseded(self) -> bool:
+        return self.observed_at is None
 
 
 @dataclass
@@ -91,6 +100,14 @@ def _eligibility(
     return " AND ".join(condition for condition, _ in given), [value for _, value in given]
 
 
+#: That a row of ``chunk_occurrences`` is in its document's current revision. EXISTS, not (source_uri, revision) IN
+#: (SELECT ...): 12 ms more a search against 1 s on 35,391 rows.
+_IN_HEAD = (
+    "EXISTS (SELECT 1 FROM documents d"
+    " WHERE d.source_uri = chunk_occurrences.source_uri AND d.head = chunk_occurrences.revision)"
+)
+
+
 class KeywordSearchExpired(DeadlineExceeded):
     """The keyword leg did not end by the deadline; the same query would not either, so a retry is not offered."""
 
@@ -134,13 +151,15 @@ def _fts_search(
     source_type: str | None = None,
     chunk_strategy: str | None = None,
     among: Collection[int] | None = None,
+    include_superseded: bool = False,
 ) -> list[tuple[int, float]]:
     """BM25 full-text search. Returns (chunk_id, bm25_score) pairs.
 
-    Only chunks passing *source_type*, *chunk_strategy* and *among* are returned. Raises ``KeywordSearchExpired`` at the
-    enclosing deadline.
+    Only chunks passing *source_type*, *chunk_strategy* and *among* in a document's current revision, or in any with
+    *include_superseded*, are returned. Raises ``KeywordSearchExpired`` at the enclosing deadline.
     """
     condition, params = _eligibility(source_type, chunk_strategy, among)
+    condition = " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD)))
     # EXISTS, not rowid IN (SELECT ...): 8 ms against 5.9 s on a corpus of 35,066 chunks.
     eligible = (
         f" AND EXISTS (SELECT 1 FROM chunk_occurrences WHERE chunk_id = chunks_fts.rowid AND {condition})"  # noqa: S608  # fixed column names
@@ -164,12 +183,15 @@ def _vec_search(
     source_type: str | None = None,
     chunk_strategy: str | None = None,
     among: Collection[int] | None = None,
+    include_superseded: bool = False,
 ) -> list[tuple[int, float]]:
     """Vector similarity search in *table_name*. Returns (chunk_id, distance) pairs.
 
-    Only chunks passing *source_type*, *chunk_strategy* and *among* are returned.
+    Only chunks passing *source_type*, *chunk_strategy* and *among* in a document's current revision, or in any with
+    *include_superseded*, are returned.
     """
     condition, params = _eligibility(source_type, chunk_strategy, among)
+    condition = " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD)))
     # sqlite-vec applies a rowid IN during the KNN, so LIMIT counts eligible rows; a JOIN would filter after the
     # LIMIT. Every vec writer stores rowid = chunk_id, and the subquery binds no id list (no variable limit).
     eligible = f" AND rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE {condition})" if condition else ""  # noqa: S608  # fixed column names
@@ -219,6 +241,7 @@ def search(
     query_embedding: list[float] | None = None,
     query_embedding_identity: Mapping[str, object] | None = None,
     among: Collection[int] | None = None,
+    include_superseded: bool = False,
 ) -> list[SearchResult]:
     """
     Hybrid search over indexed chunks.
@@ -259,6 +282,9 @@ def search(
         query_embedding_identity: The ADR-0015 identity of the embedder that
             made it, which must be the queried space's.
         among: When given, the only chunk ids eligible, in both legs.
+        include_superseded: Also return the passages that only an earlier
+            revision of a document holds. By default a document is searched as
+            it was last ingested.
 
     Returns:
         Up to ``top_k`` SearchResult hits. Without reranking, ordered by
@@ -318,7 +344,7 @@ def search(
         else:
             fts_query = compile_fts_query(query)
         if fts_query:
-            fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy, among)
+            fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy, among, include_superseded)
             trace.fts = [cid for cid, _ in fts_results]
 
     if queried is not None:
@@ -336,7 +362,7 @@ def search(
             if query_embedding is None:
                 raise KnowledgeBaseError("the embedding service returned no usable vector for this query")
         vec_results = _vec_search(
-            conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy, among
+            conn, query_embedding, depth, queried["table_name"], source_type, chunk_strategy, among, include_superseded
         )
         trace.vec = [cid for cid, _ in vec_results]
 
@@ -395,6 +421,15 @@ def search(
     # re-ingest deleted since the legs ran is gone from this fetch; the next ranked candidate takes its place.
     condition, params = _eligibility(source_type, chunk_strategy)
     passing_first = f"({condition}) DESC, " if condition else ""
+    # With history: a passage that a current revision holds is cited as without it. One that none holds is cited by the
+    # first document that held it, at the last of its revisions that did.
+    source, first = "passages", "occurrence_id"
+    if include_superseded:
+        source = "all_passages"
+        first = (
+            "is_head DESC, iif(is_head, occurrence_id, MIN(occurrence_id) OVER (PARTITION BY id, source_uri)),"
+            " revision DESC"
+        )
     results: list[SearchResult] = []
     taken = 0
     while len(results) < top_k and taken < len(ranked):
@@ -402,8 +437,9 @@ def search(
         taken += len(batch)
         rows = _batched_select(
             conn,
-            "SELECT id, content, source_type, source_uri, chunk_index FROM passages"  # noqa: S608  # fixed column names
-            f" WHERE id IN ({{ph}}) ORDER BY {passing_first}occurrence_id",
+            "SELECT id, content, source_type, source_uri, chunk_index, revision, ingested_at,"  # noqa: S608  # fixed column names
+            f" iif(is_head, observed_at, NULL) AS observed_at FROM {source}"
+            f" WHERE id IN ({{ph}}) ORDER BY {passing_first}{first}",
             [cid for cid, _ in batch],
             params,
         )
@@ -413,7 +449,9 @@ def search(
         for cid, score in batch:
             if cid not in holders:
                 continue
-            cited, *others = holders[cid]
+            cited = holders[cid][0]
+            others = dict.fromkeys(row["source_uri"] for row in holders[cid])  # each once, in order
+            del others[cited["source_uri"]]
             results.append(
                 SearchResult(
                     chunk_id=cid,
@@ -423,7 +461,10 @@ def search(
                     chunk_index=cited["chunk_index"],
                     score=score,
                     match_type="reranked" if cid in reranked_ids else match_type,
-                    also_in=[row["source_uri"] for row in others],
+                    revision=cited["revision"],
+                    ingested_at=cited["ingested_at"],
+                    observed_at=cited["observed_at"],
+                    also_in=list(others),
                 )
             )
 

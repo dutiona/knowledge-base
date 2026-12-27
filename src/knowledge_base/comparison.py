@@ -68,7 +68,8 @@ def _compare(
     info_b = get_space(conn, space_b)
 
     results_a, results_b = (
-        search(conn, query, top_k=top_k, mode=mode, space_name=name, among=compared) for name in (space_a, space_b)
+        search(conn, query, top_k=top_k, mode=mode, space_name=name, among=compared, include_superseded=True)
+        for name in (space_a, space_b)
     )
 
     ids_a = [r.chunk_id for r in results_a]

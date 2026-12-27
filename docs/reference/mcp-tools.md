@@ -237,6 +237,7 @@ search did not finish in time; use a shorter query".
 | `rerank`         | `bool`        | no       | `false`    | Enable cross-encoder reranking. Needs the reranker installed on the server; without it, results come back in fused order (`match_type` is not `reranked`). |
 | `query_embedding` | `list[float] \| None` | no | `None`     | The query's vector, computed by a program that ran the queried space's own embedder; searched instead of asking the server's. Never made up. Refused in `fts` mode, for a length that embedder does not return, for a value that is not finite, for a zero vector and, in a space normalized to `l2`, for a norm other than 1. See [When the embedder is down](../usage/searching.md#when-the-embedder-is-down). |
 | `query_embedding_identity` | `dict \| None` | with `query_embedding` | `None` | The ADR-0015 identity of the embedder that made it: `model`, `provider`, `dim`, `matryoshka_base_dim`, `element_type`, `artifact_sha256`, `pooling`, `normalization`, `max_input_tokens`. A field that differs from the queried space's is refused by name; one left out equals only null. |
+| `include_superseded` | `bool`    | no       | `false`    | Also return the text a document held before it changed, marked `superseded: true`. See [Current text and history](../usage/searching.md#current-text-and-history). |
 
 **Returns:** Array of result objects:
 
@@ -250,6 +251,9 @@ search did not finish in time; use a shorter query".
     "chunk_index": 3,
     "score": 0.891234,
     "match_type": "hybrid",
+    "revision": 2,
+    "ingested_at": "2026-12-20 08:31:07",
+    "observed_at": "2026-12-27 21:02:44",
     "also_in": ["/path/to/draft.pdf"]
   }
 ]
@@ -257,6 +261,12 @@ search did not finish in time; use a shorter query".
 
 A passage is returned once, cited by the first document holding it that passes the filters. `also_in` names the other
 documents that hold it, and is absent when there are none. Both filters must hold for one document.
+
+`revision` is the cited document's revision that holds the passage: a number that counts for that document only, and can
+be zero or negative after two names became one. `ingested_at` is when the passage's row was stored: the publication of
+its revision, or a figure's extraction. `observed_at` is the last time an ingest found the document's current text. A
+passage that only earlier revisions hold comes back with `include_superseded` alone: it has `superseded: true` and no
+`observed_at`. All times are in UTC. KB stores no publication date of a document, so none is reported.
 
 `match_type` is one of `fts`, `vec`, or `hybrid`. Hybrid mode combines BM25 and cosine similarity via {term}`Reciprocal Rank Fusion (RRF)`.
 

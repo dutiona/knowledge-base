@@ -51,11 +51,14 @@ def search_index(
     rerank: bool = False,
     query_embedding: Annotated[list[float], FailFast()] | None = None,
     query_embedding_identity: dict[str, str | int | None] | None = None,
+    include_superseded: bool = False,
 ) -> str:
     """Search the knowledge base using hybrid semantic + keyword search.
 
-    A passage is returned once, cited by a document that matches the filters; ``also_in`` names the
-    other documents that hold it, when there are any.
+    A document is searched as it was last ingested. A passage is returned once, cited by a document that
+    matches the filters; ``also_in`` names the other documents that hold it, when there are any.
+    ``revision`` counts for the cited document only; ``ingested_at`` is when that revision was stored and
+    ``observed_at`` the last time its text was found unchanged, not when the document was published.
 
     Args:
         query: Natural language search query. Its words are matched as plain terms:
@@ -75,6 +78,8 @@ def search_index(
         query_embedding: The query's vector, only from a program that ran this space's own embedder, for
             when the server's is down; the error then says how. Never make one up.
         query_embedding_identity: The embedder that made query_embedding, as that error gives it.
+        include_superseded: Also return the text a document held before it changed, marked
+            ``superseded: true``: to cite or compare an earlier version. Default false.
     """
     conn = _get_conn()
     if space_name:
@@ -91,6 +96,7 @@ def search_index(
         top_k=top_k,
         mode=mode,
         keyword_prefilter=keyword_prefilter,
+        include_superseded=include_superseded,
         source_type=source_type,
         chunk_strategy=chunk_strategy,
         rerank=rerank,
@@ -111,6 +117,7 @@ def search_index(
                 trace=trace,
                 query_embedding=query_embedding,
                 query_embedding_identity=query_embedding_identity,
+                include_superseded=include_superseded,
             )
     except KnowledgeBaseError as e:
         if trace != SearchTrace():  # raised once retrieval had begun; an untouched trace is a refused call
@@ -141,6 +148,9 @@ def search_index(
                 "chunk_index": r.chunk_index,
                 "score": round(r.score, 6),
                 "match_type": r.match_type,
+                "revision": r.revision,
+                "ingested_at": r.ingested_at,
+                **({"superseded": True} if r.superseded else {"observed_at": r.observed_at}),
                 **({"also_in": r.also_in} if r.also_in else {}),
             }
             for r in results

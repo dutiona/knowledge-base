@@ -38,6 +38,9 @@ def _make_result(
         chunk_index=0,
         score=score,
         match_type=match_type,
+        revision=1,
+        ingested_at="2026-01-01 00:00:00",
+        observed_at="2026-01-01 00:00:00",
     )
 
 

@@ -567,6 +567,81 @@ def test_a_name_with_figures_alone_takes_the_others_current_text(store):
     assert _revisions(store, NOTE) == [(0, "web", SHARED), (1, "web", LATER), (1, "figure", "a figure")]
 
 
+# --- search serves the head, and history on request --------------------------------
+
+EVERY_MODE = pytest.mark.parametrize("mode", ["fts", "vec", "hybrid"])
+STRONGER = "Opening, opening, opening: the opening of an opening."  # beats SHARED for the word in every keyword leg
+
+
+@EVERY_MODE
+@pytest.mark.usefixtures("query_vector")
+def test_a_superseded_passage_is_not_returned_and_takes_no_slot(store, mode):
+    ingest_text(store, STRONGER, source_uri=PAGE, source_type="web")
+    ingest_text(store, OWN + " No opening here.", source_uri=NOTE, source_type="markdown")
+    add_revision(store, PAGE, SHARED, source_type="web")
+
+    hits = search(store, "opening", mode=mode, top_k=2)
+
+    assert {h.content for h in hits} == {SHARED, OWN + " No opening here."}
+    assert [h.revision for h in hits if h.source_uri == PAGE] == [2]
+    assert not any(h.superseded for h in hits)
+    assert STRONGER not in {h.content for h in search(store, "opening", mode=mode, source_type="web")}
+
+
+@EVERY_MODE
+@pytest.mark.usefixtures("query_vector")
+def test_a_passage_superseded_in_one_document_cites_the_other(store, mode):
+    """The first document that held it has moved on: only the one that still says it is cited, and named."""
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+    add_revision(store, PAGE, LATER, source_type="web")
+
+    (hit,) = (h for h in search(store, "opening", mode=mode) if h.content == SHARED)
+    assert (hit.source_uri, hit.also_in, hit.revision) == (NOTE, [], 1)
+
+    (hit,) = (h for h in search(store, "opening", mode=mode, include_superseded=True) if h.content == SHARED)
+    assert (hit.source_uri, hit.also_in, hit.revision, hit.superseded) == (NOTE, [PAGE], 1, False)
+
+
+@EVERY_MODE
+@pytest.mark.usefixtures("query_vector")
+def test_history_returns_both_texts_and_says_which_is_which(store, mode):
+    from knowledge_base.routes.search import search_index
+
+    ingest_text(store, STRONGER, source_uri=PAGE, source_type="web")
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-01-01 00:00:00'")
+    add_revision(store, PAGE, SHARED, source_type="web")
+    store.execute("UPDATE documents SET observed_at = '2026-03-01 00:00:00'")
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-02-01 00:00:00' WHERE revision = 2")
+    store.commit()
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=store):
+        now, history = (
+            {hit["content"]: hit for hit in json.loads(search_index("opening", mode=mode, include_superseded=asked))}
+            for asked in (False, True)
+        )
+
+    current = {"revision": 2, "ingested_at": "2026-02-01 00:00:00", "observed_at": "2026-03-01 00:00:00"}
+    earlier = {"revision": 1, "ingested_at": "2026-01-01 00:00:00", "superseded": True}
+    reported = ("revision", "ingested_at", "observed_at", "superseded")
+    assert set(now) == {SHARED} and set(history) == {SHARED, STRONGER}
+    for hit, expected in ((now[SHARED], current), (history[SHARED], current), (history[STRONGER], earlier)):
+        assert {key: hit[key] for key in reported if key in hit} == expected
+    assert [r[0] for r in store.execute("SELECT include_superseded FROM query_log ORDER BY id")] == [0, 1]
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_history_names_each_other_document_once(store):
+    """The passage is in no current revision: the first document that held it is cited, at the last that did."""
+    for uri in (PAGE, NOTE):
+        ingest_text(store, SHARED, source_uri=uri, source_type="markdown")
+        add_revision(store, uri, SHARED, OWN)
+        add_revision(store, uri, LATER)
+
+    (hit,) = (h for h in search(store, "opening", mode="fts", include_superseded=True) if h.content == SHARED)
+    assert (hit.source_uri, hit.revision, hit.superseded, hit.also_in) == (PAGE, 2, True, [NOTE])
+
+
 # --- every other reader, and moves ------------------------------------------------
 
 

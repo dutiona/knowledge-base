@@ -189,7 +189,28 @@ Each result contains:
 | `chunk_index` | Position within the source (0-based for text; 1,000,000+ for figures)             |
 | `score`       | Fused score; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
 | `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`       |
+| `revision`    | The cited document's revision that holds the chunk                                |
+| `ingested_at` | When that revision was stored, in UTC                                             |
+| `observed_at` | The last time an ingest found the document's current text; absent when superseded |
+| `superseded`  | `true` when no longer part of what the cited document says; absent otherwise      |
 | `also_in`     | The other documents that hold the chunk; absent when there are none               |
+
+## Current Text and History
+
+A document is searched as it was last ingested. When its text changes, the new text is its current
+[revision](ingesting-documents.md#revisions), and the passages it no longer has leave the results, however well they match.
+To cite or compare what it said before, ask for them:
+
+```json
+{ "name": "search_index", "arguments": { "query": "arguments of the export call", "include_superseded": true } }
+```
+
+A passage of an earlier revision then comes back with `superseded: true`, and every hit names its `revision` and when it
+was stored ([fields](../reference/mcp-tools.md#search_index)). A passage that some document still holds is cited by that
+document, as without the option, and `also_in` also names those that held it before.
+
+A filter on `chunk_strategy` finds a PDF under the strategy of its current revision: after a PDF is ingested under the other
+one, its first passages are history.
 
 ## Search Deadline
 
@@ -309,6 +330,7 @@ another write holds the database, the search is served all the same and the serv
 | `fts_chunk_ids` is NULL in `hybrid` or `fts` mode, without a `failure` | The query was blank, or `keyword_prefilter` stripped every word |
 | The answering chunk is in a leg's candidates, not in `result_chunk_ids` | It was found, then ranked out (`reranked` 0: the reranker had failed) |
 | A filter is set, and the answering chunk has another value | The filter removed it |
+| The answering chunk is in no document's current revision, and `include_superseded` is 0 | Its document changed since: only history holds it |
 | The answering chunk is newer than the row, or no chunk answers | The document was not there |
 | None of these | A true miss: the chunk was there, and neither leg returned it |
 
