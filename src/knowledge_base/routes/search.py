@@ -199,7 +199,6 @@ def status() -> str:
             "papers": stats["papers"],
             "conclusions": stats["conclusions"],
             "relationships": stats["relationships"],
-            "folder_summaries": stats["folder_summaries"],
             "methods": stats["methods"],
             "datasets": stats["datasets"],
             "metrics": stats["metrics"],

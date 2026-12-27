@@ -14,22 +14,17 @@ from .exceptions import OutsideCorpusError, ValidationError
 from .settings import CORPUS_ROOT_VAR, corpus_root
 from .utils import without_userinfo
 
-__all__ = ["IS_FILE", "NAME_COLUMNS", "document_name", "document_path", "naming_folder", "rebase_paths"]
+__all__ = ["NAME_COLUMNS", "document_name", "document_path", "naming_folder", "rebase_paths"]
 
 _CORPUS = "corpus:/"
 _IS_CORPUS_FILE = f"source_uri GLOB '{_CORPUS}*'"
 _IS_ABSOLUTE_FILE = "source_uri GLOB '/*'"  # GLOB, not LIKE: it reads the index on source_uri
-#: The SQL condition for a ``source_uri`` that names a file.
-IS_FILE = f"({_IS_ABSOLUTE_FILE} OR {_IS_CORPUS_FILE})"
 
-#: Every (table, column) that holds the name of a file or of a folder.
+#: Every (table, column) that holds the name of a file.
 NAME_COLUMNS: tuple[tuple[str, str], ...] = (
     ("chunk_occurrences", "source_uri"),
     ("document_sessions", "source_uri"),
     ("paper_paths", "path"),
-    ("folder_summaries", "folder_path"),
-    ("folder_summaries_vec", "folder_path"),
-    ("folder_summary_truncations", "folder_path"),
 )
 
 # A name that is a folder's own or lies under it; :folder ends with "/". substr, not LIKE, which ignores case and
@@ -137,7 +132,6 @@ def _names_a_file(conn: sqlite3.Connection, name: str) -> bool:
     return any(
         conn.execute(f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (name,)).fetchone()  # noqa: S608  # literal names
         for table, column in NAME_COLUMNS
-        if column != "folder_path"
     )
 
 
@@ -163,9 +157,8 @@ def rebase_paths(conn: sqlite3.Connection, old: str, new: str) -> dict[str, int]
     """Move every name that is *old* or lies under it to *new*, in one transaction, and commit it.
 
     Each is an absolute path or a ``corpus:/`` name, of a folder or of one file, and neither is looked up on disk.
-    Returns how many ``documents``, ``papers`` and ``folders`` moved. A move between absolute and ``corpus:/`` names
-    also returns ``papers_left`` and ``folders_left``: the papers' paths and the folder summaries outside *old* that
-    keep a name of another kind than *new*.
+    Returns how many ``documents`` and ``papers`` moved. A move between absolute and ``corpus:/`` names also returns
+    ``papers_left``: the papers' paths outside *old* that keep a name of another kind than *new*.
 
     Raises ``ValidationError`` before the first write when a move cannot be made, would leave the store with both kinds
     of file names, or could not be undone by the same call with its arguments swapped. Any failure changes nothing.
@@ -179,7 +172,6 @@ def rebase_paths(conn: sqlite3.Connection, old: str, new: str) -> dict[str, int]
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute("PRAGMA defer_foreign_keys = ON")  # a folder's cut record refers to its summary by name
         if _first_name_under(conn, old) is None:
             raise ValidationError(f"no name is stored at or under {old}")
         if new in ("", "corpus:") and _names_a_file(conn, old):
@@ -194,20 +186,14 @@ def rebase_paths(conn: sqlite3.Connection, old: str, new: str) -> dict[str, int]
                     f"{left} file documents lie outside {old or '/'} and would keep another kind of name: remove them, "
                     "or move them under it first"
                 )
-        moved = (
-            ("documents", "chunk_occurrences", "source_uri", "source_uri"),
-            ("papers", "paper_paths", "path", "paper_id"),
-            ("folders", "folder_summaries", "folder_path", "folder_path"),
-        )
+        a_document, a_paper = _AT_OR_UNDER.format(column="source_uri"), _AT_OR_UNDER.format(column="path")
         counts = {
-            kind: _count(conn, table, counted, _AT_OR_UNDER.format(column=column), old)
-            for kind, table, column, counted in moved
+            "documents": _count(conn, "chunk_occurrences", "source_uri", a_document, old),
+            "papers": _count(conn, "paper_paths", "paper_id", a_paper, old),
         }
         if was != becomes:
-            for kind, table, column, _ in moved[1:]:
-                other = becomes.replace("source_uri", f"{column} || '/'")
-                stays = f"NOT {_AT_OR_UNDER.format(column=column)} AND NOT {other}"
-                counts[f"{kind}_left"] = _count(conn, table, column, stays, old)
+            stays = f"NOT {a_paper} AND NOT {becomes.replace('source_uri', 'path')}"
+            counts["papers_left"] = _count(conn, "paper_paths", "path", stays, old)
         for table, column in NAME_COLUMNS:
             conn.execute(
                 f"UPDATE {table} SET {column} = :new || substr({column}, length(:old) + 1)"  # noqa: S608  # literal names

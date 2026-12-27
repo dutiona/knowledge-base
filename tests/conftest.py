@@ -376,8 +376,8 @@ def stub_document_embedder() -> Iterator[StubEmbedder]:
     """The provider every embedding resolves in this test; the fixture is the list of texts it received.
 
     It is registered where providers are built (``embeddings._build_provider``, with an empty cache), so ingest,
-    folder summaries, backfills, promotions, the redact rewrite and any query ``stub_embedder`` does not answer reach
-    it. It counts no tokens: input-limit tests use ``bounded_embedder`` (``tests/test_embed_limits.py``) instead.
+    backfills, the redact rewrite and any query ``stub_embedder`` does not answer reach it. It counts no tokens:
+    input-limit tests use ``bounded_embedder`` (``tests/test_embed_limits.py``) instead.
     """
     with fake_embedding_provider() as fake:
         yield fake

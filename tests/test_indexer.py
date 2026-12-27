@@ -992,7 +992,6 @@ def test_remove_a_deleted_files_document(tmp_path, capsys, stub_document_embedde
     conn.execute("INSERT INTO paper_paths (paper_id, path) VALUES (?, ?)", (paper, uri))
     conclusion = record_conclusion(conn, "claim", source_chunk_ids=[gone, other])["conclusion_id"]
     conn.commit()
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 1
     conn.close()
     doc.unlink()
 
@@ -1009,8 +1008,6 @@ def test_remove_a_deleted_files_document(tmp_path, capsys, stub_document_embedde
     assert conn.execute("SELECT abstract_chunk_id FROM papers WHERE id = ?", (paper,)).fetchone()[0] is None
     cited = conn.execute("SELECT source_chunk_ids FROM conclusions WHERE id = ?", (conclusion,)).fetchone()[0]
     assert json.loads(cited) == [other]
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 0
     assert conn.execute("SELECT path FROM paper_paths WHERE paper_id = ?", (paper,)).fetchone()[0] == uri
 
 
@@ -1080,7 +1077,7 @@ def test_rebase_paths_moves_the_names_and_reingest_finds_the_document(tmp_path, 
 
     main(["--db", str(db), "rebase-paths", old.as_posix(), new.as_posix()])
 
-    assert json.loads(capsys.readouterr().out) == {"documents": 1, "papers": 0, "folders": 1}
+    assert json.loads(capsys.readouterr().out) == {"documents": 1, "papers": 0}
     main(["--db", str(db), "reingest", str(new / "notes.md")])
     assert json.loads(capsys.readouterr().out) == {
         "file": (new / "notes.md").as_posix(),
@@ -1163,7 +1160,7 @@ def test_rebase_paths_to_portable_names_lets_a_moved_corpus_be_reingested(
     main(["--db", str(db), "rebase-paths", folder.as_posix(), "corpus:/"])
 
     moved = json.loads(capsys.readouterr().out)
-    assert (moved["documents"], moved["papers_left"], moved["folders_left"]) == (1, 0, 0)
+    assert moved == {"documents": 1, "papers": 0, "papers_left": 0}
     assert _exit_of(["--db", str(db), "reingest", str(doc)]) == 1
     assert "KNOWLEDGE_BASE_CORPUS_ROOT" in json.loads(capsys.readouterr().err)["error"]
 

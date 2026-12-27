@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 import os
-import posixpath
 import re
 import shutil
 import sqlite3
@@ -46,20 +45,11 @@ from .exceptions import (
     PdfParseError,
     ValidationError,
 )
-from .folder_summaries import drop_summary, update_folder_summary
 from .pdf_parser import parse_pdf
 from .utils import content_hash as _content_hash
 from .utils import without_userinfo
 
 logger = logging.getLogger(__name__)
-
-
-def _update_folder_summary_safe(conn: sqlite3.Connection, folder: str) -> None:
-    """Update *folder*'s summary, swallowing errors."""
-    try:
-        update_folder_summary(conn, folder)
-    except Exception:
-        logger.warning("Failed to update folder summary for %s", folder, exc_info=True)
 
 
 __all__ = [
@@ -640,19 +630,17 @@ def ingest_file(
     path: Path,
     source_type: str | None = None,
     session_id: str | None = None,
-    _skip_folder_summary: bool = False,
 ) -> dict:
-    """Store the file at *path* as one document, in one transaction, and update its folder's summary.
+    """Store the file at *path* as one document, in one transaction.
 
     *source_type* is the extension's unless given. Insert-only: a passage already stored is skipped, and one the file
     no longer has stays until :func:`reingest_file`. When every passage was skipped, ``duplicate_of_paper_id`` names
     the paper registered with the same bytes, if there is one.
 
     Returns ``file``, the document's name (``documents.document_name``, which may refuse the file), ``chunks_added`` and
-    ``chunks_skipped``, and for a PDF ``passages`` and ``damaged_passages``: the
-    file's distinct text passages, and those of them that hold a damaged character. Raises ``PdfParseError`` or
-    ``NotTextError`` when the file cannot be read as its type; nothing is then stored. *_skip_folder_summary* leaves the
-    summary to the caller, which updates it once for many files.
+    ``chunks_skipped``, and for a PDF ``passages`` and ``damaged_passages``: the file's distinct text passages, and
+    those of them that hold a damaged character. Raises ``PdfParseError`` or ``NotTextError`` when the file cannot be
+    read as its type; nothing is then stored.
     """
     name = document_name(conn, path)  # first: a refused file is not read
     path = path.resolve()
@@ -686,9 +674,6 @@ def ingest_file(
             ).fetchone()
             if existing_paper:
                 result["duplicate_of_paper_id"] = existing_paper["paper_id"]
-
-    if not _skip_folder_summary:
-        _update_folder_summary_safe(conn, posixpath.dirname(name))
 
     return result
 
@@ -803,7 +788,6 @@ def reingest_file(
     except BaseException:
         conn.rollback()
         raise
-    _update_folder_summary_safe(conn, posixpath.dirname(source_uri))
 
     result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
     if source_type == "pdf":
@@ -827,9 +811,9 @@ def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
 
     It lets go of every chunk, a web page's figures included: one that no other document holds is deleted, with its
     vectors in every space and every reference to it, and one that another document holds stays (#611). A file document
-    is removed only once its file is gone (deleted or moved), with its folder's summary, which the folder's next ingest
-    rebuilds; while the file exists it is refused, since ``reingest`` replaces it. Without a declared corpus folder a
-    ``corpus:/`` document is refused too, since nothing can tell. The name is taken as it is stored.
+    is removed only once its file is gone (deleted or moved); while the file exists it is refused, since ``reingest``
+    replaces it. Without a declared corpus folder a ``corpus:/`` document is refused too, since nothing can tell. The
+    name is taken as it is stored.
     """
     uri = without_userinfo(source_uri)  # ingest stores a URL without its userinfo
     is_file = not uri.lower().startswith(("http://", "https://", "content://"))
@@ -843,8 +827,6 @@ def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
         raise NotFoundError(f"no document is stored under {uri}")
     try:
         deleted = release_chunks(conn, uri, ids)
-        if is_file:
-            drop_summary(conn, posixpath.dirname(uri))
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -860,11 +842,11 @@ def ingest_directory(
 ) -> list[dict]:
     """Ingest every file under *directory*, at any depth, whose suffix is in *extensions*; one result a file.
 
-    By default those are PDF, Markdown, text, Typst and reStructuredText files, not code. The files share one session,
-    a new one unless *session_id* is given, and each folder's summary is updated once, at the end. A result is
-    ``ingest_file``'s. A file that cannot be read as its type, or that links out of the declared corpus folder, fails
-    alone, its result holding the ``error`` too; any other failure stops the call and keeps the files stored before it.
-    A store whose names disagree with the declared corpus folder is refused before the first file.
+    By default those are PDF, Markdown, text, Typst and reStructuredText files, not code. The files share one session, a
+    new one unless *session_id* is given. A result is ``ingest_file``'s. A file that cannot be read as its type, or that
+    links out of the declared corpus folder, fails alone, its result holding the ``error`` too; any other failure stops
+    the call and keeps the files stored before it. A store whose names disagree with the declared corpus folder is
+    refused before the first file.
     """
     import uuid
 
@@ -874,11 +856,10 @@ def ingest_directory(
         session_id = str(uuid.uuid4())
     naming_folder(conn)
     results = []
-    affected_folders: set[str] = set()
     for f in sorted(directory.rglob("*")):
         if f.is_file() and f.suffix.lower() in extensions:
             try:
-                result = ingest_file(conn, f, session_id=session_id, _skip_folder_summary=True)
+                result = ingest_file(conn, f, session_id=session_id)
             except (PdfParseError, NotTextError, OutsideCorpusError) as exc:
                 # the document's own failure: the next file is ingested (#687)
                 logger.warning("%s", exc)
@@ -887,10 +868,5 @@ def ingest_directory(
                 results.append({"file": name, "chunks_added": 0, "chunks_skipped": 0, "error": str(exc)})
                 continue
             results.append(result)
-            affected_folders.add(posixpath.dirname(result["file"]))
-
-    # Batch-update folder summaries once per affected folder
-    for folder in sorted(affected_folders):
-        _update_folder_summary_safe(conn, folder)
 
     return results

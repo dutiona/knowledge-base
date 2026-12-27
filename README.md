@@ -201,12 +201,11 @@ A store holds one kind of file names. So these are refused before a file is read
 - any file, when a folder is declared and the store still has absolute names: rename the store first, as below.
 
 **Renaming a store.** `knowledge-base-ingest rebase-paths OLD NEW` (server stopped) renames, in one transaction, every stored
-file and folder name that is `OLD` or lies under it, so that it starts with `NEW` instead. Each is an absolute path or a
+file name that is `OLD` or lies under it, so that it starts with `NEW` instead. Each is an absolute path or a
 `corpus:/` name. For a folder, `NEW` is `corpus:/` for portable names, or the new folder for a store that keeps absolute
 names. `OLD` may also be one file's whole name, and `NEW` is then its whole new name. Documents keep their passages,
-sessions, paper paths and folder summaries. No file is read or moved, nothing is embedded, and it prints
-`{"documents": N, "papers": M, "folders": K}`. A move to or from `corpus:/` also prints `papers_left` and `folders_left`:
-the paper paths and folder summaries that lie outside `OLD` and stay as they are.
+sessions and paper paths. No file is read or moved, nothing is embedded, and it prints `{"documents": N, "papers": M}`. A
+move to or from `corpus:/` also prints `papers_left`: the paper paths that lie outside `OLD` and stay as they are.
 
 It refuses, before it writes anything, two names that are equal or one under the other, an `OLD` under which nothing is
 stored, a `NEW` under which something already is, and a move after which some files would have `corpus:/` names and others
@@ -225,8 +224,7 @@ sqlite3 copy.db .dump | sha256sum                             # equals A: every 
 ```
 
 The way back is the same command with its arguments swapped, and it works while nothing is stored under the folder it
-goes back to. Documents ingested under the new name meanwhile move back too. Each folder summary keeps its text and
-vector, and is rebuilt once at the folder's next ingest.
+goes back to. Documents ingested under the new name meanwhile move back too.
 
 **Upgrade every install first.** An install older than v0.2.0-rc.7 does not know `corpus:/` names. It can serve and search a
 renamed store, but run no command of it that works on files there: `ingest` adds absolute names, and `remove` deletes a
@@ -262,6 +260,14 @@ The kernel releases the lock when its holder exits, however it exits, so a kille
 Never delete the lock file: deleting a held one lets a second writer in. The lock holds between processes of one host,
 containers sharing the database's volume included, never across hosts or on a network filesystem.
 
+**Upgrading past the folder summaries** (#723): there is nothing to run, and the schema stays at v7. No search read these
+summaries any more. The first start of the server, or of a command that needs the embedder declared, deletes them. Their
+bytes leave the file with the next `redact --rewrite`, which `redact` asks for when one of them held a secret. Start the
+server once before you rename the store: `rebase-paths` leaves them under their old names, which the `sqlite3 .dump`
+check above would find. Some results lose a key: `status` its `folder_summaries`, `re-embed` its `folders_processed`,
+`rebase-paths` its `folders` and `folders_left`, and `redact --rewrite` its `folders_rebuilt`. The previous release takes
+the store back as it is, and builds a folder's summary again at the folder's next ingest.
+
 **Upgrading to schema v3** (#579, the chunks each space's embedder refused): stop the unit and run
 `knowledge-base-ingest migrate` once; it backs the database up first, adds `embed_refusals` and sets every space's
 `chunk_count` to the vectors it stores. Until then the server exits 78 naming that command. A space holding a chunk an
@@ -276,8 +282,7 @@ Until then the server exits 78 naming that command. Cuts stored before v4 are no
 `chunk_occurrences` and its sessions in `document_sessions`, and drops those columns from `chunks`. Until then the server
 exits 78 naming that command. No chunk id changes and nothing is embedded again. A passage that an older build found in
 several documents still names only the first: ingest the others again to
-[record them](docs/usage/ingesting-documents.md#passages-shared-by-documents). Each folder summary is rebuilt at its
-folder's next ingest.
+[record them](docs/usage/ingesting-documents.md#passages-shared-by-documents).
 
 To roll back, stop the unit, run this on the database with `sqlite3 -bail <knowledge.db>` (without `-bail`, the shell goes
 on after an error and commits the rest), then start the previous build on the same file (for a build on v5, also run the
@@ -345,8 +350,7 @@ answering chunks' content hashes stay valid; the chunk ids mean something only i
 
 **Upgrading to schema v5** (#656, the folder summaries whose vector was cut to fit `KNOWLEDGE_BASE_EMBED_MAX_INPUT_TOKENS`):
 stop the unit and run `knowledge-base-ingest migrate` once; it backs the database up first and adds
-`folder_summary_truncations`. Until then the server exits 78 naming that command. A summary cut before v5 is recorded at
-its folder's next refresh or the next `re-embed`.
+`folder_summary_truncations`, which nothing fills any more (#723). Until then the server exits 78 naming that command.
 
 **Upgrading to schema v2** (the served artifact and each space's query instruction): stop the
 unit and run `knowledge-base-ingest migrate`, which backs the database up first; until then the
@@ -557,9 +561,8 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
 - `embed_spaces` — multiple embedding space configurations
 - `embed_refusals` — the chunks each space's embedder answered with no usable vector (schema v3)
 - `embed_truncations` — the chunks each space stored cut to fit `max_input_tokens` (schema v4)
-- `folder_summary_truncations` — the folder summaries whose vector was cut to fit `max_input_tokens` (schema v5)
 - `document_sessions` — the sessions each document was ingested in (schema v7)
-- `folder_summaries` / `folder_summaries_vec` — folder-level semantic embeddings
+- `folder_summaries` / `folder_summaries_vec` / `folder_summary_truncations` — empty, dropped by the next schema step (#723)
 - `prediction_errors` — stale result detection
 - `query_log` — every search, and the verdict given on it (schema v6)
 - `jobs` — background job tracking

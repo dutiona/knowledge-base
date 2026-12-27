@@ -15,7 +15,6 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from knowledge_base.db import release_chunks
 from tests.conftest import add_chunk
 
 LIMIT = 64
@@ -78,98 +77,6 @@ def conn(bounded_embedder) -> sqlite3.Connection:
     from knowledge_base.db import open_declared_db
 
     return open_declared_db()
-
-
-def test_an_over_length_folder_summary_no_longer_fails_its_batch(conn, bounded_embedder):
-    from knowledge_base.folder_summaries import update_folder_summary
-
-    for i in range(3):  # each file contributes 200 characters of two-character words to the summary
-        add_chunk(conn, "ab " * 100, source_uri=f"/docs/f/file{i}.md", content_hash=f"h{i}")
-    conn.commit()
-    summary_tokens = count(" ".join(f"file{i}.md: " + ("ab " * 100)[:200] for i in range(3)))
-    assert summary_tokens > LIMIT
-
-    assert update_folder_summary(conn, "/docs/f") is True
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 1
-    assert bounded_embedder.refused == 0
-    ((sent,),) = bounded_embedder.inputs
-    assert count(sent) <= LIMIT
-    summary = conn.execute("SELECT summary FROM folder_summaries WHERE folder_path = '/docs/f'").fetchone()[0]
-    assert _folder_truncations(conn) == [("/docs/f", _active_space(conn), count(summary), count(sent))]
-
-
-def _active_space(conn: sqlite3.Connection) -> str:
-    return conn.execute("SELECT name FROM embed_spaces WHERE status = 'active'").fetchone()[0]
-
-
-def _folder_truncations(conn: sqlite3.Connection) -> list[tuple]:
-    return [
-        tuple(r)
-        for r in conn.execute(
-            "SELECT folder_path, space_name, tokens_before, tokens_after FROM folder_summary_truncations"
-            " ORDER BY folder_path"
-        )
-    ]
-
-
-def _empty_folder(conn: sqlite3.Connection) -> None:
-    for chunk_id, uri in conn.execute("SELECT id, source_uri FROM passages").fetchall():
-        release_chunks(conn, uri, [chunk_id])
-
-
-def _folder_of(conn: sqlite3.Connection, n_files: int, words: int) -> None:
-    """*n_files* documents in /docs/f whose first chunks hold *words* two-character words each."""
-    _empty_folder(conn)
-    for i in range(n_files):
-        add_chunk(conn, "ab " * words, source_uri=f"/docs/f/file{i}.md", content_hash=f"h{words}-{i}")
-    conn.commit()
-
-
-def test_a_folder_summary_that_fits_leaves_no_truncation_record(conn, bounded_embedder):
-    from knowledge_base.folder_summaries import update_folder_summary
-
-    _folder_of(conn, 1, 10)
-    assert update_folder_summary(conn, "/docs/f") is True
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 1
-    assert _folder_truncations(conn) == []
-
-
-def test_a_refresh_that_fits_clears_the_folder_truncation_record(conn, bounded_embedder):
-    from knowledge_base.folder_summaries import update_folder_summary
-
-    _folder_of(conn, 3, 100)
-    assert update_folder_summary(conn, "/docs/f") is True
-    assert len(_folder_truncations(conn)) == 1
-
-    _folder_of(conn, 1, 10)
-    assert update_folder_summary(conn, "/docs/f") is True
-    assert _folder_truncations(conn) == []
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries_vec").fetchone()[0] == 1
-
-
-def test_a_dropped_folder_summary_takes_its_truncation_record(conn, bounded_embedder):
-    from knowledge_base.folder_summaries import update_folder_summary
-
-    _folder_of(conn, 3, 100)
-    assert update_folder_summary(conn, "/docs/f") is True
-    _empty_folder(conn)
-    conn.commit()
-    assert update_folder_summary(conn, "/docs/f") is False
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
-    assert _folder_truncations(conn) == []
-
-
-def test_re_embed_records_the_folder_summaries_its_promotion_cuts(conn, bounded_embedder):
-    from knowledge_base.embed_swap import re_embed
-    from knowledge_base.folder_summaries import update_folder_summary
-
-    _folder_of(conn, 3, 100)
-    assert update_folder_summary(conn, "/docs/f") is True
-    (before,) = _folder_truncations(conn)
-
-    result = re_embed(conn)
-
-    assert _folder_truncations(conn) == [(before[0], result["space"], *before[2:])]
 
 
 #: One section of 3 x LIMIT distinct words, under the 1,000 characters every chunker keeps as one chunk.
@@ -538,7 +445,7 @@ def test_a_resumed_rewrite_still_reports_the_cut_its_interrupted_run_stored(conn
         raise KnowledgeBaseError("interrupted after the rows committed")
 
     with monkeypatch.context() as m:
-        m.setattr(redact_store, "_rebuild_summaries", boom)
+        m.setattr(redact_store, "purge_deleted_content", boom)
         with pytest.raises(KnowledgeBaseError):
             redact_store.rewrite(conn, batch_size=1)
 
@@ -638,7 +545,8 @@ def test_reingest_splits_a_chunk_stored_cut(conn, tmp_path, bounded_embedder):
     doc.write_text(SECTION)
     uri = doc.resolve().as_posix()
     cut = add_chunk(conn, SECTION, source_uri=uri)
-    conn.execute("INSERT INTO embed_truncations VALUES (?, ?, 193, 64)", (cut, _active_space(conn)))
+    (active,) = conn.execute("SELECT name FROM embed_spaces WHERE status = 'active'").fetchone()
+    conn.execute("INSERT INTO embed_truncations VALUES (?, ?, 193, 64)", (cut, active))
     conn.commit()
 
     result = reingest_file(conn, doc)

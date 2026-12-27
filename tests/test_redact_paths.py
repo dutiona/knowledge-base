@@ -483,24 +483,6 @@ def test_ingest_url_keeps_its_figures_when_their_write_fails(
     assert _figure_ids(kb_conn) == [old]
 
 
-def test_folder_summary_is_a_fixpoint(kb_conn, stub_document_embedder, tmp_path):
-    """A summary joins file names (kept as identity), 200-character cuts and joined lines: each can make a match."""
-    from tests.conftest import machine_token
-
-    folder = tmp_path / "notes"
-    folder.mkdir()
-    (folder / f"{machine_token('laptop')}.md").write_text("ordinary prose about attention")
-    (folder / "keys.md").write_text("api_key:\n" + "a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6" + "\n")
-    (folder / "cut.md").write_text("word " * 36 + "Ab3dE5fG7hI9jK1lM2nO.txt and more")
-    for f in sorted(folder.iterdir()):
-        ingest.ingest_file(kb_conn, f)
-    summary = kb_conn.execute("SELECT summary FROM folder_summaries").fetchone()["summary"]
-    assert summary == scrub(summary)
-    assert summary in stub_document_embedder and all(t == scrub(t) for t in stub_document_embedder)
-    assert "[REDACTED:machine-token]" in summary and "[REDACTED:hex-secret]" in summary
-    assert "[REDACTED:high-entropy]" in summary
-
-
 #: Every function that inserts a chunk, and the test proving it redacts before it hashes or embeds.
 INSERT_SITES = {
     "ingest._insert_chunks": "test_file_ingest_redacts_markdown_code_and_pdf",
@@ -793,7 +775,6 @@ TEXT_STORES = {
     ("extraction", "entity_mentions"): "test_extracted_text_is_stored_redacted",
     ("extraction", "metrics"): "test_recorded_entities_are_stored_redacted",
     ("extraction", "{table}"): "test_recorded_entities_are_stored_redacted",  # methods, datasets
-    ("folder_summaries", "folder_summaries"): "test_folder_summary_is_a_fixpoint",
     ("ingest", "chunks"): "test_every_chunk_insert_site_is_covered",
     ("ingest", "chunk_occurrences"): "test_a_skipped_passages_metadata_is_redacted",
     ("jobs", "jobs"): "test_a_job_row_is_stored_redacted",
@@ -808,8 +789,6 @@ NOT_TEXT = {
     "embed_refusals",
     "embed_spaces",
     "embed_truncations",
-    "folder_summaries_vec",
-    "folder_summary_truncations",
     "paper_paths",
     "relationships",
     "{tbl}",  # a space's vectors

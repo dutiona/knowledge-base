@@ -14,7 +14,6 @@ from knowledge_base.documents import document_name, document_path
 from knowledge_base.exceptions import NotFoundError, ValidationError
 from knowledge_base.ingest import ingest_directory, ingest_file, reingest_file, remove_document
 from knowledge_base.papers import get_paper_chunks, register_paper, relocate_paper
-from knowledge_base.redact_store import _rebuild_summaries
 from knowledge_base.settings import CORPUS_ROOT_VAR, check_environment
 from knowledge_base.vision import _resolve_paper_context
 from tests.conftest import add_chunk
@@ -111,9 +110,8 @@ def test_a_store_of_corpus_names_needs_the_folder_declared(kb_conn, tmp_path):
 def test_a_store_of_absolute_names_is_renamed_before_the_folder_is_declared(kb_conn, corpus):
     kb_conn.execute("INSERT INTO papers (id, title) VALUES (1, 'P')")
     kb_conn.execute("INSERT INTO paper_paths (paper_id, path, is_primary) VALUES (1, '/srv/p.pdf', TRUE)")
-    kb_conn.execute("INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/srv', 's', 'h')")
     _holds(kb_conn, "corpus:/memory/b.md")
-    # a paper's path or a folder's summary left absolute names no document
+    # a paper's path left absolute names no document
     assert document_name(kb_conn, corpus / "memory" / "a.md") == "corpus:/memory/a.md"
 
     kb_conn.execute("DELETE FROM chunk_occurrences")
@@ -153,10 +151,6 @@ def _documents(conn) -> set[str]:
     return {name for (name,) in conn.execute("SELECT source_uri FROM chunk_occurrences")}
 
 
-def _folders(conn) -> set[str]:
-    return {name for (name,) in conn.execute("SELECT folder_path FROM folder_summaries")}
-
-
 @pytest.fixture
 def ingested(kb_conn, corpus, stub_document_embedder) -> Path:
     """The corpus folder, ingested, with a paper registered on its PDF."""
@@ -181,14 +175,13 @@ def moved(ingested, tmp_path, monkeypatch) -> Path:
 
 
 def test_a_moved_corpus_is_ingested_again_without_a_new_document(kb_conn, moved, stub_document_embedder):
-    held, summaries = _documents(kb_conn), _folders(kb_conn)
-    assert summaries == {"corpus:", "corpus:/memory"}
+    held = _documents(kb_conn)
     stub_document_embedder.clear()
 
     assert [result["chunks_added"] for result in ingest_directory(kb_conn, moved)] == [0, 0, 0]
 
-    assert (_documents(kb_conn), _folders(kb_conn)) == (held, summaries)
-    assert stub_document_embedder == []  # neither a passage nor a folder's summary is new
+    assert _documents(kb_conn) == held
+    assert stub_document_embedder == []
 
 
 def test_a_moved_file_is_reingested_into_its_document(kb_conn, moved):
@@ -255,7 +248,6 @@ def test_a_corpus_file_is_removed_only_once_it_is_known_to_be_gone(kb_conn, move
         reingest_file(kb_conn, moved / "overview.md")
     assert remove_document(kb_conn, name)["chunks_deleted"] == 1
     assert name not in _documents(kb_conn)
-    assert "corpus:" not in _folders(kb_conn)
 
 
 def test_a_paper_is_registered_by_path_or_by_cited_name(kb_conn, ingested, monkeypatch):
@@ -282,14 +274,6 @@ def test_a_paper_relocated_in_the_corpus_takes_its_new_place(kb_conn, moved):
     result = relocate_paper(kb_conn, 1, str(file))
     assert (result["old_path"], result["new_path"]) == (PAPER, "corpus:/sleep/paper.pdf")
     assert _documents(kb_conn) == NAMES - {PAPER} | {"corpus:/sleep/paper.pdf"}
-
-
-def test_the_redaction_rebuilds_the_summaries_of_corpus_folders(kb_conn, ingested):
-    kb_conn.execute("DELETE FROM folder_summaries")
-    kb_conn.execute("DELETE FROM folder_summaries_vec")
-    kb_conn.commit()
-    assert _rebuild_summaries(kb_conn) == 2
-    assert _folders(kb_conn) == {"corpus:", "corpus:/memory"}
 
 
 def test_both_reingest_surfaces_find_the_paper_by_its_name(kb_conn, moved, tmp_path, capsys):

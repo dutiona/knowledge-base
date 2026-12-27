@@ -79,7 +79,7 @@ TAXONOMY=(
 	"type:plan|d4c5f9|Implementation plan (links to PR)"
 	# area: (exactly one per issue, required)
 	"area:ingest|0e8a16|ingest.py, chunking.py, web.py, PDF path"
-	"area:search|1d76db|search.py, keywords.py, reranker.py, folder_summaries, prediction_errors, auto_relate"
+	"area:search|1d76db|search.py, keywords.py, reranker.py, prediction_errors, auto_relate"
 	"area:embeddings|5319e7|embeddings.py, embed_swap.py, quantization"
 	"area:extraction|006b75|extraction.py, llm.py, entity resolution"
 	"area:vision|e36209|vision.py, OmniParser, figures"

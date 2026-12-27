@@ -17,7 +17,6 @@ graph LR
     Server --> Papers["papers.py"]
     Server --> Conclusions["conclusions.py"]
     Server --> EmbedSwap["embed_swap.py"]
-    Server --> FolderSum["folder_summaries.py"]
     Server --> Jobs["jobs.py"]
 
     Ingest --> DB["SQLite<br/>FTS5 + sqlite-vec"]
@@ -27,13 +26,11 @@ graph LR
     Papers --> DB
     Conclusions --> DB
     EmbedSwap --> DB
-    FolderSum --> DB
     Jobs --> DB
 
     Ingest --> Ollama["Ollama<br/>Embedding API"]
     Search --> Ollama
     EmbedSwap --> Ollama
-    FolderSum --> Ollama
     Vision --> Ollama
 
     Extract --> LLM["LLM<br/>Ollama / OpenAI-compat"]
@@ -44,9 +41,9 @@ graph LR
 
 **`server.py`** -- FastMCP entry point. Builds two hubs from the same tool functions: the stdio hub mounts the six `routes/` modules, which register the MCP tools, validate their arguments and serialize their responses; the network hub is built from `NETWORK_TOOLS` alone (`search_index`, `judge_query`, `ingest_text`, `ingest_url`), masks unexpected exceptions, and is what `--http` serves, behind a 4 MiB request-body cap, and only while vision and the browser fallback are off. `main()` takes the store lock (`store_lock.py`), runs the startup gate (the embedding declaration the database must agree with) and then serves stdio, or with `--http` the stateless streamable-HTTP app behind `auth.py`'s gate under uvicorn. Thread-local database connections and the double-checked schema initialization live in `_conn.py`.
 
-**`redact.py`** -- The redaction engine: memory-engine's rule set ported detector for detector (no email rule, private keys first, then the ADR-0020 machine-token shape, links exempt but for their userinfo, machine tokens and private keys); the first, a private key taken as one block, is in `redact_pem.py`, and the last, the value given to a password or token name, is in `redact_assignment.py`. `scrub()` redacts to a fixpoint; every text KB stores as a chunk, embeds or keeps in a folder summary or chunk metadata (its object keys included) passes it first, and so does free text in every other table. `scrub_quoted()` is the same for text that quotes other text, such as a log line. `tests/fixtures/redaction-cases.jsonl`, shared byte for byte with memory-engine, is its contract.
+**`redact.py`** -- The redaction engine: memory-engine's rule set ported detector for detector (no email rule, private keys first, then the ADR-0020 machine-token shape, links exempt but for their userinfo, machine tokens and private keys); the first, a private key taken as one block, is in `redact_pem.py`, and the last, the value given to a password or token name, is in `redact_assignment.py`. `scrub()` redacts to a fixpoint; every text KB stores as a chunk, embeds or keeps in chunk metadata (its object keys included) passes it first, and so does free text in every other table. `scrub_quoted()` is the same for text that quotes other text, such as a log line. `tests/fixtures/redaction-cases.jsonl`, shared byte for byte with memory-engine, is its contract.
 
-**`redact_store.py`** -- `knowledge-base-ingest redact`: the report of stored rows that hold a secret, and `--rewrite`, which redacts them with the database held exclusively, merges rows that become identical, re-embeds, rebuilds folder summaries and purges the old bytes from the file.
+**`redact_store.py`** -- `knowledge-base-ingest redact`: the report of stored rows that hold a secret, and `--rewrite`, which redacts them with the database held exclusively, merges rows that become identical, re-embeds and purges the old bytes from the file.
 
 **`store_lock.py`** -- The store lock (memory-engine ADR-0020 §8): an exclusive `flock` on `<database>.store-lock` that every writing process holds (`knowledge-base` for its life, a writing `knowledge-base-ingest` command for its run), so a database has one writer process. The kernel releases it when its holder dies; read-only commands never take it.
 
@@ -70,9 +67,7 @@ graph LR
 
 **`conclusions.py`** -- Evidence-chained conclusions with supersession. Each conclusion links to source chunk IDs as evidence. Supersession creates a new conclusion and atomically marks the old one, forming traceable chains. Chain traversal walks both backward (predecessors) and forward (successors).
 
-**`folder_summaries.py`** -- Folder-level semantic embeddings. Computes per-folder summaries from the first chunk of each direct-child document, embeds them, and stores them in `folder_summaries` + `folder_summaries_vec`. A content hash from sorted chunk hashes detects staleness — unchanged folders are skipped. A summary cut to fit the embedder's input limit is recorded with its vector in `folder_summary_truncations` (#656). Called automatically after `ingest_file()` and `reingest_file()`. Inspired by NeuroStack's vault-level folder summaries.
-
-**`embed_swap.py`** -- Embedding space lifecycle management. Manages multiple embedding spaces (each with its own sqlite-vec virtual table) via a registry (`embed_spaces`). Supports create, backfill, promote, deprecate, and cleanup operations for zero-downtime model migration, A/B comparison, and rollback. `space_embedder()` is the one path that embeds stored texts (chunks at ingest, backfill and rewrite; folder summaries at refresh and promotion), returning the vectors and the inputs the provider cut to fit. The `re_embed()` convenience wrapper orchestrates the full lifecycle (create -> backfill -> promote) and re-embeds folder summaries. Promotion atomically swaps the active space and syncs the config table.
+**`embed_swap.py`** -- Embedding space lifecycle management. Manages multiple embedding spaces (each with its own sqlite-vec virtual table) via a registry (`embed_spaces`). Supports create, backfill, promote, deprecate, and cleanup operations for zero-downtime model migration, A/B comparison, and rollback. `space_embedder()` is the one path that embeds stored texts (chunks at ingest, backfill and rewrite), returning the vectors and the inputs the provider cut to fit. The `re_embed()` convenience wrapper orchestrates the full lifecycle (create -> backfill -> promote). Promotion atomically swaps the active space and syncs the config table.
 
 **`embeddings.py`** -- Pluggable embedding provider abstraction (ADR-0018). Defines an `EmbeddingProvider` Protocol implemented by `OpenAICompatProvider` (any OpenAI-compatible `/v1/embeddings`), `OllamaProvider` (`/api/embed`) and `ONNXProvider` (local inference via onnxruntime, `ONNX_EMBED_MODEL_PATH`). `get_provider(cfg=ProviderConfig(...))` builds and caches a provider per resolved identity, and no HTTP family is built without an explicit base URL. `embed_query()` (the space's query instruction, then the query text; ADR-0015 §6) dispatches a query through its provider; stored texts go through `embed_swap.space_embedder`. `llama.cpp` is a provider name on the `openai_compat` wire. All providers L2-normalize output vectors.
 
@@ -109,7 +104,6 @@ flowchart TD
     Dedup -->|Yes| Skip["Skip"]
     Dedup -->|No| Embed["Ollama embed"]
     Embed --> Store["INSERT chunks + chunks_vec"]
-    Store --> FolderUp["Update parent folder<br/>summary + embedding"]
 ```
 
 ### Search

@@ -36,6 +36,8 @@ omniparser-server = "knowledge_base._omniparser_server:main"
 markers = [
     "slow: marks tests as slow (run with -m slow)",
 ]
+# Kept until the run ends, the folders of the whole suite fill about 4 GB; a failed test keeps its own.
+tmp_path_retention_policy = "failed"
 
 [tool.uv]
 # Security floors for transitive deps flagged by super-qa #439 (infra/supply-chain-cves).

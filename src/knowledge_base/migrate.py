@@ -129,8 +129,7 @@ def add_v4_embed_truncations(conn: sqlite3.Connection) -> None:
 def add_v5_folder_summary_truncations(conn: sqlite3.Connection) -> None:
     """v5 (#656): the folder summaries whose vector was cut to fit ``max_input_tokens``, with counts; commits nothing.
 
-    Folder vectors exist only for the active space, one per folder, so a record is keyed by its folder: a refresh
-    rewrites or deletes it with the vector, a promotion replaces them all, and it leaves with its summary or its space.
+    Nothing writes one since #723; the table stays until the next schema step drops it.
     """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS folder_summary_truncations ("

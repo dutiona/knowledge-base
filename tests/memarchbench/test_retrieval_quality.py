@@ -13,7 +13,7 @@ import posixpath
 
 import pytest
 
-from knowledge_base.documents import IS_FILE, rebase_paths
+from knowledge_base.documents import rebase_paths
 from tests.memarchbench import golden, replay
 
 pytestmark = pytest.mark.slow
@@ -76,7 +76,7 @@ def test_the_ranking_is_the_recorded_one(corpus, recorded, http_requests, monkey
 
 def test_portable_names_rank_as_recorded(corpus, recorded):
     """The migration to ``corpus:/`` names, on the real store: every name moves and no rank does (#724)."""
-    every_file = f"SELECT DISTINCT source_uri FROM passages WHERE {IS_FILE}"  # noqa: S608  # literal condition
+    every_file = "SELECT DISTINCT source_uri FROM passages WHERE source_uri GLOB '/*' OR source_uri GLOB 'corpus:/*'"
     files = [name for (name,) in corpus.execute(every_file)]
     folder = posixpath.commonpath([posixpath.dirname(name) for name in files])  # a private path: never printed
 
@@ -84,8 +84,7 @@ def test_portable_names_rank_as_recorded(corpus, recorded):
 
     assert counts["documents"] == len(files)
     assert counts["papers"] > 0
-    assert counts["folders"] > 0
-    assert (counts["papers_left"], counts["folders_left"]) == (0, 0)
+    assert counts["papers_left"] == 0
     names = corpus.execute(every_file).fetchall()
     assert sum(name.startswith("corpus:/") for (name,) in names) == len(files) == len(names)
     ranks = _ranks(replay.run(corpus, golden.load_questions(), golden.load_vectors()))

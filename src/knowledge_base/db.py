@@ -18,6 +18,7 @@ from . import migrate as _migrate  # schema-version framework (#450); read attrs
 from .migrate import SOURCE_TYPE_CHECK
 from .embeddings import default_query_instruction
 from .exceptions import KnowledgeBaseError, ValidationError
+from .redact import scrub
 from .settings import (
     VARIABLES,
     EmbedSettings,
@@ -289,7 +290,6 @@ class IndexStats(TypedDict):
     papers: int
     conclusions: int
     relationships: int
-    folder_summaries: int
     methods: int
     datasets: int
     metrics: int
@@ -320,7 +320,6 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
     paper_count: int = conn.execute("SELECT COUNT(*) as count FROM papers").fetchone()["count"]
     conclusion_count: int = conn.execute("SELECT COUNT(*) as count FROM conclusions").fetchone()["count"]
     relationship_count: int = conn.execute("SELECT COUNT(*) as count FROM relationships").fetchone()["count"]
-    folder_summary_count: int = conn.execute("SELECT COUNT(*) as count FROM folder_summaries").fetchone()["count"]
     method_count: int = conn.execute("SELECT COUNT(*) as count FROM methods").fetchone()["count"]
     dataset_count: int = conn.execute("SELECT COUNT(*) as count FROM datasets").fetchone()["count"]
     metric_count: int = conn.execute("SELECT COUNT(*) as count FROM metrics").fetchone()["count"]
@@ -353,7 +352,6 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
         "papers": paper_count,
         "conclusions": conclusion_count,
         "relationships": relationship_count,
-        "folder_summaries": folder_summary_count,
         "methods": method_count,
         "datasets": dataset_count,
         "metrics": metric_count,
@@ -989,7 +987,7 @@ def _migrate_normalize_source_uri(conn: sqlite3.Connection) -> None:
     """One-time migration: replace backslashes in source_uri and paper_paths.path.
 
     Prior to this fix, ``str(Path(...))`` on Windows produced backslash
-    separators that broke ``posixpath``-based folder-summary LIKE queries.
+    separators that broke ``posixpath``-based folder queries.
     This migration normalises any legacy rows so lookups remain consistent.
     Idempotent — runs a no-op UPDATE when no backslashes are present.
     """
@@ -1335,7 +1333,7 @@ def _create_base_schema(conn: sqlite3.Connection, embed_dim: int) -> None:
     CREATE INDEX IF NOT EXISTS idx_prediction_errors_unresolved
         ON prediction_errors(detected_at) WHERE resolved_at IS NULL;
 
-    -- Folder summaries (#126)
+    -- Folder summaries (#126): nothing fills them any more (#723)
     CREATE TABLE IF NOT EXISTS folder_summaries (
         folder_path TEXT PRIMARY KEY,
         summary TEXT NOT NULL,
@@ -1417,6 +1415,25 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
         migration(conn)
 
 
+#: In ``config`` while the file may hold the bytes of a secret whose row is gone, until ``redact --rewrite`` purges it.
+PENDING_KEY = "redact_rewrite_pending"
+
+
+def _delete_folder_summaries(conn: sqlite3.Connection) -> None:
+    """Delete the folder summaries an earlier release left (#723): no search reads them, and they hold documents' text.
+
+    Commits, once: a store holds none afterwards. When one held a secret, ``redact`` goes on asking for a rewrite, since
+    the deletion leaves its bytes in the file. The three tables stay until the next schema step drops them.
+    """
+    summaries = [summary for (summary,) in conn.execute("SELECT summary FROM folder_summaries")]
+    if summaries:
+        with conn:
+            if any(scrub(summary) != summary for summary in summaries):
+                conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')", (PENDING_KEY,))
+            conn.execute("DELETE FROM folder_summaries_vec")
+            conn.execute("DELETE FROM folder_summaries")  # each one's cut record follows by its foreign key
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     """Bring *conn*'s database to the current schema (idempotent orchestrator).
 
@@ -1431,7 +1448,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     version = _migrate.get_schema_version(conn)  # None tolerates a missing config table
     if version is not None:
         if version == current:
-            return  # already at the current schema — cheap no-op, no rebuild
+            _delete_folder_summaries(conn)
+            return  # already at the current schema: no rebuild
         if version > current:
             raise KnowledgeBaseError(
                 f"database schema v{version} is newer than this build (v{current}); upgrade the code"

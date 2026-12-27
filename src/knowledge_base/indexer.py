@@ -388,9 +388,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Remove the document stored under SOURCE_URI, a web page's figures included, in one transaction. A passage "
             "that no other document holds is deleted with its vectors in every embedding space and every reference to "
             "it (chunks_deleted); one that another document holds stays (chunks_kept). A file document is "
-            "removed only once its file is gone (deleted or moved); reingest replaces one that exists. Its folder's "
-            "summary is dropped until the folder's next ingest or redact --rewrite; a registered paper keeps its "
-            "record and path (move a registered paper's file with relocate_paper_tool instead: it keeps its chunks), "
+            "removed only once its file is gone (deleted or moved); reingest replaces one that exists. A registered "
+            "paper keeps its record and path (move its file with relocate_paper_tool instead: it keeps its chunks), "
             "and images extracted from the file stay on disk. The removed text stays in the database file until "
             "knowledge-base-ingest redact --rewrite purges it."
         ),
@@ -408,8 +407,8 @@ def build_parser() -> argparse.ArgumentParser:
         "rebase-paths",
         help="Move every file name under one folder to another, and back (server stopped).",
         description=(
-            "Rename every stored file and folder name that is OLD, or lies under it, to NEW, in one transaction: the "
-            "documents keep their passages, sessions, papers and folder summaries. No file is read or moved, and "
+            "Rename every stored file name that is OLD, or lies under it, to NEW, in one transaction: the "
+            "documents keep their passages, sessions and papers. No file is read or moved, and "
             "nothing is embedded. It refuses when something is already stored at or under NEW, or when some files "
             "would keep absolute names and others corpus:/ names. Swap the arguments to go back."
         ),
@@ -463,7 +462,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_redact.add_argument(
         "--rewrite",
         action="store_true",
-        help="Redact them, re-embed, rebuild folder summaries and purge the file (server stopped).",
+        help="Redact them, re-embed and purge the file (server stopped).",
     )
 
     # -- schema ---------------------------------------------------------------

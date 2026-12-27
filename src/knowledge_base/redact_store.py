@@ -2,13 +2,12 @@
 
 Rows stored before #592 were never redacted. The report reads them and names the rows a rewrite would change,
 never their text. The rewrite stores them as ingest now would, merges rows that become identical, re-embeds
-what changed, rebuilds the folder summaries and purges the old bytes from the file.
+what changed and purges the old bytes from the file.
 """
 
 from __future__ import annotations
 
 import json
-import posixpath
 import re
 import sqlite3
 from collections import Counter
@@ -16,6 +15,7 @@ from itertools import groupby, product
 
 from . import migrate as _migrate
 from .db import (
+    PENDING_KEY,
     _batched_select,
     delete_chunk_vecs,
     get_active_space,
@@ -26,16 +26,11 @@ from .db import (
     rename_document,
     require_active_space,
 )
-from .documents import IS_FILE
 from .embed_swap import record_truncation, space_embedder, truncated_chunks
-from .folder_summaries import update_folder_summary
 from .chunking import CHUNK_OVERLAP
 from .ingest import redact_metadata
 from .redact import findings, redact_in_context, scrub
 from .utils import content_hash, without_userinfo
-
-#: Present while a ``--rewrite`` has committed its rows but not yet rebuilt the summaries and purged the file.
-PENDING_KEY = "redact_rewrite_pending"
 
 
 def _backups(conn: sqlite3.Connection) -> list[str]:
@@ -144,6 +139,7 @@ def report(conn: sqlite3.Connection) -> dict:
         if without_userinfo(row["source_uri"]) != row["source_uri"]:
             to_rewrite["source_uri"] += 1
             ids.add(row["chunk_id"])
+    # An earlier release's (#723): the next start of the server deletes them, or the opening of the store by --rewrite.
     summaries = sum(
         1 for (summary,) in conn.execute("SELECT summary FROM folder_summaries").fetchall() if scrub(summary) != summary
     )
@@ -235,7 +231,7 @@ def _apply(
     cuts: dict[int, tuple[int, int]],
     space_name: str | None,
 ) -> tuple[dict[str, int], int]:
-    """One transaction: rows, merges, vectors in every space, stale summaries, and the pending marker.
+    """One transaction: rows, merges, vectors in every space, and the pending marker.
 
     Returns the vectors removed from each space's table, and the number of chunks rewritten.
 
@@ -266,26 +262,12 @@ def _apply(
                     assert space_name is not None  # noqa: S101  # internal invariant: a cut comes from a re-embed, which resolved the space
                     record_truncation(conn, c["id"], space_name, cuts[c["id"]])
         rewritten = _rewrite_documents(conn) | {c["id"] for c in changes}
-        stale = [r[0] for r in conn.execute("SELECT folder_path, summary FROM folder_summaries") if scrub(r[1]) != r[1]]
-        for path in stale:
-            conn.execute("DELETE FROM folder_summaries WHERE folder_path = ?", (path,))
-            conn.execute("DELETE FROM folder_summaries_vec WHERE folder_path = ?", (path,))
         conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')", (PENDING_KEY,))
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
     return removed, len(rewritten)
-
-
-def _rebuild_summaries(conn: sqlite3.Connection) -> int:
-    """Rebuild every file folder's summary that is missing or stale; each one commits on its own."""
-    folders = {
-        posixpath.dirname(u)
-        for (u,) in conn.execute(f"SELECT DISTINCT source_uri FROM chunk_occurrences WHERE {IS_FILE}")  # noqa: S608  # literal condition
-    }
-    folders |= {p for (p,) in conn.execute("SELECT folder_path FROM folder_summaries")}
-    return sum(update_folder_summary(conn, folder) for folder in sorted(folders))
 
 
 def rewrite(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
@@ -309,7 +291,6 @@ def rewrite(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
                 embedded.update(zip(ids, vectors, strict=True))
                 cuts.update({ids[k]: cut for k, cut in batch_cuts.items()})
         removed, rewritten = _apply(conn, changes, merges, embedded, cuts, space_name)
-        rebuilt = _rebuild_summaries(conn)
         purge_deleted_content(conn)
         conn.execute("DELETE FROM config WHERE key = ?", (PENDING_KEY,))
         conn.commit()
@@ -320,7 +301,6 @@ def rewrite(conn: sqlite3.Connection, batch_size: int = 32) -> dict:
         rewritten=rewritten,
         merged=len(merges),
         vectors_removed=removed,
-        folders_rebuilt=rebuilt,
         truncated_chunks=truncated_chunks(conn, active["name"]) if active is not None else [],
     )
     return result
