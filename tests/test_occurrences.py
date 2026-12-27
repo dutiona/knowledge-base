@@ -22,7 +22,7 @@ from knowledge_base.db import (
     rename_document,
 )
 from knowledge_base.embed_swap import backfill_space, create_space, promote_space, truncated_chunks
-from knowledge_base.exceptions import KnowledgeBaseError
+from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
 from knowledge_base.ingest import Figure, ingest_file, ingest_text, reingest_file, remove_document
 from knowledge_base.search import search
 from knowledge_base.papers import (
@@ -567,6 +567,16 @@ def test_a_name_with_figures_alone_takes_the_others_current_text(store):
     assert _revisions(store, NOTE) == [(0, "web", SHARED), (1, "web", LATER), (1, "figure", "a figure")]
 
 
+def test_the_others_current_text_wins_over_a_figure_that_says_the_same(store):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    _replace_figures(store, NOTE, (0, None), [(9000, SHARED, "{}", VECTOR, None)])
+
+    rename_document(store, PAGE, NOTE)
+    store.commit()
+
+    assert _revisions(store, NOTE) == [(1, "web", SHARED)]
+
+
 # --- search serves the head, and history on request --------------------------------
 
 EVERY_MODE = pytest.mark.parametrize("mode", ["fts", "vec", "hybrid"])
@@ -817,6 +827,20 @@ def test_a_figure_stored_while_a_text_is_published_is_current(store, stub_docume
     _say(store, LATER)
 
     assert _now(store) == {LATER, "a figure of the page"}
+
+
+@pytest.mark.parametrize("source_type", ["figure", "letter"])
+def test_a_file_is_refused_as_a_type_no_text_has(store, stub_document_embedder, tmp_path, source_type):
+    """A figure has no history: a file stored as one would keep each of its texts in searches."""
+    path, _uri = _file(tmp_path, "a.md", SHARED)
+    ingest_file(store, path, source_type="note")
+    stub_document_embedder.clear()
+
+    for call in (ingest_file, reingest_file):
+        with pytest.raises(ValidationError, match="source_type must be one of code, markdown, note, pdf, web"):
+            call(store, path, source_type=source_type)
+
+    assert stub_document_embedder == []
 
 
 @pytest.mark.usefixtures("by_paragraph")

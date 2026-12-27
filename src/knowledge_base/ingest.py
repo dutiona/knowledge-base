@@ -118,6 +118,18 @@ def _detect_source_type(path: Path) -> str:
     return "markdown"
 
 
+#: What a file's text can be stored as. A figure is what extraction finds in it, and has no history.
+_FILE_SOURCE_TYPES = ("code", "markdown", "note", "pdf", "web")
+
+
+def _file_source_type(path: Path, given: str | None) -> str:
+    if given is None:
+        return _detect_source_type(path)
+    if given not in _FILE_SOURCE_TYPES:
+        raise ValidationError(f"source_type must be one of {', '.join(_FILE_SOURCE_TYPES)}, got {given!r}")
+    return given
+
+
 def _embed_with_config(conn: sqlite3.Connection, texts: list[str]) -> tuple[list[list[float] | None], Cuts]:
     """Embed document *texts* into the active space, after its identity check (ADR-0015 §3, #573).
 
@@ -722,8 +734,7 @@ def ingest_file(
     """
     name = document_name(conn, path)  # first: a refused file is not read
     path = path.resolve()
-    if source_type is None:
-        source_type = _detect_source_type(path)
+    source_type = _file_source_type(path, source_type)
 
     items, strategy = _file_chunks(conn, path, source_type)
     stored = _store_document(
@@ -819,8 +830,7 @@ def reingest_file(
 
     from .papers import compute_file_hash
 
-    if source_type is None:
-        source_type = _detect_source_type(path)
+    source_type = _file_source_type(path, source_type)
     file_hash = compute_file_hash(path)
     recorded = conn.execute("SELECT content_hash FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
     keep_figures = recorded is not None and recorded["content_hash"] == file_hash

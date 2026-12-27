@@ -894,6 +894,12 @@ def rename_document(conn: sqlite3.Connection, old: str, new: str) -> None:
             "SELECT MIN(revision), MAX(source_type <> 'figure') FROM chunk_occurrences WHERE source_uri = ?", (new,)
         ).fetchone()
         becomes = lowest - 1 if text else heads[new]  # the number old's head takes
+        if not text:  # old's text joins new's figures: one that says the same gives way
+            conn.execute(
+                "DELETE FROM chunk_occurrences WHERE source_uri = ? AND chunk_id IN"
+                " (SELECT id FROM passages WHERE source_uri = ? AND source_type <> 'figure')",
+                (new, old),
+            )
         conn.execute(
             "UPDATE OR IGNORE chunk_occurrences SET source_uri = ?, revision = revision + ? WHERE source_uri = ?",
             (new, becomes - heads[old], old),

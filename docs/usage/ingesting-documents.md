@@ -138,7 +138,7 @@ Other code files (`.rs`, `.cpp`, `.c`, `.h`, `.hpp`, `.toml`, `.yaml`, `.yml`, `
 { "name": "ingest", "arguments": { "path": "/home/user/src/model.py" } }
 ```
 
-You can force a file to be treated as code (or any other type) with the `source_type` parameter:
+You can force a file to be treated as code (or as any other type but `figure`, which extraction stores) with the `source_type` parameter:
 
 ```json
 {

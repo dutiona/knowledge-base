@@ -44,7 +44,7 @@ Ingest a file or directory into the research index.
 | Parameter     | Type          | Required | Default              | Description                                                                                                                         |
 | ------------- | ------------- | -------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `path`        | `str`         | yes      | --                   | Absolute path to a file or directory                                                                                                |
-| `source_type` | `str \| None` | no       | `None` (auto-detect) | Override auto-detection. One of: `pdf`, `markdown`, `code`, `web`, `note`, `figure`                                                 |
+| `source_type` | `str \| None` | no       | `None` (auto-detect) | Override auto-detection. One of: `pdf`, `markdown`, `code`, `web`, `note`                                                 |
 | `session_id`  | `str \| None` | no       | `None`               | Session ID for co-occurrence tracking. Directories auto-generate one; for files, pass the same ID across calls to mark co-ingestion |
 
 **Returns (file):**
@@ -90,7 +90,7 @@ stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-doc
 | Parameter     | Type          | Required | Default              | Description                                                                         |
 | ------------- | ------------- | -------- | -------------------- | ----------------------------------------------------------------------------------- |
 | `path`        | `str`         | yes      | --                   | Absolute path to the file to re-ingest                                              |
-| `source_type` | `str \| None` | no       | `None` (auto-detect) | Override auto-detection. One of: `pdf`, `markdown`, `code`, `web`, `note`, `figure` |
+| `source_type` | `str \| None` | no       | `None` (auto-detect) | Override auto-detection. One of: `pdf`, `markdown`, `code`, `web`, `note` |
 | `session_id`  | `str \| None` | no       | `None`               | Optional session ID for co-occurrence tracking                                      |
 
 **Returns:**

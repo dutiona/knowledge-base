@@ -33,7 +33,7 @@ def ingest(
 
     Args:
         path: Absolute path to a file or directory, inside the corpus folder if one is declared.
-        source_type: Override auto-detection. One of: pdf, markdown, code, web, note, figure.
+        source_type: Override auto-detection. One of: pdf, markdown, code, web, note.
         session_id: Optional session ID to group co-ingested documents.
             For directories, a shared session ID is auto-generated.
             For files, pass the same session_id across calls to mark co-occurrence.
@@ -77,7 +77,7 @@ def reingest(
 
     Args:
         path: Absolute path to the file to re-ingest.
-        source_type: Override auto-detection. One of: pdf, markdown, code, web, note, figure.
+        source_type: Override auto-detection. One of: pdf, markdown, code, web, note.
         session_id: Optional session ID for co-occurrence tracking.
     """
     conn = _get_conn()
