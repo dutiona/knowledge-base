@@ -1220,10 +1220,10 @@ def test_correct_papers_applies_a_list_and_prints_its_length(tmp_path, capsys, m
     assert conn.execute("SELECT title FROM papers").fetchone()[0] == "Éxact title"
     conn.close()
 
-    before = _dump(db)
+    before = db.read_bytes()
     assert _exit_of(["--db", str(db), "correct-papers", str(corrections)]) == 1  # the list is no longer true
     assert f"{paper} (title)" in json.loads(capsys.readouterr().err)["error"]
-    assert _dump(db) == before
+    assert db.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -1234,9 +1234,9 @@ def test_correct_papers_refuses_a_file_that_is_no_list(tmp_path, capsys, content
     corrections = tmp_path / "corrections.json"
     if content is not None:
         corrections.write_bytes(content if isinstance(content, bytes) else content.encode())
-    before = _dump(db)
+    before = db.read_bytes()
 
     assert _exit_of(["--db", str(db), "correct-papers", str(corrections)]) == 1
 
     assert "corrections.json is not a JSON list" in json.loads(capsys.readouterr().err)["error"]
-    assert _dump(db) == before
+    assert db.read_bytes() == before

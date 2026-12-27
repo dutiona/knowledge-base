@@ -334,8 +334,8 @@ with the server stopped. The file is a JSON list with one entry for each paper:
   {
     "id": 12,
     "sha256": "9f2c…",
-    "before": { "title": "Atention is all you need", "year": 2018 },
-    "after": { "title": "Attention Is All You Need", "year": 2017 }
+    "before": { "title": "An ivented title", "year": 2018 },
+    "after": { "title": "An Invented Title", "year": 2017 }
   }
 ]
 ```

@@ -800,7 +800,10 @@ def test_a_list_goes_back_after_a_redaction_and_null_authors(registered):
         (lambda ids: _entry(ids, "second", {"added_at": "x"}, {"added_at": "y"}), "no field 'added_at'"),
         (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1, "venue": "V"}), "the same fields"),
         (lambda ids: _entry(ids, "second", {}, {}), "the same fields"),
+        (lambda ids: _entry(ids, "second", {"year": 1999.0}, {"year": 1}), r"\(year\)"),  # equal only in Python
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 2**63}), "year must be"),
         (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, id="2"), "id must be"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, id=2**63), "id must be"),
         (lambda ids: {"id": ids["second"]}, "entry 2"),
         (lambda ids: "second", "entry 2"),
     ],
