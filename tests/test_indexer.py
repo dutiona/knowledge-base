@@ -748,6 +748,7 @@ _WRITING = {
     "rebind": ["rebind"],
     "migrate": ["migrate"],
     "redact": ["redact", "--rewrite"],
+    "correct-papers": ["correct-papers", "{doc}"],
 }
 _READ_ONLY = {
     "status": ["status"],
@@ -1110,7 +1111,7 @@ def test_rebase_paths_refuses_with_its_reason(tmp_path, capsys, monkeypatch, old
 # --- #744: a command on what a store already holds refuses before it opens it ---
 
 _ON_AN_EXISTING_STORE = [
-    _WRITING[name] for name in ("rebase-paths", "remove", "reingest", "re-embed", "rebind", "redact")
+    _WRITING[name] for name in ("rebase-paths", "remove", "reingest", "re-embed", "rebind", "redact", "correct-papers")
 ]
 
 
@@ -1187,3 +1188,55 @@ def test_cli_stderr_never_names_the_embedder(tmp_path, capsys, stub_document_emb
     err = capsys.readouterr().err
     assert not names_the_embedder(err)
     assert "HTTPStatusError (HTTP 503)" in err
+
+
+# --- #758: correct-papers ---
+
+
+def _paper(tmp_path):
+    from knowledge_base.papers import register_paper
+
+    db, doc = _store(tmp_path)
+    conn = get_connection(db)
+    paper = register_paper(conn, "Wrong title", source_uri=str(doc))["paper_id"]
+    conn.execute("UPDATE paper_paths SET content_hash = ?", ("a" * 64,))
+    conn.commit()
+    conn.close()
+    return db, paper
+
+
+def test_correct_papers_applies_a_list_and_prints_its_length(tmp_path, capsys, monkeypatch):
+    db, paper = _paper(tmp_path)
+    corrections = tmp_path / "corrections.json"
+    entry = {"id": paper, "sha256": "a" * 64, "before": {"title": "Wrong title"}, "after": {"title": "Éxact title"}}
+    corrections.write_text(json.dumps([entry], ensure_ascii=False), encoding="utf-8")
+    for name in ("PROVIDER", "MODEL", "DIM", "URL"):
+        monkeypatch.delenv(f"KNOWLEDGE_BASE_EMBED_{name}", raising=False)
+
+    assert _exit_of(["--db", str(db), "correct-papers", str(corrections)]) == 0
+
+    assert json.loads(capsys.readouterr().out) == {"corrected": 1}
+    conn = get_connection(db)
+    assert conn.execute("SELECT title FROM papers").fetchone()[0] == "Éxact title"
+    conn.close()
+
+    before = _dump(db)
+    assert _exit_of(["--db", str(db), "correct-papers", str(corrections)]) == 1  # the list is no longer true
+    assert f"{paper} (title)" in json.loads(capsys.readouterr().err)["error"]
+    assert _dump(db) == before
+
+
+@pytest.mark.parametrize(
+    "content", [None, "not JSON", '{"id": 1}', b"\xff\xfe"], ids=["missing", "text", "dict", "bytes"]
+)
+def test_correct_papers_refuses_a_file_that_is_no_list(tmp_path, capsys, content):
+    db, _ = _paper(tmp_path)
+    corrections = tmp_path / "corrections.json"
+    if content is not None:
+        corrections.write_bytes(content if isinstance(content, bytes) else content.encode())
+    before = _dump(db)
+
+    assert _exit_of(["--db", str(db), "correct-papers", str(corrections)]) == 1
+
+    assert "corrections.json is not a JSON list" in json.loads(capsys.readouterr().err)["error"]
+    assert _dump(db) == before
