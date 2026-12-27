@@ -310,8 +310,9 @@ def chunk_markdown(
             continue
 
         # A heading with no text of its own opens this section's first passage: alone, it answers no search (#745).
+        # A run of headings as long as a chunk is a contents page: a passage of its own.
         opening, start = "", sec_offset
-        if merge_buffer and _only_headings(merge_buffer):
+        if merge_buffer and len(merge_buffer) < max_chunk_size and _only_headings(merge_buffer):
             opening, start, merge_buffer = merge_buffer, merge_offset, ""
         elif merge_buffer:
             _flush_buffer()

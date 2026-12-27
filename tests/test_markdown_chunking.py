@@ -239,3 +239,11 @@ def test_a_last_heading_is_kept():
     """Nothing follows a heading that ends its document: it stays a passage, so its text is not lost."""
     chunks = [chunk for chunk, _ in _chunk_markdown("## Section\nText.\n\n## Last\n")]
     assert chunks == ["## Section\nText.", "## Last"]
+
+
+def test_a_long_run_of_headings_is_cut():
+    """A contents page set as headings does not become one passage of any length before the text after it."""
+    headings = [f"## {i} Title of a chapter" for i in range(200)]  # 5,000 characters
+    chunks = [chunk for chunk, _ in _chunk_markdown("\n\n".join(headings) + "\n\n## Text\nSome text.\n")]
+    assert [line for chunk in chunks for line in chunk.splitlines() if line] == [*headings, "## Text", "Some text."]
+    assert max(map(len, chunks)) < 2000
