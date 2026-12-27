@@ -9,7 +9,6 @@ from fastmcp.exceptions import ToolError
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.embed_swap import backfill_space, create_space, get_embed_config, re_embed
 from knowledge_base.ingest import ingest_file
-from knowledge_base.utils import serialize_f32 as _serialize_f32
 from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
@@ -125,9 +124,7 @@ def test_re_embed_empty_db(mock_provider, tmp_path, monkeypatch):
     return_value=_mock_provider(_fake_embed_new),
 )
 def test_re_embed_embeds_the_passages_only(mock_provider, tmp_path, monkeypatch):
-    """The unused table of the folders' vectors takes the new dimension, for the release before #723."""
     conn = _setup(tmp_path)
-    _two_folders(conn)
     add_chunk(conn, "Paper about attention.", source_uri="/docs/a/a.md")
     conn.commit()
     mock_provider.return_value.embed.reset_mock()
@@ -137,11 +134,6 @@ def test_re_embed_embeds_the_passages_only(mock_provider, tmp_path, monkeypatch)
 
     (call,) = mock_provider.return_value.embed.call_args_list
     assert call.args[0] == ["Paper about attention."]
-    assert _vec_state(conn) == []
-    conn.execute(
-        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, '/docs/a')",
-        (_serialize_f32([0.5] * NEW_DIM),),
-    )
 
 
 # --- Slice D: producer-side identity hard-reject (AC6, #516) ---
@@ -209,48 +201,27 @@ def test_promote_refuses_an_undeclared_identity(kb_conn, http_requests):
     assert http_requests == []
 
 
-def _two_folders(conn) -> None:
-    conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES "
-        "('/docs/a', 'alpha text', 'h1'), ('/docs/b', 'beta text', 'h2')"
-    )
-    for path in ("/docs/a", "/docs/b"):
-        conn.execute(
-            "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, ?)",
-            (_serialize_f32([0.5] * TEST_EMBED_DIM), path),
-        )
-    conn.commit()
-
-
-def _vec_state(conn) -> list:
-    return sorted(
-        (r["folder_path"], bytes(r["embedding"]))
-        for r in conn.execute("SELECT folder_path, embedding FROM folder_summaries_vec").fetchall()
-    )
-
-
 @pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
 def test_promote_is_all_or_nothing(kb_conn, failure):
-    from knowledge_base.embed_swap import _empty_folder_vectors, promote_space
+    from knowledge_base.embed_swap import _swap_active, promote_space
 
-    _two_folders(kb_conn)
     create_space(kb_conn, "same", TEST_EMBED_MODEL, TEST_EMBED_DIM)
-    before = (_config_rows(kb_conn), _space_rows(kb_conn), _vec_state(kb_conn))
+    before = (_config_rows(kb_conn), _space_rows(kb_conn))
 
-    def _fail_after_the_last_write(conn, dim):
-        _empty_folder_vectors(conn, dim)
+    def _fail_after_the_last_write(conn, space):
+        _swap_active(conn, space)
         raise failure
 
     with (
-        patch("knowledge_base.embed_swap._empty_folder_vectors", _fail_after_the_last_write),
+        patch("knowledge_base.embed_swap._swap_active", _fail_after_the_last_write),
         pytest.raises(failure),
     ):
         promote_space(kb_conn, "same")
 
     assert kb_conn.isolation_level == ""
-    assert (_config_rows(kb_conn), _space_rows(kb_conn), _vec_state(kb_conn)) == before
+    assert (_config_rows(kb_conn), _space_rows(kb_conn)) == before
     fresh = get_connection(Path(kb_conn.execute("PRAGMA database_list").fetchone()["file"]))
-    assert (_config_rows(fresh), _space_rows(fresh), _vec_state(fresh)) == before
+    assert (_config_rows(fresh), _space_rows(fresh)) == before
     fresh.close()
     promote_space(kb_conn, "same")  # a retry succeeds
     assert ("same", "active", TEST_EMBED_MODEL) in _space_rows(kb_conn)

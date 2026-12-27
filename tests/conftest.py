@@ -23,10 +23,10 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from knowledge_base.db import get_connection, init_schema
-from knowledge_base.ingest import _insert_chunk
+from knowledge_base.db import get_connection, init_schema, insert_chunk_vec
+from knowledge_base.ingest import _hold, _insert_chunk
 from knowledge_base.utils import content_hash as hash_of
-from tests.declared_env import DECLARATION
+from tests.declared_env import DECLARATION, TEST_EMBED_DIM
 
 
 @pytest.fixture
@@ -49,11 +49,23 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def roll_back_v7(conn: sqlite3.Connection) -> None:
-    """Take a v7 store back to v6 with the very SQL the README gives an operator."""
+def _way_back_to(conn: sqlite3.Connection, version: int) -> None:
+    """Run the very SQL the README gives an operator to take a store back to schema *version*."""
     readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8")
-    (way_back,) = [block for block in re.findall(r"```sql\n(.*?)```", readme, re.S) if "DROP VIEW passages" in block]
+    blocks = re.findall(r"```sql\n(.*?)```", readme, re.S)
+    (way_back,) = [b for b in blocks if "DROP VIEW passages" in b and f"value = '{version}' WHERE key" in b]
     conn.executescript(way_back)
+
+
+def roll_back_v8(conn: sqlite3.Connection) -> None:
+    """Take a v8 store back to v7."""
+    _way_back_to(conn, 7)
+
+
+def roll_back_v7(conn: sqlite3.Connection) -> None:
+    """Take a store of the current schema back to v6."""
+    roll_back_v8(conn)
+    _way_back_to(conn, 6)
 
 
 def add_chunk(
@@ -78,6 +90,23 @@ def add_chunk(
         chunk_strategy=chunk_strategy,
         metadata=metadata,
     )
+
+
+def add_revision(conn: sqlite3.Connection, source_uri: str, *texts: str, source_type: str = "markdown") -> None:
+    """Give the stored document *source_uri* a new head that holds *texts*, each with a vector; commits."""
+    conn.execute("UPDATE documents SET head = head + 1 WHERE source_uri = ?", (source_uri,))
+    conn.execute(
+        "UPDATE chunk_occurrences SET revision = revision + 1 WHERE source_uri = ? AND source_type = 'figure'",
+        (source_uri,),
+    )
+    for index, text in enumerate(texts):
+        where = {"source_uri": source_uri, "source_type": source_type, "chunk_index": index}
+        stored = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (hash_of(text),)).fetchone()
+        if stored:
+            _hold(conn, stored["id"], ingested_at="2026-02-01 00:00:00", **where)
+        else:
+            insert_chunk_vec(conn, add_chunk(conn, text, **where), [0.1] * TEST_EMBED_DIM)
+    conn.commit()
 
 
 @pytest.fixture(autouse=True)

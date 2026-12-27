@@ -68,6 +68,7 @@ def test_a_folder_moves_and_comes_back(store):
     assert _documents(store) == {f"{NEW}/{name}" for name in INSIDE} | set(BESIDE)
     assert _names_under(store, OLD) == []
     assert {table for table, _ in _names_under(store, NEW)} >= {
+        "documents",
         "chunk_occurrences",
         "document_sessions",
         "paper_paths",
@@ -161,6 +162,7 @@ def corpus_store(store) -> sqlite3.Connection:
     """The store without the documents that lie beside the corpus folder; a paper's path there stays."""
     store.execute("DELETE FROM chunk_occurrences WHERE source_uri IN (?, ?)", BESIDE)
     store.execute("DELETE FROM document_sessions WHERE source_uri IN (?, ?)", BESIDE)
+    store.execute("DELETE FROM documents WHERE source_uri IN (?, ?)", BESIDE)
     store.commit()
     return store
 

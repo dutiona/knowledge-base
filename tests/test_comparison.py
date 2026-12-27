@@ -294,6 +294,21 @@ def test_a_tie_stays_a_tie_whatever_order_the_chunks_were_stored_in(geometry):
     assert result["metrics"]["rank_correlation"] == 1.0
 
 
+def test_superseded_passages_are_compared_too(geometry):
+    """The two spaces can hold different revisions of one document, each cut by another strategy; both stay in reach."""
+    ranking = {"first": 0.1, "second": 0.2, "third": 0.3}
+    for name in ("one", "two"):
+        geometry.space(name, ranking)
+    geometry.activate("one")
+    geometry.conn.execute("UPDATE documents SET head = 2 WHERE source_uri = '/first/file.md'")
+    geometry.conn.commit()
+
+    result = compare_spaces(geometry.conn, QUESTION, "one", "two", top_k=3)
+
+    assert geometry.found(result["space_a"]["results"]) == list(ranking)
+    assert result["coverage"]["compared"] == 3
+
+
 def test_compare_spaces_invalid_name(tmp_path):
     conn = _setup(tmp_path)
 

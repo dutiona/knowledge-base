@@ -240,10 +240,6 @@ the absolute names are gone. For each document that has one:
 
 Do this before you rename the store back, which would refuse otherwise.
 
-Until [#728](https://github.com/dutiona/knowledge-base/issues/728), the passages of a PDF with images also depend on the
-length of the data folder's path. To ingest such a corpus again on another machine without new passages, set
-`KNOWLEDGE_BASE_DATA_DIR` there to the path the store was built with.
-
 ### The store lock
 
 Every KB process that writes a database holds one exclusive advisory lock on `<database>.store-lock`, beside the
@@ -260,13 +256,57 @@ The kernel releases the lock when its holder exits, however it exits, so a kille
 Never delete the lock file: deleting a held one lets a second writer in. The lock holds between processes of one host,
 containers sharing the database's volume included, never across hosts or on a network filesystem.
 
-**Upgrading past the folder summaries** (#723): there is nothing to run, and the schema stays at v7. No search read these
-summaries any more. The first start of the server, or of a command that needs the embedder declared, deletes them. Their
-bytes leave the file with the next `redact --rewrite`, which `redact` asks for when one of them held a secret. Start the
-server once before you rename the store: `rebase-paths` leaves them under their old names, which the `sqlite3 .dump`
-check above would find. Some results lose a key: `status` its `folder_summaries`, `re-embed` its `folders_processed`,
-`rebase-paths` its `folders` and `folders_left`, and `redact --rewrite` its `folders_rebuilt`. The previous release takes
-the store back as it is, and builds a folder's summary again at the folder's next ingest.
+**Upgrading to schema v8** (#677, a document's revisions): stop the unit and run `knowledge-base-ingest migrate` once; it
+backs the database up first. It gives each document a current revision, adds the table `documents` and the view
+`all_passages`, and drops the folder summaries, which no search read any more (#723). Until then the server exits 78
+naming that command. Everything a document holds is its current revision at the upgrade, so no search changes, no chunk id
+changes and nothing is embedded again. From then on, changed text ingested under a name already used
+[replaces the earlier text in searches](docs/usage/ingesting-documents.md#revisions), also for a document that already
+holds two versions. When a dropped summary held a secret, `redact` asks for a `--rewrite`, which purges
+its bytes from the file. Some results lose a key: `status` its `folder_summaries`, `re-embed` its `folders_processed`,
+`rebase-paths` its `folders` and `folders_left`, `redact` its `folder_summaries_to_rebuild`, and `redact --rewrite` its
+`folders_rebuilt`.
+
+A PDF is also cut the same on every machine from this release on (#728). Before, the cut of one with images followed the
+length of the data folder's path, and a passage could keep a piece of that path. Nothing changes for a stored PDF until it
+is ingested again. Then some of its passages can be cut anew, once: `ingest` keeps the old ones as history, `reingest`
+drops them, with the conclusions that rest on them.
+
+A build on schema v7 refuses the store from then on. To roll back, stop the unit, run this on the database with
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file:
+
+```sql
+BEGIN IMMEDIATE;
+DROP VIEW passages;
+DROP VIEW all_passages;
+DROP TRIGGER chunk_occurrences_document_insert;
+DROP TRIGGER chunk_occurrences_document_update;
+DELETE FROM chunk_occurrences WHERE EXISTS (SELECT 1 FROM chunk_occurrences n WHERE n.source_uri =
+  chunk_occurrences.source_uri AND n.chunk_id = chunk_occurrences.chunk_id AND n.revision > chunk_occurrences.revision);
+DROP INDEX idx_chunk_occurrences_document;
+ALTER TABLE chunk_occurrences DROP COLUMN revision;
+CREATE UNIQUE INDEX idx_chunk_occurrences_document ON chunk_occurrences(source_uri, chunk_id);
+DROP TABLE documents;
+ALTER TABLE query_log DROP COLUMN include_superseded;
+CREATE VIEW passages AS SELECT c.id, c.content_hash, c.content, o.id AS occurrence_id, o.source_uri,
+  o.source_type, o.chunk_index, o.chunk_strategy, o.metadata, o.ingested_at
+  FROM chunk_occurrences o JOIN chunks c ON c.id = o.chunk_id;
+CREATE TABLE folder_summaries (folder_path TEXT PRIMARY KEY, summary TEXT NOT NULL, content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE folder_summaries_vec (embedding, folder_path TEXT);
+CREATE TABLE folder_summary_truncations (folder_path TEXT PRIMARY KEY REFERENCES folder_summaries(folder_path)
+  ON DELETE CASCADE, space_name TEXT NOT NULL REFERENCES embed_spaces(name) ON DELETE CASCADE,
+  tokens_before INTEGER NOT NULL, tokens_after INTEGER NOT NULL);
+UPDATE config SET value = '7' WHERE key = 'schema_version' AND value = '8';
+COMMIT;
+```
+
+Every text, vector, document, session and logged search stays. Four things are lost: the revision numbers, so superseded
+text is served beside the current one again; where and when an earlier revision held a passage that a later one also
+holds; the last time each document was observed; and the mark that a logged search asked for history. The three
+`folder_summ…` tables come back empty, for v0.2.0-rc.7, which still writes to them; the one with the vectors is an
+ordinary table, since the plain `sqlite3` shell cannot make a vector table. The other way back is the backup `migrate`
+wrote, which loses everything written since.
 
 **Upgrading to schema v3** (#579, the chunks each space's embedder refused): stop the unit and run
 `knowledge-base-ingest migrate` once; it backs the database up first, adds `embed_refusals` and sets every space's
@@ -285,8 +325,8 @@ several documents still names only the first: ingest the others again to
 [record them](docs/usage/ingesting-documents.md#passages-shared-by-documents).
 
 To roll back, stop the unit, run this on the database with `sqlite3 -bail <knowledge.db>` (without `-bail`, the shell goes
-on after an error and commits the rest), then start the previous build on the same file (for a build on v5, also run the
-v6 statement below):
+on after an error and commits the rest), then start the previous build on the same file (from schema v8, run the v8
+statements above first; for a build on v5, also run the v6 statement below):
 
 ```sql
 BEGIN IMMEDIATE;
@@ -550,7 +590,9 @@ the location with (highest precedence first) the `--db-path` CLI flag, the
 reads `KNOWLEDGE_BASE_DB`. Key tables:
 
 - `chunks` — the passages, each stored once by content hash
-- `chunk_occurrences` — the documents that hold each passage, and where (schema v7); the view `passages` joins the two
+- `documents` — each document's current revision (schema v8)
+- `chunk_occurrences` — the documents that hold each passage, where and in which revision (schema v7); the view `passages`
+  joins the two for the current revisions, and `all_passages` for every revision
 - `chunks_fts` — FTS5 full-text index (auto-synced via triggers)
 - `chunks_vec` — sqlite-vec vector index
 - `papers` / `papers_fts` — paper metadata with full-text search
@@ -562,7 +604,6 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
 - `embed_refusals` — the chunks each space's embedder answered with no usable vector (schema v3)
 - `embed_truncations` — the chunks each space stored cut to fit `max_input_tokens` (schema v4)
 - `document_sessions` — the sessions each document was ingested in (schema v7)
-- `folder_summaries` / `folder_summaries_vec` / `folder_summary_truncations` — empty, dropped by the next schema step (#723)
 - `prediction_errors` — stale result detection
 - `query_log` — every search, and the verdict given on it (schema v6)
 - `jobs` — background job tracking
@@ -606,13 +647,14 @@ database and checked at every start (see [Configuration](#configuration)).
 | `llm_provider`   | `ollama`      | LLM provider: `ollama` (native API) or `openai_compat` (OpenAI-compatible) |
 | `llm_model`      | `qwen3.5:27b` | Model name passed to the provider                                          |
 | `llm_base_url`   | _(unset)_     | Base URL for `openai_compat` provider (e.g. `http://192.168.1.41:1234`)    |
-| `schema_version` | `7`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
+| `schema_version` | `8`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
 
 ## Limitations
 
 - One process (SQLite WAL mode, no concurrent writers), shared over HTTP by every machine holding a token; each
   reaches only the four network tools
 - Only the maintenance command `knowledge-base-ingest remove` removes a document ingested by URL or by content, or a
-  file document whose file is gone; re-ingesting changed text keeps the earlier version searchable
+  file document whose file is gone; ingest keeps the earlier text of a changed document as
+  [history](docs/usage/ingesting-documents.md#revisions), which only `reingest` (files) or `remove` drops
 - AST-aware chunking only for Python files; other code uses fixed-size chunks
 - Embedding model swap re-embeds all chunks sequentially (can be slow for large indexes)

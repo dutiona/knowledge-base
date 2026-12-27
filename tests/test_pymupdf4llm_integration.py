@@ -163,7 +163,7 @@ def test_real_pdf_image_refs(tmp_path):
     written = sorted(p.name for p in image_dir.glob("*.png"))
     assert refs, f"no image reference; files written: {written}. Text:\n{text[:500]}"
     for ref in refs:
-        assert ref.parent == image_dir and ref.is_file(), f"{ref} is not a file written to {image_dir}"
+        assert ref.name == str(ref) and (image_dir / ref).is_file(), f"{ref} is not a file name of {image_dir}"
 
 
 @pytest.mark.slow

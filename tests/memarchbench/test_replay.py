@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from _pytest.outcomes import Failed, Skipped
 
+from knowledge_base import migrate
 from knowledge_base.db import get_connection, init_schema, insert_chunk_vec, require_active_space
 from knowledge_base.exceptions import EmbeddingModelMismatchError
 from knowledge_base.settings import IDENTITY_FIELDS
@@ -82,6 +83,20 @@ def test_a_run_leaves_the_snapshot_file_untouched(tmp_path):
     assert runs["corpus/vec"]["q1"] == {first: 1} and runs["corpus/fts"]["q1"] == {first: 1}
     assert sorted(runs) == ["corpus/fts", "corpus/hybrid", "corpus/vec"]
     assert path.read_bytes() == before and sorted(p.name for p in tmp_path.iterdir()) == ["store.db"]
+
+
+def test_the_copy_is_brought_to_the_current_schema_and_the_snapshot_is_not(tmp_path, monkeypatch):
+    path = tmp_path / "store.db"
+    _store(path, [f"{FOLDER}/a.pdf"])
+    before, recorded = path.read_bytes(), migrate.CURRENT_SCHEMA_VERSION
+    monkeypatch.setitem(migrate._MIGRATIONS, recorded + 1, (lambda c: c.execute("CREATE TABLE newer (x)"), False))
+    monkeypatch.setattr(migrate, "CURRENT_SCHEMA_VERSION", recorded + 1)
+
+    conn = _open(path)
+
+    assert migrate.get_schema_version(conn) == recorded + 1
+    assert conn.execute("SELECT COUNT(*) FROM newer").fetchone()[0] == 0
+    assert path.read_bytes() == before and migrate.peek_schema_version(path) == recorded
 
 
 def test_a_judgment_its_document_does_not_hold_stops_the_run(tmp_path):

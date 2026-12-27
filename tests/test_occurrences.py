@@ -8,9 +8,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
 
-from knowledge_base.auto_relate import auto_relate
+from knowledge_base.auto_relate import _get_paper_embeddings, auto_relate
 from knowledge_base.conclusions import get_conclusions, record_conclusion
 from knowledge_base.db import (
     co_occurrence_pairs,
@@ -18,9 +19,10 @@ from knowledge_base.db import (
     get_connection,
     get_index_stats,
     insert_chunk_vec,
+    rename_document,
 )
 from knowledge_base.embed_swap import backfill_space, create_space, promote_space, truncated_chunks
-from knowledge_base.exceptions import KnowledgeBaseError
+from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
 from knowledge_base.ingest import Figure, ingest_file, ingest_text, reingest_file, remove_document
 from knowledge_base.search import search
 from knowledge_base.papers import (
@@ -32,7 +34,7 @@ from knowledge_base.papers import (
 )
 from knowledge_base.vision import CaptionMap, _collect_extracted_images, _extract_captions, _persist_figures
 from knowledge_base.web import _replace_figures
-from tests.conftest import StubEmbedder, add_chunk
+from tests.conftest import StubEmbedder, add_chunk, add_revision
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 NOTE = "content:///note.md"
@@ -45,11 +47,16 @@ RETRY = "another call changed some of the same passages meanwhile; the document 
 
 @pytest.fixture
 def store(kb_conn: sqlite3.Connection, stub_document_embedder: StubEmbedder) -> Iterator[sqlite3.Connection]:
-    """A store that must end sound: no chunk without a document, no dangling row, and vectors counted right."""
+    """A store that must end sound: no chunk without a document, no document without a head that holds
+    passages, no dangling row, and vectors counted right."""
     yield kb_conn
     orphans = "SELECT COUNT(*) FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_occurrences)"
     assert kb_conn.execute(orphans).fetchone()[0] == 0
     assert kb_conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    held = "SELECT source_uri, revision FROM chunk_occurrences"
+    assert kb_conn.execute(f"SELECT source_uri, head FROM documents EXCEPT {held}").fetchall() == []  # noqa: S608
+    without_document = "SELECT source_uri FROM chunk_occurrences EXCEPT SELECT source_uri FROM documents"
+    assert kb_conn.execute(without_document).fetchall() == []
     for table, count in kb_conn.execute("SELECT table_name, chunk_count FROM embed_spaces").fetchall():
         assert kb_conn.execute(f"SELECT COUNT(*) FROM [{table}]").fetchone()[0] == count  # noqa: S608  # registry name
 
@@ -417,18 +424,435 @@ def test_a_shared_passage_takes_one_slot_of_top_k(store, mode):
     assert {h.content for h in hits} == {SHARED, OWN + " No opening here."}
 
 
-@pytest.mark.usefixtures("query_vector")
+@pytest.mark.usefixtures("query_vector", "by_paragraph")
 def test_a_hit_names_every_document_that_holds_it(store):
     from knowledge_base.routes.search import search_index
 
-    for uri in (PAGE, NOTE, "content:///third"):
-        ingest_text(store, SHARED, source_uri=uri, source_type="markdown")
-    ingest_text(store, OWN, source_uri=NOTE, source_type="markdown")
+    for uri, texts in ((PAGE, [SHARED]), (NOTE, [SHARED, OWN]), ("content:///third", [SHARED])):
+        ingest_text(store, "\n\n".join(texts), source_uri=uri, source_type="markdown")
 
     with patch("knowledge_base.routes.search._get_conn", return_value=store):
         shared, own = sorted(json.loads(search_index("opening passage")), key=lambda hit: hit["content"] != SHARED)
     assert (shared["source_uri"], shared["also_in"]) == (PAGE, [NOTE, "content:///third"])
     assert "also_in" not in own
+
+
+# --- a document with several revisions (#677) --------------------------------------
+
+LATER = "What the document says since it was revised."
+
+
+def _revisions(conn: sqlite3.Connection, uri: str) -> list[tuple[int, str, str]]:
+    """The (revision, source_type, content) of each row of the document *uri*."""
+    rows = conn.execute(
+        "SELECT revision, source_type, content FROM all_passages WHERE source_uri = ? ORDER BY revision, chunk_index",
+        (uri,),
+    )
+    return [tuple(r) for r in rows]
+
+
+def test_remove_counts_a_passage_of_two_revisions_once(store):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    ingest_text(store, OWN, source_uri=NOTE, source_type="markdown")
+    add_revision(store, PAGE, SHARED, OWN, LATER, source_type="web")
+
+    assert remove_document(store, PAGE) == {"source_uri": PAGE, "chunks_deleted": 2, "chunks_kept": 1}
+
+    assert [r[0] for r in store.execute("SELECT source_uri FROM documents")] == [NOTE]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_reingest_leaves_one_revision_the_files(store, tmp_path):
+    """What only an earlier revision held goes with what rests on it; what the file still holds stays."""
+    path, uri = _file(tmp_path, "a.md", f"{SHARED}\n\n{OWN}")
+    ingest_file(store, path)
+    add_revision(store, uri, SHARED, LATER)
+    ids = {r["content"]: r["id"] for r in store.execute("SELECT id, content FROM chunks")}
+    only_earlier, kept = (
+        record_conclusion(store, claim, source_chunk_ids=[ids[text]])["conclusion_id"]
+        for claim, text in (("rests on what left", OWN), ("rests on what stays", SHARED))
+    )
+    path.write_text(f"{SHARED}\n\nThe file's own new passage.")
+
+    assert reingest_file(store, path) == {"file": uri, "chunks_deleted": 2, "chunks_added": 1}
+
+    ((head, *_), *_) = held = _revisions(store, uri)
+    assert held == [(head, "markdown", SHARED), (head, "markdown", "The file's own new passage.")]
+    assert _ids(store, uri)[SHARED] == ids[SHARED]
+    assert [c["id"] for c in get_conclusions(store)] == [kept] != [only_earlier]
+
+
+def test_reingest_keeps_a_figure_whose_text_an_earlier_revision_held(store, tmp_path):
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, SHARED)]):
+        path, uri, _paper = _pdf_paper(store, tmp_path)
+        add_revision(store, uri, "a figure of the paper", source_type="pdf")  # held as text by the revision to come
+        add_revision(store, uri, SHARED, source_type="pdf")
+        _replace_figures(store, uri, (0, None), [(1_000_000, "a figure of the paper", "{}", VECTOR, None)])
+
+        reingest_file(store, path)
+
+    assert [(kind, text) for _, kind, text in _revisions(store, uri)] == [
+        ("pdf", SHARED),
+        ("figure", "a figure of the paper"),
+    ]
+
+
+def test_a_figure_that_goes_leaves_an_earlier_revisions_text(store):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, LATER, source_type="web")
+    _replace_figures(store, PAGE, (0, None), [(9000, SHARED, "{}", VECTOR, None)])
+    assert (2, "figure", SHARED) in _revisions(store, PAGE)
+
+    assert _replace_figures(store, PAGE, (0, None), []) == (0, 1)
+
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", LATER)]
+
+
+def test_status_counts_what_documents_say_now_and_every_stored_text(store):
+    """The first revision's two passages leave the counts by type and the recent list, not the total."""
+    for text in (SHARED, OWN):
+        ingest_text(store, text, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, LATER, source_type="web")
+
+    stats = get_index_stats(store)
+    assert (stats["total_chunks"], stats["by_type"]) == (3, {"web": 1})
+    assert [(r["source_uri"], r["chunks"]) for r in stats["recent_ingestions"]] == [(PAGE, 1)]
+
+
+def test_a_papers_current_text_is_compared(store):
+    for uri, text in (("/a.pdf", SHARED), ("/b.pdf", OWN)):
+        ingest_text(store, text, source_uri=uri, source_type="pdf")
+    paper = register_paper(store, "A", source_uri="/a.pdf")["paper_id"]
+    add_revision(store, "/a.pdf", LATER, source_type="pdf")
+
+    (row,) = _get_paper_embeddings(store, paper)
+    assert row["chunk_id"] == _ids(store, "/a.pdf")[LATER]
+
+
+def test_two_names_that_become_one_keep_the_survivors_revisions(store, tmp_path):
+    """The absorbed name's revisions go below the survivor's, in their order; its figures join the survivor's head."""
+    old, old_uri = _file(tmp_path, "old.md", SHARED)
+    ingest_file(store, old)
+    add_revision(store, old_uri, SHARED, OWN)
+    paper = register_paper(store, "P", source_uri=old_uri)["paper_id"]
+    _replace_figures(store, old_uri, (0, None), [(1_000_000, "a figure of the paper", "{}", VECTOR, None)])
+    new = old.rename(old.with_name("new.md"))
+    new_uri = new.resolve().as_posix()
+    ingest_text(store, LATER, source_uri=new_uri, source_type="markdown")
+    add_revision(store, new_uri, LATER, SHARED)
+
+    relocate_paper(store, paper, str(new))
+
+    assert _revisions(store, new_uri) == [
+        (-1, "markdown", SHARED),
+        (0, "markdown", SHARED),
+        (0, "markdown", OWN),
+        (1, "markdown", LATER),
+        (2, "markdown", LATER),
+        (2, "markdown", SHARED),
+        (2, "figure", "a figure of the paper"),
+    ]
+    assert [tuple(r) for r in store.execute("SELECT source_uri, head FROM documents")] == [(new_uri, 2)]
+
+
+def test_a_name_with_figures_alone_takes_the_others_current_text(store):
+    """No text of the survivor is current, so the absorbed name's stays searchable."""
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, LATER, source_type="web")
+    _replace_figures(store, NOTE, (0, None), [(9000, "a figure", "{}", VECTOR, None)])
+
+    rename_document(store, PAGE, NOTE)
+    store.commit()
+
+    assert _revisions(store, NOTE) == [(0, "web", SHARED), (1, "web", LATER), (1, "figure", "a figure")]
+
+
+def test_the_others_current_text_wins_over_a_figure_that_says_the_same(store):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    _replace_figures(store, NOTE, (0, None), [(9000, SHARED, "{}", VECTOR, None)])
+
+    rename_document(store, PAGE, NOTE)
+    store.commit()
+
+    assert _revisions(store, NOTE) == [(1, "web", SHARED)]
+
+
+# --- search serves the head, and history on request --------------------------------
+
+EVERY_MODE = pytest.mark.parametrize("mode", ["fts", "vec", "hybrid"])
+STRONGER = "Opening, opening, opening: the opening of an opening."  # beats SHARED for the word in every keyword leg
+
+
+@EVERY_MODE
+@pytest.mark.usefixtures("query_vector")
+def test_a_superseded_passage_is_not_returned_and_takes_no_slot(store, mode):
+    ingest_text(store, STRONGER, source_uri=PAGE, source_type="web")
+    ingest_text(store, OWN + " No opening here.", source_uri=NOTE, source_type="markdown")
+    add_revision(store, PAGE, SHARED, source_type="web")
+
+    hits = search(store, "opening", mode=mode, top_k=2)
+
+    assert {h.content for h in hits} == {SHARED, OWN + " No opening here."}
+    assert [h.revision for h in hits if h.source_uri == PAGE] == [2]
+    assert not any(h.superseded for h in hits)
+    assert STRONGER not in {h.content for h in search(store, "opening", mode=mode, source_type="web")}
+
+
+@EVERY_MODE
+@pytest.mark.usefixtures("query_vector")
+def test_a_passage_superseded_in_one_document_cites_the_other(store, mode):
+    """The first document that held it has moved on: only the one that still says it is cited, and named."""
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    ingest_text(store, SHARED, source_uri=NOTE, source_type="markdown")
+    add_revision(store, PAGE, LATER, source_type="web")
+
+    (hit,) = (h for h in search(store, "opening", mode=mode) if h.content == SHARED)
+    assert (hit.source_uri, hit.also_in, hit.revision) == (NOTE, [], 1)
+
+    (hit,) = (h for h in search(store, "opening", mode=mode, include_superseded=True) if h.content == SHARED)
+    assert (hit.source_uri, hit.also_in, hit.revision, hit.superseded) == (NOTE, [PAGE], 1, False)
+
+
+@EVERY_MODE
+@pytest.mark.usefixtures("query_vector")
+def test_history_returns_both_texts_and_says_which_is_which(store, mode):
+    from knowledge_base.routes.search import search_index
+
+    ingest_text(store, STRONGER, source_uri=PAGE, source_type="web")
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-01-01 00:00:00'")
+    add_revision(store, PAGE, SHARED, source_type="web")
+    store.execute("UPDATE documents SET observed_at = '2026-03-01 00:00:00'")
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-02-01 00:00:00' WHERE revision = 2")
+    store.commit()
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=store):
+        now, history = (
+            {hit["content"]: hit for hit in json.loads(search_index("opening", mode=mode, include_superseded=asked))}
+            for asked in (False, True)
+        )
+
+    current = {"revision": 2, "ingested_at": "2026-02-01 00:00:00", "observed_at": "2026-03-01 00:00:00"}
+    earlier = {"revision": 1, "ingested_at": "2026-01-01 00:00:00", "superseded": True}
+    reported = ("revision", "ingested_at", "observed_at", "superseded")
+    assert set(now) == {SHARED} and set(history) == {SHARED, STRONGER}
+    for hit, expected in ((now[SHARED], current), (history[SHARED], current), (history[STRONGER], earlier)):
+        assert {key: hit[key] for key in reported if key in hit} == expected
+    assert [r[0] for r in store.execute("SELECT include_superseded FROM query_log ORDER BY id")] == [0, 1]
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_history_names_each_other_document_once(store):
+    """The passage is in no current revision: the first document that held it is cited, at the last that did."""
+    for uri in (PAGE, NOTE):
+        ingest_text(store, SHARED, source_uri=uri, source_type="markdown")
+        add_revision(store, uri, SHARED, OWN)
+        add_revision(store, uri, LATER)
+
+    (hit,) = (h for h in search(store, "opening", mode="fts", include_superseded=True) if h.content == SHARED)
+    assert (hit.source_uri, hit.revision, hit.superseded, hit.also_in) == (PAGE, 2, True, [NOTE])
+
+
+# --- ingest publishes revisions ----------------------------------------------------
+
+
+def _say(conn: sqlite3.Connection, *passages: str, uri: str = PAGE) -> dict:
+    return ingest_text(conn, "\n\n".join(passages), source_uri=uri, source_type="web")
+
+
+def _answer(added: int, skipped: int, revision: int, superseded: int) -> dict:
+    return {"chunks_added": added, "chunks_skipped": skipped, "revision": revision, "chunks_superseded": superseded}
+
+
+def _now(conn: sqlite3.Connection, uri: str = PAGE) -> set[str]:
+    return set(_ids(conn, uri))
+
+
+@pytest.mark.usefixtures("by_paragraph")
+@pytest.mark.parametrize("fault", ["embedder", "head"])
+def test_a_failed_ingest_leaves_the_earlier_revision_current(store, stub_document_embedder, fault):
+    _say(store, SHARED, OWN)
+    before = list(store.iterdump())
+    if fault == "embedder":
+        stub_document_embedder.down = 503
+    else:
+        store.execute(
+            "CREATE TEMP TRIGGER boom BEFORE UPDATE OF head ON documents BEGIN SELECT RAISE(ABORT, 'boom'); END"
+        )
+
+    with pytest.raises((httpx.HTTPStatusError, KnowledgeBaseError)):
+        _say(store, SHARED, LATER)
+
+    assert not store.in_transaction
+    assert list(store.iterdump()) == before
+
+
+def test_a_failed_text_keeps_the_page_whose_figures_were_replaced(store, stub_document_embedder):
+    """A page's figures are stored before its text, in their own transaction: the promise is about text."""
+    _say(store, SHARED)
+    _replace_figures(store, PAGE, (0, None), [(9000, "a new figure", "{}", VECTOR, None)])
+    stub_document_embedder.down = 503
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _say(store, LATER)
+
+    assert _now(store) == {SHARED, "a new figure"}
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_the_same_text_again_is_no_revision_and_is_observed(store, stub_document_embedder):
+    _say(store, SHARED, OWN)
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-01-01 00:00:00'")
+    store.execute("UPDATE documents SET observed_at = '2026-01-01 00:00:00'")
+    store.commit()
+    stub_document_embedder.clear()
+
+    assert _say(store, OWN, SHARED) == _answer(0, 2, 1, 0)
+
+    assert stub_document_embedder == []
+    rows = store.execute("SELECT content, chunk_index, ingested_at, observed_at > '2026-06' FROM all_passages")
+    then = "2026-01-01 00:00:00"
+    assert {tuple(r) for r in rows} == {(OWN, 0, then, 1), (SHARED, 1, then, 1)}
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_text_that_comes_back_is_a_new_revision_and_embeds_nothing(store, stub_document_embedder):
+    _say(store, SHARED)
+    _say(store, OWN)
+    stub_document_embedder.clear()
+
+    assert _say(store, SHARED) == _answer(0, 1, 3, 1)
+
+    assert stub_document_embedder == []
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", OWN), (3, "web", SHARED)]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+@pytest.mark.parametrize(
+    ("again", "answer"),
+    [
+        ((SHARED,), _answer(0, 1, 2, 1)),  # the last passage of the text went, or one part is sent alone
+        ((LATER,), _answer(1, 0, 2, 2)),  # a name reused for another text
+        ((SHARED, OWN, LATER), _answer(1, 2, 2, 0)),
+    ],
+    ids=["less", "other", "more"],
+)
+def test_each_ingest_is_the_whole_document(store, stub_document_embedder, again, answer):
+    _say(store, SHARED, OWN)
+
+    assert _say(store, *again) == answer
+    assert _now(store) == set(again)
+
+    stub_document_embedder.clear()
+    assert _say(store, SHARED, OWN, uri=NOTE)["revision"] == 1  # under its own name, what was hidden is found again
+    assert stub_document_embedder == []
+    assert {h.content for h in search(store, "opening passage", mode="fts")} >= {SHARED, OWN}
+
+
+def test_text_that_extracts_to_nothing_publishes_nothing(store):
+    _say(store, SHARED)
+    assert ingest_text(store, " \n ", source_uri=PAGE, source_type="web") == {"chunks_added": 0, "chunks_skipped": 0}
+    assert ingest_text(store, " \n ", source_uri=NOTE, source_type="web") == {"chunks_added": 0, "chunks_skipped": 0}
+    assert _now(store) == {SHARED}
+    assert [r[0] for r in store.execute("SELECT source_uri FROM documents")] == [PAGE]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_document_that_held_two_texts_before_the_upgrade_keeps_the_one_ingested(store):
+    for index, text in enumerate((SHARED, OWN)):
+        insert_chunk_vec(store, add_chunk(store, text, source_uri=PAGE, source_type="web", chunk_index=index), VECTOR)
+    store.commit()
+
+    assert _say(store, OWN) == _answer(0, 1, 2, 1)
+    assert _now(store) == {OWN}
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_pages_figures_stay_current_when_its_text_changes(store):
+    figure = (9000, "a figure of the page", "{}", VECTOR, None)
+    _replace_figures(store, PAGE, (0, None), [figure, (9001, LATER, "{}", VECTOR, None)])
+    assert _say(store, SHARED) == _answer(1, 0, 1, 0)  # the first text joins the figures stored before it
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-01-01 00:00:00'")
+    store.commit()
+
+    assert _say(store, LATER) == _answer(0, 1, 2, 1)  # the words of a figure, now text
+
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", LATER), (2, "figure", "a figure of the page")]
+    (hit,) = search(store, "figure", mode="fts")
+    assert (hit.revision, hit.ingested_at) == (2, "2026-01-01 00:00:00")
+
+
+def _meanwhile(embedder: StubEmbedder, db: Path, act) -> None:
+    """Run *act* on another connection while the next call embeds."""
+
+    def answer(texts, **_kwargs) -> list:
+        embedder.answer = lambda texts, **_: [VECTOR for _ in texts]
+        other = get_connection(db)
+        act(other)
+        other.close()
+        return [VECTOR for _ in texts]
+
+    embedder.answer = answer
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_two_calls_that_publish_at_once_are_two_revisions(store, stub_document_embedder, tmp_path):
+    _say(store, SHARED)
+    _meanwhile(stub_document_embedder, tmp_path / "test.db", lambda other: _say(other, OWN))
+
+    assert _say(store, LATER) == _answer(1, 0, 3, 1)
+
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", OWN), (3, "web", LATER)]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_two_calls_that_bring_one_new_passage_store_one_and_refuse_the_other(store, stub_document_embedder, tmp_path):
+    _say(store, SHARED)
+    _meanwhile(stub_document_embedder, tmp_path / "test.db", lambda other: _say(other, OWN, LATER))
+
+    with pytest.raises(KnowledgeBaseError, match=RETRY):
+        _say(store, LATER, "A passage of the refused call.")
+
+    assert _now(store) == {OWN, LATER}
+    assert store.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 3
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_figure_stored_while_a_text_is_published_is_current(store, stub_document_embedder, tmp_path):
+    _say(store, SHARED)
+    figure = (9000, "a figure of the page", "{}", VECTOR, None)
+    _meanwhile(
+        stub_document_embedder, tmp_path / "test.db", lambda other: _replace_figures(other, PAGE, (0, None), [figure])
+    )
+
+    _say(store, LATER)
+
+    assert _now(store) == {LATER, "a figure of the page"}
+
+
+@pytest.mark.parametrize("source_type", ["figure", "letter"])
+def test_a_file_is_refused_as_a_type_no_text_has(store, stub_document_embedder, tmp_path, source_type):
+    """A figure has no history: a file stored as one would keep each of its texts in searches."""
+    path, _uri = _file(tmp_path, "a.md", SHARED)
+    ingest_file(store, path, source_type="note")
+    stub_document_embedder.clear()
+
+    for call in (ingest_file, reingest_file):
+        with pytest.raises(ValidationError, match="source_type must be one of code, markdown, note, pdf, web"):
+            call(store, path, source_type=source_type)
+
+    assert stub_document_embedder == []
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_file_is_revised_by_ingest_and_replaced_by_reingest(store, tmp_path):
+    path, uri = _file(tmp_path, "a.md", SHARED)
+    assert ingest_file(store, path) == {"file": uri, **_answer(1, 0, 1, 0)}
+    path.write_text(OWN)
+    assert ingest_file(store, path) == {"file": uri, **_answer(1, 0, 2, 1)}
+
+    path.write_text(LATER)
+    assert reingest_file(store, path) == {"file": uri, "chunks_deleted": 2, "chunks_added": 1}
+    assert _revisions(store, uri) == [(3, "markdown", LATER)]
 
 
 # --- every other reader, and moves ------------------------------------------------
@@ -509,12 +933,13 @@ def test_a_shared_passage_counts_once(store, tmp_path, capsys):
         promote_space(store, strategy)
 
 
+@pytest.mark.usefixtures("by_paragraph")
 def test_papers_sharing_one_footer_are_still_compared(store):
     """Two papers are compared on the passages they do not share, and a pair with nothing else is skipped."""
     papers = []
     for uri, own in (("/a.pdf", "text of a"), ("/b.pdf", "text of b"), ("/copy.pdf", None)):
-        for text in ("the publisher's footer", *([own] if own else [])):
-            ingest_text(store, text, source_uri=uri, source_type="pdf")
+        text = "\n\n".join(["the publisher's footer", *([own] if own else [])])
+        ingest_text(store, text, source_uri=uri, source_type="pdf")
         papers.append(register_paper(store, uri, source_uri=uri)["paper_id"])
     store.execute("INSERT INTO config (key, value) VALUES ('auto_relate_enabled', 'true')")
 

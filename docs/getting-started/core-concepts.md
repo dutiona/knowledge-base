@@ -21,6 +21,12 @@ retrieval. Each chunk has:
 - **chunk_index** -- position within the source document (figure chunks use a special
   encoding: `1_000_000 + page * 1000 + fig_idx`)
 
+### Documents and revisions
+
+A document is a name (`source_uri`) and the text last ingested under it. Text that changed becomes the document's current
+**revision**: searches return that one alone, and the earlier ones on request. The same passage in two revisions, or in
+two documents, is stored once. See [Revisions](../usage/ingesting-documents.md#revisions).
+
 ### Papers
 
 Metadata records for research papers. A paper stores:

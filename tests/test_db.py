@@ -1833,32 +1833,3 @@ def test_bind_records_the_key_file_source_never_its_path(tmp_path, monkeypatch, 
     for secret in (key, str(key_file)):
         assert secret not in caplog.text
         assert not any(secret in value for value in config.values())
-
-
-def test_opening_a_store_deletes_the_folder_summaries_an_earlier_release_left(kb_conn, tmp_path):
-    chunk = add_chunk(kb_conn, "A passage.", source_uri="/docs/a.md")
-    insert_chunk_vec(kb_conn, chunk, [0.1] * TEST_EMBED_DIM)
-    (space,) = kb_conn.execute("SELECT name FROM embed_spaces").fetchone()
-    kb_conn.execute("INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/docs', 's', 'h')")
-    kb_conn.execute(
-        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, '/docs')",
-        (_serialize_f32([0.1] * TEST_EMBED_DIM),),
-    )
-    kb_conn.execute("INSERT INTO folder_summary_truncations VALUES ('/docs', ?, 9, 4)", (space,))
-    kb_conn.commit()
-    before = _rows_but_folder_tables(kb_conn)
-
-    init_schema(kb_conn)
-
-    other = get_connection(tmp_path / "test.db")
-    for table in ("folder_summaries", "folder_summaries_vec", "folder_summary_truncations"):
-        assert other.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0  # noqa: S608  # literal names
-    assert _rows_but_folder_tables(other) == before
-    other.close()
-
-
-def _rows_but_folder_tables(conn: sqlite3.Connection) -> dict[str, list[tuple]]:
-    tables = [
-        r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'folder%'")
-    ]
-    return {table: [tuple(row) for row in conn.execute(f"SELECT * FROM [{table}]")] for table in tables}  # noqa: S608

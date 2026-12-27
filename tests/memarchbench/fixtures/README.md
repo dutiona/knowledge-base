@@ -103,9 +103,9 @@ whose sha256 is `snapshot_sha256` in `golden_baseline.json`, placed at
 
     ~/.local/share/knowledge-base/snapshots/<sha256>.db
 
-read-only, with no `-wal` or `-shm` beside it. The harness hashes it, copies it into memory and never writes to it.
-On a machine without it, the two tests of `test_retrieval_quality.py` skip; under `GOLDEN_SNAPSHOT=required`, which the
-Verify list of `AGENTS.md` sets, they fail.
+read-only, with no `-wal` or `-shm` beside it. The harness hashes it, copies it into memory, brings the copy to the
+current schema and never writes to the file. On a machine without it, the tests of `test_retrieval_quality.py` skip;
+under `GOLDEN_SNAPSHOT=required`, which the Verify list of `AGENTS.md` sets, they fail.
 
 Keep every snapshot a committed set was judged on: it is the text behind the hashes, and the only way to carry the
 judgments over to a store that cuts the papers differently.

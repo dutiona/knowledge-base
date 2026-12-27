@@ -13,9 +13,10 @@ import pytest
 from knowledge_base.db import insert_chunk_vec, purge_deleted_content
 from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError
+from knowledge_base.indexer import main
 from knowledge_base.ingest import _insert_chunk
 from knowledge_base.utils import content_hash, serialize_f32
-from tests.conftest import StubEmbedder, add_chunk
+from tests.conftest import StubEmbedder, add_chunk, add_revision, roll_back_v8
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 SECRET = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay"  # an example shape, built here and nowhere committed as one
@@ -141,8 +142,6 @@ def _raw_chunk(conn, content: str, *, uri: str = "/d/doc.md", metadata: str = "{
 
 
 def _run(db: Path, *argv: str) -> int:
-    from knowledge_base.indexer import main
-
     with pytest.raises(SystemExit) as done:
         main(["--db", str(db), *argv])
     return int(done.value.code or 0)
@@ -155,9 +154,6 @@ def _seed_dirty(conn) -> dict[str, int]:
         "uri": _raw_chunk(conn, "plain two", uri="https://reader:example-pass@docs.example.test/p"),
         "clean": _raw_chunk(conn, "plain three", uri="/d/c.md"),
     }
-    conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (f"a.md: {SECRET}",)
-    )
     conn.commit()
     return ids
 
@@ -172,7 +168,6 @@ def test_report_counts_without_printing_matches(kb_conn, tmp_path, capsys):
     assert report["rows_to_rewrite"] == {"content": 1, "metadata": 1, "source_uri": 1}
     assert report["chunk_ids"] == sorted([ids["content"], ids["metadata"], ids["uri"]])
     assert report["spans"] == {"github-pat": 1, "aws-access-key": 1}
-    assert report["folder_summaries_to_rebuild"] == 1
     assert report["rewrite_incomplete"] is False
     for secret in (SECRET, AWS_KEY, "example-pass"):
         assert not _shows((out + err).encode(), secret, 8)
@@ -417,9 +412,6 @@ def test_rewrite_leaves_no_secret_bytes(kb_conn, tmp_path, vectors, capsys):
     db = tmp_path / "test.db"
     _with_vector(kb_conn, f"the deploy key is {SECRET}", uri="/d/a.md")
     _with_vector(kb_conn, "plain", uri="/d/b.md")
-    kb_conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (f"a.md: {SECRET}",)
-    )
     kb_conn.commit()
     old_vector = serialize_f32(_hash_vector(f"the deploy key is {SECRET}"))
     kb_conn.close()
@@ -431,7 +423,6 @@ def test_rewrite_leaves_no_secret_bytes(kb_conn, tmp_path, vectors, capsys):
     assert old_vector[:16] not in data
     conn = _open(db)
     assert not conn.execute("SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ?", (SECRET.split("_", 1)[1],)).fetchone()
-    assert conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
     conn.close()
     capsys.readouterr()
     assert _run(db, "redact") == 0
@@ -505,43 +496,37 @@ def test_rewrite_resumes_after_an_interruption(kb_conn, tmp_path, vectors, monke
     assert not _shows(_file_bytes(db), SECRET, 12)
 
 
-def test_a_summary_that_alone_holds_a_secret_is_reported_and_deleted(kb_conn, tmp_path, vectors, capsys):
-    """An earlier release left it (#723): no passage holds the secret, and nothing builds the summary again."""
+@pytest.mark.parametrize("secret", [True, False])
+def test_the_step_to_v8_asks_for_a_rewrite_when_a_summary_held_a_secret(kb_conn, tmp_path, vectors, capsys, secret):
+    """v0.2.0-rc.7 kept folder summaries (#723): the step drops them, and their bytes stay until a rewrite."""
     db = tmp_path / "test.db"
     _with_vector(kb_conn, "plain prose", uri="/d/a.md")
+    roll_back_v8(kb_conn)
+    kb_conn.execute("DROP TABLE folder_summaries_vec")  # as that release made it
     kb_conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (f"a.md: {SECRET}",)
+        f"CREATE VIRTUAL TABLE folder_summaries_vec USING vec0(embedding float[{TEST_EMBED_DIM}], +folder_path TEXT)"
+    )
+    summary = f"a.md: {SECRET if secret else 'plain prose'}"
+    kb_conn.execute(
+        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (summary,)
+    )
+    kb_conn.execute(
+        "INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, '/d')", (serialize_f32(_vector(1)),)
     )
     kb_conn.commit()
     kb_conn.close()
     vectors.clear()
-    assert _run(db, "redact") == 1
-    assert json.loads(capsys.readouterr().out)["folder_summaries_to_rebuild"] == 1
 
-    assert _run(db, "redact", "--rewrite") == 0
+    main(["--db", str(db), "migrate"])
+    capsys.readouterr()
 
-    assert _run(db, "redact") == 0
+    assert _run(db, "redact") == int(secret)
+    assert json.loads(capsys.readouterr().out)["rewrite_incomplete"] is secret
+    if secret:
+        assert _run(db, "redact", "--rewrite") == 0
+        assert _run(db, "redact") == 0
     assert not _shows(_file_bytes(db), SECRET, 12)
     assert vectors == []
-
-
-def test_a_refused_rewrite_keeps_a_summarys_secret_reported(kb_conn, tmp_path, vectors):
-    """Opening the store deleted the summary (#723); its bytes are still in the file until a rewrite purges it."""
-    db = tmp_path / "test.db"
-    _with_vector(kb_conn, "plain prose", uri="/d/a.md")
-    kb_conn.execute(
-        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (f"a.md: {SECRET}",)
-    )
-    kb_conn.commit()
-
-    assert _run(db, "redact", "--rewrite") == 1  # kb_conn is still open: the server's connection
-
-    assert kb_conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
-    assert _run(db, "redact") == 1
-    kb_conn.close()
-    assert _run(db, "redact", "--rewrite") == 0
-    assert _run(db, "redact") == 0
-    assert not _shows(_file_bytes(db), SECRET, 12)
 
 
 def _legacy_windows(text: str, size: int = 1000, overlap: int = 200) -> list[str]:
@@ -701,6 +686,7 @@ def test_rewrite_pairs_windows_the_markdown_chunker_stored_stripped(kb_conn, tmp
 
 def _held_too(conn, chunk_id: int, uri: str, *, metadata: str = "{}", index: int = 0) -> None:
     """A second document holding a stored chunk, its metadata as stored before #592."""
+    conn.execute("INSERT OR IGNORE INTO documents VALUES (?, 1, datetime('now'))", (uri,))
     conn.execute(
         "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index, metadata)"
         " VALUES (?, ?, 'markdown', ?, ?)",
@@ -757,12 +743,32 @@ def test_a_merge_keeps_both_documents(kb_conn, tmp_path, vectors):
     conn.close()
 
 
+def test_a_secret_of_a_superseded_revision_is_redacted(kb_conn, tmp_path, vectors, capsys):
+    db = tmp_path / "test.db"
+    _with_vector(kb_conn, f"the deploy key is {SECRET}", uri="content://b")
+    add_revision(kb_conn, "content://b", "the deploy key has gone")
+    kb_conn.close()
+
+    assert _run(db, "redact") == 1
+    assert json.loads(capsys.readouterr().out)["rows_to_rewrite"]["content"] == 1
+    assert _run(db, "redact", "--rewrite") == 0
+
+    assert not _shows(_file_bytes(db), SECRET, 12)
+    conn = _open(db)
+    rows = conn.execute("SELECT revision, is_head, content FROM all_passages ORDER BY revision").fetchall()
+    conn.close()
+    assert [tuple(r) for r in rows] == [
+        (1, 0, "the deploy key is [REDACTED:github-pat]"),
+        (2, 1, "the deploy key has gone"),
+    ]
+
+
 def test_two_uris_that_differ_by_userinfo_become_one_document(kb_conn, tmp_path, vectors):
     db = tmp_path / "test.db"
     clean, dirty = "https://docs.example.test/p", "https://reader:example-pass@docs.example.test/p"
-    shared = _with_vector(kb_conn, "a passage both revisions hold", uri=clean)
+    shared = _with_vector(kb_conn, "a passage both hold", uri=clean)
     _held_too(kb_conn, shared, dirty)
-    _with_vector(kb_conn, "a passage of the later one", uri=dirty, index=1)
+    _with_vector(kb_conn, "a passage of the other", uri=dirty, index=1)
     kb_conn.executemany("INSERT INTO document_sessions VALUES (?, ?)", [(clean, "s1"), (dirty, "s1"), (dirty, "s2")])
     kb_conn.commit()
     kb_conn.close()
@@ -770,8 +776,13 @@ def test_two_uris_that_differ_by_userinfo_become_one_document(kb_conn, tmp_path,
     assert _run(db, "redact", "--rewrite") == 0
 
     conn = _open(db)
-    held = conn.execute("SELECT source_uri, content FROM passages ORDER BY chunk_index").fetchall()
-    assert [tuple(r) for r in held] == [(clean, "a passage both revisions hold"), (clean, "a passage of the later one")]
+    held = conn.execute("SELECT source_uri, revision, content FROM all_passages ORDER BY revision DESC, chunk_index")
+    assert [tuple(r) for r in held] == [
+        (clean, 1, "a passage both hold"),
+        (clean, 0, "a passage both hold"),
+        (clean, 0, "a passage of the other"),
+    ]
+    assert [tuple(r) for r in conn.execute("SELECT source_uri, head FROM documents")] == [(clean, 1)]
     assert [tuple(r) for r in conn.execute("SELECT * FROM document_sessions")] == [(clean, "s1"), (clean, "s2")]
     conn.close()
     assert not _shows(_file_bytes(db), "example-pass", 11)

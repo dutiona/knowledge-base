@@ -4142,7 +4142,7 @@ def test_ingest_text_stores_chunks_under_its_source_uri(kb_conn):
     )
 
     rows = _rows(kb_conn, "content:///notes.md")
-    assert result == {"chunks_added": len(rows), "chunks_skipped": 0}
+    assert result == {"chunks_added": len(rows), "chunks_skipped": 0, "revision": 1, "chunks_superseded": 0}
     assert len(rows) > 1
     assert {r["source_type"] for r in rows} == {"markdown"}
     assert {json.loads(r["metadata"])["title"] for r in rows} == {"N"}
@@ -4156,21 +4156,21 @@ def test_ingest_text_skips_identical_text(kb_conn):
     first = ingest_text(kb_conn, "a short note", source_uri="content:///a", source_type="markdown")
     again = ingest_text(kb_conn, "a short note", source_uri="content:///a", source_type="markdown")
 
-    assert first == {"chunks_added": 1, "chunks_skipped": 0}
-    assert again == {"chunks_added": 0, "chunks_skipped": 1}
+    assert first == {"chunks_added": 1, "chunks_skipped": 0, "revision": 1, "chunks_superseded": 0}
+    assert again == {"chunks_added": 0, "chunks_skipped": 1, "revision": 1, "chunks_superseded": 0}
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
-def test_ingest_text_adds_a_revision_beside_the_original(kb_conn):
+def test_ingest_text_makes_changed_text_current_and_keeps_the_original(kb_conn):
     from knowledge_base.ingest import ingest_text
 
     ingest_text(kb_conn, "the first version", source_uri="content:///doc", source_type="markdown")
-    before = [tuple(r) for r in _rows(kb_conn, "content:///doc")]
+    stored = "SELECT * FROM chunk_occurrences WHERE revision = 1"
+    before = [tuple(r) for r in kb_conn.execute(stored)]
     ingest_text(kb_conn, "the second version", source_uri="content:///doc", source_type="markdown")
 
-    after = [tuple(r) for r in _rows(kb_conn, "content:///doc")]
-    assert after[: len(before)] == before
-    assert len(after) == len(before) + 1
+    assert [r["content"] for r in _rows(kb_conn, "content:///doc")] == ["the second version"]
+    assert [tuple(r) for r in kb_conn.execute(stored)] == before
 
 
 def test_ingest_text_stores_nothing_when_the_embedder_fails(kb_conn, stub_document_embedder):
@@ -4199,7 +4199,7 @@ def test_ingest_text_stores_repeated_chunks_once(kb_conn):
 
     result = ingest_text(kb_conn, text, source_uri="content:///rep", source_type="markdown")
 
-    assert result == {"chunks_added": distinct, "chunks_skipped": len(chunks) - distinct}
+    assert (result["chunks_added"], result["chunks_skipped"]) == (distinct, len(chunks) - distinct)
     assert len(_rows(kb_conn, "content:///rep")) == distinct
     assert not kb_conn.in_transaction
 

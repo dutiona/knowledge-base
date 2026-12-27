@@ -13,7 +13,7 @@ from .papers import add_relationship
 
 
 def _get_paper_embeddings(conn: sqlite3.Connection, paper_id: int) -> list[sqlite3.Row]:
-    """Return [(chunk_id, embedding_blob), ...] for a paper's non-figure chunks.
+    """Return [(chunk_id, embedding_blob), ...] for a paper's current non-figure chunks.
 
     Its documents are its paper_paths; without one that holds a chunk (e.g. duplicate source_uri conflict),
     the first document holding its abstract chunk.
@@ -25,7 +25,7 @@ def _get_paper_embeddings(conn: sqlite3.Connection, paper_id: int) -> list[sqlit
         " WHERE chunk_id = (SELECT abstract_chunk_id FROM papers WHERE id = ?) ORDER BY id LIMIT 1)",
     ):
         rows = conn.execute(
-            f"SELECT chunk_id, embedding FROM [{vec_table}] WHERE rowid IN (SELECT chunk_id FROM chunk_occurrences"  # noqa: S608  # trusted internal identifier and constant SQL
+            f"SELECT chunk_id, embedding FROM [{vec_table}] WHERE rowid IN (SELECT id FROM passages"  # noqa: S608  # trusted internal identifier and constant SQL
             f" WHERE source_type != 'figure' AND source_uri {document})",
             (paper_id,),
         ).fetchall()

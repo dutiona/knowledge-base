@@ -54,14 +54,9 @@ def _drop_v3(conn: sqlite3.Connection) -> None:
 
 
 def _drop_v4(conn: sqlite3.Connection) -> None:
-    _drop_v5(conn)
+    _drop_v6(conn)
     conn.execute("DROP TRIGGER IF EXISTS chunks_au_truncations")
     conn.execute("DROP TABLE IF EXISTS embed_truncations")
-
-
-def _drop_v5(conn: sqlite3.Connection) -> None:
-    _drop_v6(conn)
-    conn.execute("DROP TABLE IF EXISTS folder_summary_truncations")
 
 
 def _drop_v6(conn: sqlite3.Connection) -> None:
@@ -71,13 +66,6 @@ def _drop_v6(conn: sqlite3.Connection) -> None:
 
 def _v6_shape(conn: sqlite3.Connection) -> list[tuple]:
     return [tuple(r) for r in conn.execute("SELECT type, name, sql FROM sqlite_master WHERE name = 'query_log'")]
-
-
-def _v5_shape(conn: sqlite3.Connection) -> list[tuple]:
-    return [
-        tuple(r)
-        for r in conn.execute("SELECT type, name, sql FROM sqlite_master WHERE name = 'folder_summary_truncations'")
-    ]
 
 
 def _v4_shape(conn: sqlite3.Connection) -> list[tuple]:
@@ -130,25 +118,6 @@ def test_a_v6_store_rolled_back_to_v5_migrates_again_with_its_log(tmp_path):
     conn = get_connection(tmp_path / "v6.db")
     assert migrate.get_schema_version(conn) == migrate.CURRENT_SCHEMA_VERSION
     assert [r["query"] for r in conn.execute("SELECT query FROM query_log")] == ["attention"]
-
-
-# --- schema v5 (#656) -----------------------------------------------------------
-
-
-def test_a_v4_database_migrates_to_v5(tmp_path):
-    conn = get_connection(tmp_path / "v4.db")
-    init_schema(conn)
-    fresh = _v5_shape(conn)
-    assert [r[1] for r in fresh] == ["folder_summary_truncations"]
-    _drop_v5(conn)
-    migrate.set_schema_version(conn, 4)
-    conn.commit()
-
-    migrate.migrate(conn, backup_dir=tmp_path / "backups")
-
-    conn = get_connection(tmp_path / "v4.db")
-    assert migrate.get_schema_version(conn) == migrate.CURRENT_SCHEMA_VERSION
-    assert _v5_shape(conn) == fresh
 
 
 # --- schema v4 (#620) -----------------------------------------------------------

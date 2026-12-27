@@ -28,9 +28,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .exceptions import KnowledgeBaseError
+from .redact import scrub
 
 __all__ = [
     "CURRENT_SCHEMA_VERSION",
+    "PENDING_KEY",
     "SCHEMA_VERSION_KEY",
     "add_v2_space_columns",
     "add_v3_embed_refusals",
@@ -38,6 +40,7 @@ __all__ = [
     "add_v5_folder_summary_truncations",
     "add_v6_query_log",
     "add_v7_chunk_occurrences",
+    "add_v8_revisions",
     "backup_database",
     "get_schema_version",
     "migrate",
@@ -50,13 +53,16 @@ __all__ = [
 
 #: The schema version this build targets. A fresh DB is stamped with this; the
 #: read path validates against it.
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 #: The source types a stored passage can have.
 SOURCE_TYPE_CHECK = "CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'))"
 
 #: `config` key under which the applied schema version is stored.
 SCHEMA_VERSION_KEY = "schema_version"
+
+#: In ``config`` while the file may hold the bytes of a secret whose row is gone, until ``redact --rewrite`` purges it.
+PENDING_KEY = "redact_rewrite_pending"
 
 #: Migration type: ``(fn, disable_fk)`` — ``fn(conn)`` performs the DDL for one
 #: version step, ``disable_fk`` toggles ``PRAGMA foreign_keys`` around it (for
@@ -129,7 +135,7 @@ def add_v4_embed_truncations(conn: sqlite3.Connection) -> None:
 def add_v5_folder_summary_truncations(conn: sqlite3.Connection) -> None:
     """v5 (#656): the folder summaries whose vector was cut to fit ``max_input_tokens``, with counts; commits nothing.
 
-    Nothing writes one since #723; the table stays until the next schema step drops it.
+    Nothing writes one since #723, and v8 drops the table.
     """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS folder_summary_truncations ("
@@ -212,6 +218,50 @@ def add_v7_chunk_occurrences(conn: sqlite3.Connection) -> None:
         conn.execute(f"ALTER TABLE chunks DROP COLUMN {column}")
 
 
+def add_v8_revisions(conn: sqlite3.Connection) -> None:
+    """v8 (#677): each document's current revision, and the revision each of its rows is in; commits nothing.
+
+    Everything a document holds is its revision 1, and its head, so ``passages`` serves what it served. The folder
+    summaries go (#723). Dropping one that held a secret leaves its bytes in the file, so ``redact`` then asks for a
+    rewrite.
+    """
+    conn.execute(
+        "CREATE TABLE documents (source_uri TEXT PRIMARY KEY, head INTEGER NOT NULL, observed_at TEXT NOT NULL)"
+        " WITHOUT ROWID"
+    )
+    conn.execute(
+        "INSERT INTO documents SELECT source_uri, 1, MAX(ingested_at) FROM chunk_occurrences GROUP BY source_uri"
+    )
+    conn.execute("ALTER TABLE chunk_occurrences ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+    conn.execute("DROP INDEX idx_chunk_occurrences_document")
+    conn.execute(
+        "CREATE UNIQUE INDEX idx_chunk_occurrences_document ON chunk_occurrences(source_uri, revision, chunk_id)"
+    )
+    # A foreign key, which SQLite cannot add to a table: without its document's row a passage would leave every reader.
+    for name, event in (("insert", "INSERT"), ("update", "UPDATE OF source_uri")):
+        conn.execute(
+            f"CREATE TRIGGER chunk_occurrences_document_{name} BEFORE {event} ON chunk_occurrences"  # noqa: S608  # literal names
+            " WHEN NOT EXISTS (SELECT 1 FROM documents WHERE source_uri = NEW.source_uri)"
+            " BEGIN SELECT RAISE(ABORT, 'a passage needs the row of its document'); END"
+        )
+    conn.execute("DROP VIEW passages")
+    conn.execute(
+        "CREATE VIEW all_passages AS SELECT c.id, c.content_hash, c.content, o.id AS occurrence_id, o.source_uri,"
+        " o.source_type, o.chunk_index, o.chunk_strategy, o.metadata, o.ingested_at, o.revision,"
+        " o.revision = d.head AS is_head, d.observed_at"
+        " FROM chunk_occurrences o JOIN chunks c ON c.id = o.chunk_id JOIN documents d ON d.source_uri = o.source_uri"
+    )
+    conn.execute("CREATE VIEW passages AS SELECT * FROM all_passages WHERE is_head")
+    conn.execute("ALTER TABLE query_log ADD COLUMN include_superseded INTEGER NOT NULL DEFAULT 0")
+
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'folder_summaries'").fetchone():
+        summaries = conn.execute("SELECT summary FROM folder_summaries").fetchall()
+        if any(scrub(summary) != summary for (summary,) in summaries):
+            conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')", (PENDING_KEY,))
+    for table in ("folder_summary_truncations", "folder_summaries_vec", "folder_summaries"):
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: (add_v2_space_columns, False),
     3: (add_v3_embed_refusals, False),
@@ -219,6 +269,7 @@ _MIGRATIONS: dict[int, Migration] = {
     5: (add_v5_folder_summary_truncations, False),
     6: (add_v6_query_log, False),
     7: (add_v7_chunk_occurrences, False),
+    8: (add_v8_revisions, False),
 }
 
 

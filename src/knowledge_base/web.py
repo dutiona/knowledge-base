@@ -1013,12 +1013,13 @@ def ingest_url(
     Uses trafilatura for content extraction (strips boilerplate, extracts main content).
     Falls back to browser rendering when trafilatura extracts insufficient content.
 
-    The document is stored under the URL without its userinfo, in *session_id* when one is given. Its text is
-    insert-only, as ``ingest_text`` stores it; its figures are replaced, but one whose new description fails stays and
+    The document is stored under the URL without its userinfo, in *session_id* when one is given. Its text is stored as
+    ``ingest_text`` does, which deletes none; its figures are replaced, but one whose new description fails stays and
     is counted in ``figures_failed``.
 
     Returns ``url``, ``source_uri``, ``source_type``, ``browser_rendered``, ``figures_extracted``, ``figures_failed``,
-    ``chunks_added`` and ``chunks_skipped``, and ``title`` when a chunk was added. Raises ValidationError for a URL
+    ``chunks_added`` and ``chunks_skipped``, ``revision`` and ``chunks_superseded`` when the page has text, and
+    ``title`` when a chunk was added. Raises ValidationError for a URL
     that is refused or cannot be fetched.
     """
     try:

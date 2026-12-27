@@ -786,6 +786,7 @@ TEXT_STORES = {
 NOT_TEXT = {
     "config",
     "document_sessions",
+    "documents",
     "embed_refusals",
     "embed_spaces",
     "embed_truncations",

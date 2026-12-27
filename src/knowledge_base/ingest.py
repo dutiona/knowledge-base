@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from itertools import groupby
 from pathlib import Path
+from typing import NamedTuple
 
 from .chunking import (
     CHUNK_OVERLAP,
@@ -25,6 +26,7 @@ from .chunking import (
     chunk_text as _chunk_text,
 )
 from .db import (
+    _batched_execute,
     _batched_select,
     bump_chunk_count,
     get_vec_table_name,
@@ -116,6 +118,18 @@ def _detect_source_type(path: Path) -> str:
     return "markdown"
 
 
+#: What a file's text can be stored as. A figure is what extraction finds in it, and has no history.
+_FILE_SOURCE_TYPES = ("code", "markdown", "note", "pdf", "web")
+
+
+def _file_source_type(path: Path, given: str | None) -> str:
+    if given is None:
+        return _detect_source_type(path)
+    if given not in _FILE_SOURCE_TYPES:
+        raise ValidationError(f"source_type must be one of {', '.join(_FILE_SOURCE_TYPES)}, got {given!r}")
+    return given
+
+
 def _embed_with_config(conn: sqlite3.Connection, texts: list[str]) -> tuple[list[list[float] | None], Cuts]:
     """Embed document *texts* into the active space, after its identity check (ADR-0015 §3, #573).
 
@@ -172,22 +186,40 @@ def _hold(
     chunk_strategy: str = "mechanical",
     metadata: str = "{}",
     ingested_at: str,
+    revision: int | None = None,
 ) -> None:
     """Record that a document holds a stored chunk, and where; commits nothing.
 
-    A document holds a chunk once, as its latest ingest found it, but a figure never replaces the document's own text.
-    A chunk another call deleted meanwhile raises ``IntegrityError``.
+    A *revision* holds a chunk once, as its latest ingest found it, but a figure never replaces the document's own text,
+    and text keeps the time its revision was published.
+    Without one it is the document's head, read once the first statement holds the write lock, so no concurrent call
+    can move the head in between. A chunk another call deleted meanwhile raises ``IntegrityError``.
     """
     conn.execute(
+        "INSERT INTO documents (source_uri, head, observed_at) VALUES (?, 1, ?) ON CONFLICT DO NOTHING",
+        (source_uri, ingested_at),
+    )
+    conn.execute(
         "INSERT INTO chunk_occurrences"
-        " (chunk_id, source_uri, source_type, chunk_index, chunk_strategy, metadata, ingested_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(source_uri, chunk_id) DO UPDATE SET source_type = excluded.source_type,"
+        " (chunk_id, source_uri, revision, source_type, chunk_index, chunk_strategy, metadata, ingested_at)"
+        " VALUES (?, ?, coalesce(?, (SELECT head FROM documents WHERE source_uri = ?)), ?, ?, ?, ?, ?)"
+        " ON CONFLICT(source_uri, revision, chunk_id) DO UPDATE SET source_type = excluded.source_type,"
         " chunk_index = excluded.chunk_index, chunk_strategy = excluded.chunk_strategy, metadata = excluded.metadata,"
-        " ingested_at = excluded.ingested_at"
+        " ingested_at ="
+        " iif(chunk_occurrences.source_type = 'figure', excluded.ingested_at, chunk_occurrences.ingested_at)"
         " WHERE excluded.source_type <> 'figure' OR chunk_occurrences.source_type = 'figure'",
         # The metadata is neither hashed nor embedded, so this is its one complete point to redact.
-        (chunk_id, source_uri, source_type, chunk_index, chunk_strategy, redact_metadata(metadata), ingested_at),
+        (
+            chunk_id,
+            source_uri,
+            revision,
+            source_uri,
+            source_type,
+            chunk_index,
+            chunk_strategy,
+            redact_metadata(metadata),
+            ingested_at,
+        ),
     )
 
 
@@ -206,8 +238,9 @@ def _insert_chunk(
     bump_count: bool = True,
     cut: tuple[int, int] | None = None,
     ingested_at: str | None = None,
+    revision: int | None = None,
 ) -> int:
-    """Insert a new chunk, its embedding and its first document.
+    """Insert a new chunk, its embedding and its first document, in *revision* (``_hold``'s).
 
     Returns the new chunk id. *cut* is the (tokens counted, tokens kept) of an *embedding* the embedder cut to fit,
     recorded with the vector against the space that owns *vec_table* (#648).
@@ -230,6 +263,7 @@ def _insert_chunk(
         chunk_strategy=chunk_strategy,
         metadata=metadata,
         ingested_at=ingested_at or _now(),
+        revision=revision,
     )
 
     if embedding is not None:
@@ -259,7 +293,7 @@ def replace_figures(
 
     Returns the number of figures held and the number let go.
     """
-    already = "SELECT 1 FROM chunk_occurrences WHERE source_uri = ? AND chunk_id = ?"
+    already = "SELECT 1 FROM passages WHERE source_uri = ? AND id = ?"
     replaced = set(old_ids)
     held: set[int] = set()
     n_vectors = 0
@@ -299,7 +333,19 @@ def replace_figures(
         if n_vectors:
             bump_chunk_count(conn, vec_table, n_vectors)
         gone = [chunk_id for chunk_id in old_ids if chunk_id not in held]
-        release_chunks(conn, source_uri, gone)
+        _batched_execute(
+            conn,
+            "DELETE FROM chunk_occurrences WHERE source_uri = ? AND source_type = 'figure' AND chunk_id IN ({ph})",
+            gone,
+            [source_uri],
+        )
+        earlier_text = _batched_select(
+            conn,
+            "SELECT chunk_id FROM chunk_occurrences WHERE chunk_id IN ({ph}) AND source_uri = ?",
+            gone,
+            [source_uri],
+        )
+        release_chunks(conn, source_uri, list(set(gone) - {row["chunk_id"] for row in earlier_text}))
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -488,6 +534,23 @@ def _file_chunks(
     ], effective_strategy
 
 
+class _Stored(NamedTuple):
+    """What storing a document's text did."""
+
+    added: int
+    skipped: int
+    held: dict[int, str]  #: the id of each chunk the text is made of to its content, in document order
+    revision: int | None = None  #: the document's current revision; None when there was no text to store
+    superseded: int = 0  #: how many passages of the revision before are not in this one
+
+    def answer(self) -> dict[str, int]:
+        """What an ingest reports of it."""
+        counts = {"chunks_added": self.added, "chunks_skipped": self.skipped}
+        if self.revision is not None:
+            counts |= {"revision": self.revision, "chunks_superseded": self.superseded}
+        return counts
+
+
 def _insert_chunks(
     conn: sqlite3.Connection,
     items: list[_Item],
@@ -496,16 +559,16 @@ def _insert_chunks(
     source_type: str,
     chunk_strategy: str,
     session_id: str | None = None,
-) -> tuple[int, int, dict[int, str]]:
-    """Make *source_uri* hold the *items*, every new one embedded before the first write; commits nothing.
+) -> _Stored:
+    """Make the *items* the current text of *source_uri*, each new one embedded before the first write; commits nothing.
 
+    When the current revision holds other text passages than the *items*, one more or one less, they become the next
+    revision, and the document's figures move to it. The same ones only have their position and labels refreshed and the
+    document's observation time set. A document without text yet takes them in its current revision. No item, no write.
     A document that holds a passage was ingested in *session_id*, when one is given.
 
     A chunk repeated within the items is held once, at its first index (#553); one already stored under any document
     is skipped, not stored again: the document only holds it too.
-
-    Returns ``(chunks_added, chunks_skipped, held)``: ``held`` maps the id of each chunk the items make the document
-    hold to its text, in document order.
     """
     stored: list[tuple[_Item, int]] = []
     new_items: list[_Item] = []
@@ -523,9 +586,22 @@ def _insert_chunks(
             skipped += 1
             continue
         new_items.append(item)
+    if not items:
+        return _Stored(0, 0, {})
     embeddings, cuts = _embed_with_config(conn, [item[1] for item in new_items]) if new_items else ([], {})
 
     ingested_at = _now()
+    # First, because it takes the write lock: another call that published while this one embedded is then seen.
+    conn.execute(
+        "INSERT INTO documents (source_uri, head, observed_at) VALUES (?, 1, ?) ON CONFLICT DO NOTHING",
+        (source_uri, ingested_at),
+    )
+    (head,) = conn.execute("SELECT head FROM documents WHERE source_uri = ?", (source_uri,)).fetchone()
+    text_now = "SELECT id FROM passages WHERE source_uri = ? AND source_type <> 'figure'"
+    before = {row["id"] for row in conn.execute(text_now, (source_uri,))}
+    again = {chunk_id for _, chunk_id in stored}
+    revision = head + 1 if before and (new_items or again != before) else head
+
     for (idx, _text, _hash, meta_json), chunk_id in stored:
         _hold(
             conn,
@@ -536,6 +612,7 @@ def _insert_chunks(
             chunk_strategy=chunk_strategy,
             metadata=meta_json,
             ingested_at=ingested_at,
+            revision=revision,
         )
 
     # One vec table for every insert and the single batched chunk_count bump, which counts the vectors inserted (#392).
@@ -557,16 +634,29 @@ def _insert_chunks(
             bump_count=False,
             cut=cuts.get(i),
             ingested_at=ingested_at,
+            revision=revision,
         )
         if emb_vec is not None:
             n_inserted += 1
     if n_inserted:
         bump_chunk_count(conn, vec_table, n_inserted)
-    if items and session_id is not None:
+    if session_id is not None:
         conn.execute(
             "INSERT OR IGNORE INTO document_sessions (source_uri, session_id) VALUES (?, ?)", (source_uri, session_id)
         )
-    return (len(new_items), skipped, {ids[text_hash]: text for _index, text, text_hash, _metadata in items})
+    if revision != head:
+        figures = "source_uri = ? AND revision = ? AND source_type = 'figure'"
+        conn.execute(
+            f"UPDATE OR IGNORE chunk_occurrences SET revision = ? WHERE {figures}",  # noqa: S608  # literal condition
+            (revision, source_uri, head),
+        )
+        conn.execute(f"DELETE FROM chunk_occurrences WHERE {figures}", (source_uri, head))  # noqa: S608  # now text
+    # Last: searches serve the new revision only once all of it is there.
+    conn.execute(
+        "UPDATE documents SET head = ?, observed_at = ? WHERE source_uri = ?", (revision, ingested_at, source_uri)
+    )
+    held = {ids[text_hash]: text for _index, text, text_hash, _metadata in items}
+    return _Stored(len(new_items), skipped, held, revision, len(before - again))
 
 
 #: The error a lost race becomes: while this document embedded, another call stored one of its passages or deleted one.
@@ -600,10 +690,9 @@ def _store_document(
     source_type: str,
     chunk_strategy: str,
     session_id: str | None = None,
-) -> tuple[int, int, dict[int, str]]:
-    """Store a new document's *items* in one transaction: the one owner of every insert-only document (#597).
+) -> _Stored:
+    """``_insert_chunks`` in one transaction: the one owner of every ingest that keeps history (#597).
 
-    Returns what ``_insert_chunks`` does.
     Commits once; any failure rolls back, so the thread's reused connection never carries half a document (#554).
     """
     try:
@@ -633,34 +722,30 @@ def ingest_file(
 ) -> dict:
     """Store the file at *path* as one document, in one transaction.
 
-    *source_type* is the extension's unless given. Insert-only: a passage already stored is skipped, and one the file
-    no longer has stays until :func:`reingest_file`. When every passage was skipped, ``duplicate_of_paper_id`` names
+    *source_type* is the extension's unless given. A passage already stored is not stored again, and a file whose text
+    changed becomes the document's next revision: what it no longer has is kept as history, which
+    :func:`reingest_file` drops. When every passage was skipped, ``duplicate_of_paper_id`` names
     the paper registered with the same bytes, if there is one.
 
     Returns ``file``, the document's name (``documents.document_name``, which may refuse the file), ``chunks_added`` and
-    ``chunks_skipped``, and for a PDF ``passages`` and ``damaged_passages``: the file's distinct text passages, and
-    those of them that hold a damaged character. Raises ``PdfParseError`` or ``NotTextError`` when the file cannot be
-    read as its type; nothing is then stored.
+    ``chunks_skipped``, with ``revision`` and ``chunks_superseded`` when it holds text, and for a PDF ``passages`` and
+    ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character. Raises
+    ``PdfParseError`` or ``NotTextError`` when the file cannot be read as its type; nothing is then stored.
     """
     name = document_name(conn, path)  # first: a refused file is not read
     path = path.resolve()
-    if source_type is None:
-        source_type = _detect_source_type(path)
+    source_type = _file_source_type(path, source_type)
 
     items, strategy = _file_chunks(conn, path, source_type)
-    added, skipped, document = _store_document(
+    stored = _store_document(
         conn, items, source_uri=name, source_type=source_type, chunk_strategy=strategy, session_id=session_id
     )
 
-    result: dict = {
-        "file": name,
-        "chunks_added": added,
-        "chunks_skipped": skipped,
-    }
+    result: dict = {"file": name, **stored.answer()}
     if source_type == "pdf":
-        result |= _damage(document.values())
+        result |= _damage(stored.held.values())
 
-    if added == 0 and skipped > 0:
+    if stored.added == 0 and stored.skipped > 0:
         from .papers import compute_file_hash
 
         try:
@@ -687,27 +772,30 @@ def ingest_text(
     session_id: str | None = None,
     metadata: dict | None = None,
 ) -> dict[str, int]:
-    """Store *text* as chunks of one document: the single path for text stored by content or by URL.
+    """Make *text* the current text of one document: the single path for text stored by content or by URL.
 
-    Insert-only: a chunk repeated within *text*, or whose hash is already stored under any source, is
-    skipped (the document only holds the stored one too); no chunk is deleted or updated. Every new
-    chunk is embedded before the first write, so an embedder failure stores nothing. Commits once; any
-    failure rolls back (``_store_document``, which stores files the same way).
+    No text is deleted: other text than the document's current revision becomes its next one, and the same text only
+    sets its observation time. A chunk repeated within *text*, or whose hash is already stored under any source, is
+    skipped (the document only holds the stored one too). Every new chunk is embedded before the first write, so an
+    embedder failure stores nothing. Commits once; any failure rolls back (``_store_document``, which stores files the
+    same way).
+
+    Returns ``chunks_added`` and ``chunks_skipped``, and unless *text* is empty ``revision`` and ``chunks_superseded``,
+    the passages of the revision before that this one does not hold.
     """
     # Redact the whole text before chunking: a 1000-character window can cut a token in two.
     chunks = _text_chunks(conn, scrub(text))
     if not chunks:
         return {"chunks_added": 0, "chunks_skipped": 0}
     meta_json = json.dumps(metadata or {})
-    added, skipped, _ = _store_document(
+    return _store_document(
         conn,
         [(i, c, _content_hash(c), meta_json) for i, c in enumerate(chunks)],
         source_uri=source_uri,
         source_type=source_type,
         chunk_strategy="mechanical",
         session_id=session_id,
-    )
-    return {"chunks_added": added, "chunks_skipped": skipped}
+    ).answer()
 
 
 def reingest_file(
@@ -719,18 +807,17 @@ def reingest_file(
     """Replace what an ingested file's document holds by the file's current passages, in one transaction.
 
     A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
-    are let go (``release_chunks``), and the papers and named entities left without a link are linked to the new ones.
-    Extracted figures stay while the file's bytes are the ones its registered paper recorded. Every new passage is
-    embedded before the first write; any failure changes nothing. A PDF's result counts its passages as
-    ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never ingested, and what
-    ``ingest_file`` raises.
+    are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
+    a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
+    recorded. Every new passage is embedded before the first write; any failure changes nothing. A PDF's result counts
+    its passages as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never ingested, and
+    what ``ingest_file`` raises.
     """
     source_uri = document_name(conn, path)
     path = path.resolve()
-    held_sql = "SELECT chunk_id, source_type FROM chunk_occurrences WHERE source_uri = ?"
 
     # Check that this source_uri was previously ingested
-    known = conn.execute(held_sql, (source_uri,)).fetchone() is not None
+    known = conn.execute("SELECT 1 FROM documents WHERE source_uri = ?", (source_uri,)).fetchone() is not None
     if not path.exists():
         if known:
             raise NotFoundError(
@@ -743,15 +830,14 @@ def reingest_file(
 
     from .papers import compute_file_hash
 
-    if source_type is None:
-        source_type = _detect_source_type(path)
+    source_type = _file_source_type(path, source_type)
     file_hash = compute_file_hash(path)
     recorded = conn.execute("SELECT content_hash FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
     keep_figures = recorded is not None and recorded["content_hash"] == file_hash
 
     try:
         items, strategy = _file_chunks(conn, path, source_type, resplit=True)
-        added, _, document = _insert_chunks(
+        added, _, document, *_ = _insert_chunks(
             conn,
             items,
             source_uri=source_uri,
@@ -759,16 +845,19 @@ def reingest_file(
             chunk_strategy=strategy,
             session_id=session_id,
         )
-        gone = [
-            r["chunk_id"]
-            for r in conn.execute(held_sql, (source_uri,)).fetchall()
-            if r["chunk_id"] not in document and not (keep_figures and r["source_type"] == "figure")
-        ]
+        rows = conn.execute("SELECT id, source_type FROM all_passages WHERE source_uri = ?", (source_uri,)).fetchall()
+        kept = {r["id"] for r in rows if keep_figures and r["source_type"] == "figure"} | document.keys()
+        gone = list({r["id"] for r in rows} - kept)
         links = {
             table: _batched_select(conn, f"SELECT id, {name} AS name FROM {table} WHERE {column} IN ({{ph}})", gone)  # noqa: S608  # hardcoded names
             for table, name, column in _LINKS
         }
         deleted = release_chunks(conn, source_uri, gone)
+        conn.execute(
+            "DELETE FROM chunk_occurrences WHERE source_uri = ?"
+            " AND revision < (SELECT head FROM documents WHERE source_uri = chunk_occurrences.source_uri)",
+            (source_uri,),
+        )
         for table, _name, column in _LINKS:
             for row in links[table]:
                 if table == "papers":
@@ -809,11 +898,11 @@ def damaged_documents(conn: sqlite3.Connection) -> list[dict]:
 def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
     """Remove the document stored under *source_uri* (#595, #631), in one transaction.
 
-    It lets go of every chunk, a web page's figures included: one that no other document holds is deleted, with its
-    vectors in every space and every reference to it, and one that another document holds stays (#611). A file document
-    is removed only once its file is gone (deleted or moved); while the file exists it is refused, since ``reingest``
-    replaces it. Without a declared corpus folder a ``corpus:/`` document is refused too, since nothing can tell. The
-    name is taken as it is stored.
+    It lets go of every chunk of every revision, a web page's figures included: one that no other document holds is
+    deleted, with its vectors in every space and every reference to it, and one that another document holds stays
+    (#611). A file document is removed only once its file is gone (deleted or moved); while the file exists it is
+    refused, since ``reingest`` replaces it. Without a declared corpus folder a ``corpus:/`` document is refused too,
+    since nothing can tell. The name is taken as it is stored.
     """
     uri = without_userinfo(source_uri)  # ingest stores a URL without its userinfo
     is_file = not uri.lower().startswith(("http://", "https://", "content://"))
@@ -822,7 +911,7 @@ def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
             f"{uri} exists: reingest replaces a file document from its file; remove takes a URL, a content:// "
             "document, or a file document whose file is gone"
         )
-    ids = [r["chunk_id"] for r in conn.execute("SELECT chunk_id FROM chunk_occurrences WHERE source_uri = ?", (uri,))]
+    ids = [r[0] for r in conn.execute("SELECT DISTINCT chunk_id FROM chunk_occurrences WHERE source_uri = ?", (uri,))]
     if not ids:
         raise NotFoundError(f"no document is stored under {uri}")
     try:
