@@ -15,7 +15,6 @@ from itertools import groupby, product
 
 from . import migrate as _migrate
 from .db import (
-    PENDING_KEY,
     _batched_select,
     delete_chunk_vecs,
     get_active_space,
@@ -26,6 +25,7 @@ from .db import (
     rename_document,
     require_active_space,
 )
+from .migrate import PENDING_KEY
 from .embed_swap import record_truncation, space_embedder, truncated_chunks
 from .chunking import CHUNK_OVERLAP
 from .ingest import redact_metadata
@@ -139,24 +139,19 @@ def report(conn: sqlite3.Connection) -> dict:
         if without_userinfo(row["source_uri"]) != row["source_uri"]:
             to_rewrite["source_uri"] += 1
             ids.add(row["chunk_id"])
-    # An earlier release's (#723): the next start of the server deletes them, or the opening of the store by --rewrite.
-    summaries = sum(
-        1 for (summary,) in conn.execute("SELECT summary FROM folder_summaries").fetchall() if scrub(summary) != summary
-    )
     pending = conn.execute("SELECT 1 FROM config WHERE key = ?", (PENDING_KEY,)).fetchone() is not None
     return {
         "rows_scanned": conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0],
         "rows_to_rewrite": {k: to_rewrite[k] for k in ("content", "metadata", "source_uri")},
         "spans": dict(sorted(spans.items())),
         "chunk_ids": sorted(ids),
-        "folder_summaries_to_rebuild": summaries,
         "rewrite_incomplete": pending,
         "backups": _backups(conn),
     }
 
 
 def needs_rewrite(result: dict) -> bool:
-    return bool(result["chunk_ids"] or result["folder_summaries_to_rebuild"] or result["rewrite_incomplete"])
+    return bool(result["chunk_ids"] or result["rewrite_incomplete"])
 
 
 def _merge_into(conn: sqlite3.Connection, dup: int, keep: int) -> None:

@@ -22,6 +22,7 @@ _IS_ABSOLUTE_FILE = "source_uri GLOB '/*'"  # GLOB, not LIKE: it reads the index
 
 #: Every (table, column) that holds the name of a file.
 NAME_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("documents", "source_uri"),  # first: a trigger refuses a passage under a name that has no row here
     ("chunk_occurrences", "source_uri"),
     ("document_sessions", "source_uri"),
     ("paper_paths", "path"),

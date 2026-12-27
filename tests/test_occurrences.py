@@ -45,11 +45,16 @@ RETRY = "another call changed some of the same passages meanwhile; the document 
 
 @pytest.fixture
 def store(kb_conn: sqlite3.Connection, stub_document_embedder: StubEmbedder) -> Iterator[sqlite3.Connection]:
-    """A store that must end sound: no chunk without a document, no dangling row, and vectors counted right."""
+    """A store that must end sound: no chunk without a document, no document without a head that holds
+    passages, no dangling row, and vectors counted right."""
     yield kb_conn
     orphans = "SELECT COUNT(*) FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_occurrences)"
     assert kb_conn.execute(orphans).fetchone()[0] == 0
     assert kb_conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    held = "SELECT source_uri, revision FROM chunk_occurrences"
+    assert kb_conn.execute(f"SELECT source_uri, head FROM documents EXCEPT {held}").fetchall() == []  # noqa: S608
+    without_document = "SELECT source_uri FROM chunk_occurrences EXCEPT SELECT source_uri FROM documents"
+    assert kb_conn.execute(without_document).fetchall() == []
     for table, count in kb_conn.execute("SELECT table_name, chunk_count FROM embed_spaces").fetchall():
         assert kb_conn.execute(f"SELECT COUNT(*) FROM [{table}]").fetchone()[0] == count  # noqa: S608  # registry name
 

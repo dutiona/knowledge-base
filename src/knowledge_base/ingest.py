@@ -172,22 +172,38 @@ def _hold(
     chunk_strategy: str = "mechanical",
     metadata: str = "{}",
     ingested_at: str,
+    revision: int | None = None,
 ) -> None:
     """Record that a document holds a stored chunk, and where; commits nothing.
 
-    A document holds a chunk once, as its latest ingest found it, but a figure never replaces the document's own text.
-    A chunk another call deleted meanwhile raises ``IntegrityError``.
+    A *revision* holds a chunk once, as its latest ingest found it, but a figure never replaces the document's own text.
+    Without one it is the document's head, read once the first statement holds the write lock, so no concurrent call
+    can move the head in between. A chunk another call deleted meanwhile raises ``IntegrityError``.
     """
     conn.execute(
+        "INSERT INTO documents (source_uri, head, observed_at) VALUES (?, 1, ?) ON CONFLICT DO NOTHING",
+        (source_uri, ingested_at),
+    )
+    conn.execute(
         "INSERT INTO chunk_occurrences"
-        " (chunk_id, source_uri, source_type, chunk_index, chunk_strategy, metadata, ingested_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(source_uri, chunk_id) DO UPDATE SET source_type = excluded.source_type,"
+        " (chunk_id, source_uri, revision, source_type, chunk_index, chunk_strategy, metadata, ingested_at)"
+        " VALUES (?, ?, coalesce(?, (SELECT head FROM documents WHERE source_uri = ?)), ?, ?, ?, ?, ?)"
+        " ON CONFLICT(source_uri, revision, chunk_id) DO UPDATE SET source_type = excluded.source_type,"
         " chunk_index = excluded.chunk_index, chunk_strategy = excluded.chunk_strategy, metadata = excluded.metadata,"
         " ingested_at = excluded.ingested_at"
         " WHERE excluded.source_type <> 'figure' OR chunk_occurrences.source_type = 'figure'",
         # The metadata is neither hashed nor embedded, so this is its one complete point to redact.
-        (chunk_id, source_uri, source_type, chunk_index, chunk_strategy, redact_metadata(metadata), ingested_at),
+        (
+            chunk_id,
+            source_uri,
+            revision,
+            source_uri,
+            source_type,
+            chunk_index,
+            chunk_strategy,
+            redact_metadata(metadata),
+            ingested_at,
+        ),
     )
 
 
@@ -618,6 +634,8 @@ def _store_document(
         conn.commit()
     except sqlite3.IntegrityError as e:
         conn.rollback()
+        if e.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_TRIGGER:
+            raise  # a passage written without its document's row: a defect, which no retry mends
         raise KnowledgeBaseError(_RACE) from e
     except BaseException:
         conn.rollback()
@@ -784,6 +802,8 @@ def reingest_file(
         conn.commit()
     except sqlite3.IntegrityError as e:
         conn.rollback()
+        if e.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_TRIGGER:
+            raise  # a passage written without its document's row: a defect, which no retry mends
         raise KnowledgeBaseError(_RACE) from e
     except BaseException:
         conn.rollback()

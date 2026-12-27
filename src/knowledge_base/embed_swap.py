@@ -355,15 +355,6 @@ def backfill_space(
     }
 
 
-def _empty_folder_vectors(conn: sqlite3.Connection, dim: int) -> None:
-    """Recreate folder_summaries_vec, which nothing fills any more (#723), at *dim*; commits nothing.
-
-    The previous release, should it take the store back, writes to it at the active space's dimension.
-    """
-    conn.execute("DROP TABLE IF EXISTS folder_summaries_vec")
-    conn.execute(f"CREATE VIRTUAL TABLE folder_summaries_vec USING vec0(embedding float[{dim}], +folder_path TEXT)")
-
-
 def promote_space(conn: sqlite3.Connection, space_name: str) -> dict:
     """Promote a space to active, deprecating the current active space.
 
@@ -398,7 +389,6 @@ def promote_space(conn: sqlite3.Connection, space_name: str) -> dict:
                 raise ValueError(f"Embedding space {space_name!r} changed during promotion; rerun it")
             _check_promotable(conn, space)
             old_name = _swap_active(conn, space)
-            _empty_folder_vectors(conn, space["dim"])
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")

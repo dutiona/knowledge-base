@@ -15,10 +15,10 @@ from typing import Literal, TypedDict, cast
 import sqlite_vec
 
 from . import migrate as _migrate  # schema-version framework (#450); read attrs live
+from .documents import NAME_COLUMNS
 from .migrate import SOURCE_TYPE_CHECK
 from .embeddings import default_query_instruction
 from .exceptions import KnowledgeBaseError, ValidationError
-from .redact import scrub
 from .settings import (
     VARIABLES,
     EmbedSettings,
@@ -834,7 +834,7 @@ def release_chunks(conn: sqlite3.Connection, source_uri: str, chunk_ids: list[in
 
     The document's own paper lets go of them too: its abstract and named entities, and its entity mentions. What rests
     on a passage, not on a document (conclusions, relationship evidence), keeps it while it is stored. A document left
-    holding nothing loses its sessions.
+    holding nothing loses its row and its sessions.
 
     Returns the number of chunks deleted.
     """
@@ -866,6 +866,11 @@ def release_chunks(conn: sqlite3.Connection, source_uri: str, chunk_ids: list[in
         " AND NOT EXISTS (SELECT 1 FROM chunk_occurrences WHERE source_uri = document_sessions.source_uri)",
         (source_uri,),
     )
+    conn.execute(
+        "DELETE FROM documents WHERE source_uri = ?"
+        " AND NOT EXISTS (SELECT 1 FROM chunk_occurrences WHERE source_uri = documents.source_uri)",
+        (source_uri,),
+    )
     return deleted
 
 
@@ -876,7 +881,7 @@ def rename_document(conn: sqlite3.Connection, old: str, new: str) -> None:
     """
     if old == new:
         return
-    for table in ("chunk_occurrences", "document_sessions"):
+    for table in (table for table, column in NAME_COLUMNS if column == "source_uri"):  # the documents row first
         conn.execute(f"UPDATE OR IGNORE {table} SET source_uri = ? WHERE source_uri = ?", (new, old))  # noqa: S608  # literal names
         conn.execute(f"DELETE FROM {table} WHERE source_uri = ?", (old,))  # noqa: S608  # literal names
 
@@ -1333,19 +1338,6 @@ def _create_base_schema(conn: sqlite3.Connection, embed_dim: int) -> None:
     CREATE INDEX IF NOT EXISTS idx_prediction_errors_unresolved
         ON prediction_errors(detected_at) WHERE resolved_at IS NULL;
 
-    -- Folder summaries (#126): nothing fills them any more (#723)
-    CREATE TABLE IF NOT EXISTS folder_summaries (
-        folder_path TEXT PRIMARY KEY,
-        summary TEXT NOT NULL,
-        content_hash TEXT NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS folder_summaries_vec USING vec0(
-        embedding float[{embed_dim}],
-        +folder_path TEXT
-    );
-
     -- Embedding space registry (#99)
     CREATE TABLE IF NOT EXISTS embed_spaces (
         name TEXT PRIMARY KEY,
@@ -1385,8 +1377,8 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
     backfills from it, and ``_bootstrap_embed_spaces`` sits after the chunk-table
     migrations and after every embed_spaces column step, so each column it writes exists
     (the v2 columns come from ``migrate.add_v2_space_columns``, the one ALTER path for every
-    origin). v7 is not here: it moves columns these steps read or add (``init_schema``). The
-    ``idx_chunks_session_id`` index creation is interleaved at its original
+    origin). v7 and v8 are not here: v7 moves columns these steps read or add (``init_schema``), and v8 drops what v5
+    adds. The ``idx_chunks_session_id`` index creation is interleaved at its original
     position (after ``_migrate_chunk_strategy``, before ``_migrate_paper_paths``).
     Each entry is a no-arg callable invoked in sequence.
     """
@@ -1406,32 +1398,12 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
         lambda c: _bootstrap_embed_spaces(c, embed_dim, declared),
         lambda c: _migrate.add_v3_embed_refusals(c),
         lambda c: _migrate.add_v4_embed_truncations(c),
-        lambda c: _migrate.add_v5_folder_summary_truncations(c),
         lambda c: _migrate.add_v6_query_log(c),
         _migrate_normalize_source_uri,
         _migrate_extraction_source,
     )
     for migration in migrations:
         migration(conn)
-
-
-#: In ``config`` while the file may hold the bytes of a secret whose row is gone, until ``redact --rewrite`` purges it.
-PENDING_KEY = "redact_rewrite_pending"
-
-
-def _delete_folder_summaries(conn: sqlite3.Connection) -> None:
-    """Delete the folder summaries an earlier release left (#723): no search reads them, and they hold documents' text.
-
-    Commits, once: a store holds none afterwards. When one held a secret, ``redact`` goes on asking for a rewrite, since
-    the deletion leaves its bytes in the file. The three tables stay until the next schema step drops them.
-    """
-    summaries = [summary for (summary,) in conn.execute("SELECT summary FROM folder_summaries")]
-    if summaries:
-        with conn:
-            if any(scrub(summary) != summary for summary in summaries):
-                conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')", (PENDING_KEY,))
-            conn.execute("DELETE FROM folder_summaries_vec")
-            conn.execute("DELETE FROM folder_summaries")  # each one's cut record follows by its foreign key
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
@@ -1448,7 +1420,6 @@ def init_schema(conn: sqlite3.Connection) -> None:
     version = _migrate.get_schema_version(conn)  # None tolerates a missing config table
     if version is not None:
         if version == current:
-            _delete_folder_summaries(conn)
             return  # already at the current schema: no rebuild
         if version > current:
             raise KnowledgeBaseError(
@@ -1467,11 +1438,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
     conn.commit()
 
-    # v7 and the stamp (#450) commit together: the steps above need the chunk columns v7 moves, so a first start killed
-    # before this must find them again. Only a fresh or legacy-unversioned DB gets here.
+    # v7, v8 and the stamp (#450) commit together: the steps above need the chunk columns v7 moves, so a first start
+    # killed before this must find them again. Only a fresh or legacy-unversioned DB gets here.
     conn.execute("BEGIN IMMEDIATE")
     try:
         _migrate.add_v7_chunk_occurrences(conn)
+        _migrate.add_v8_revisions(conn)
         _migrate.set_schema_version(conn, _migrate.CURRENT_SCHEMA_VERSION)
         conn.commit()
     except BaseException:

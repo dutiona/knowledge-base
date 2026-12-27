@@ -8,13 +8,21 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from knowledge_base import migrate as m
-from knowledge_base.db import _migrate_normalize_source_uri, get_connection, init_schema, insert_chunk_vec
+from knowledge_base.db import (
+    _migrate_normalize_source_uri,
+    get_connection,
+    init_schema,
+    insert_chunk_vec,
+    rename_document,
+)
 from knowledge_base.exceptions import KnowledgeBaseError
-from tests.conftest import add_chunk, roll_back_v7
+from knowledge_base.ingest import ingest_text
+from tests.conftest import add_chunk, roll_back_v7, roll_back_v8
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -278,18 +286,19 @@ def _v6_store(path, *, stamped: bool = True) -> sqlite3.Connection:
 
 
 def _shape(conn: sqlite3.Connection) -> list[tuple]:
-    """Every object of the schema with v7's own SQL, and the columns of ``chunks`` by name."""
-    v7 = ("chunk_occurrences", "document_sessions", "passages")
+    """Every object of the schema, with the SQL of those v7 and v8 made, and the columns of ``chunks`` by name."""
+    made = ("chunk_occurrences", "document_sessions", "passages", "all_passages", "documents")
     objects = conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall()
     columns = conn.execute("SELECT 'column', name, type FROM pragma_table_info('chunks') ORDER BY name").fetchall()
-    return [(t, name, sql if name in v7 else None) for t, name, sql in objects] + [tuple(c) for c in columns]
+    shown = [(t, name, " ".join(sql.split()) if name in made else None) for t, name, sql in objects]
+    return shown + [tuple(c) for c in columns]
 
 
 def _columns(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute("SELECT name FROM pragma_table_info('chunks')")}
 
 
-def test_every_origin_converges_to_one_v7_shape(tmp_path):
+def test_every_origin_converges_to_one_shape(tmp_path):
     fresh = get_connection(tmp_path / "fresh.db")
     init_schema(fresh)
     unversioned = _v6_store(tmp_path / "unversioned.db", stamped=False)
@@ -298,15 +307,17 @@ def test_every_origin_converges_to_one_v7_shape(tmp_path):
     old.execute("DROP TABLE query_log")
     m.set_schema_version(old, 5)
     old.commit()
-    assert m.migrate(old, backup_dir=tmp_path / "backups")["applied"] == [6, 7]
+    assert m.migrate(old, backup_dir=tmp_path / "backups")["applied"] == [6, 7, 8]
 
-    assert {"chunk_occurrences", "document_sessions", "passages"} <= {name for _type, name, *_ in _shape(fresh)}
+    names = {name for _type, name, *_ in _shape(fresh)}
+    assert {"chunk_occurrences", "document_sessions", "passages", "all_passages", "documents"} <= names
+    assert not [name for name in names if name.startswith("folder_summ")]
     assert _shape(fresh) == _shape(unversioned) == _shape(old)
     assert _columns(fresh) == {"id", "content_hash", "content", "created_at"}
-    assert [m.get_schema_version(conn) for conn in (fresh, unversioned, old)] == [7, 7, 7]
+    assert [m.get_schema_version(conn) for conn in (fresh, unversioned, old)] == [8, 8, 8]
 
 
-def test_a_first_start_killed_inside_v7_restarts(tmp_path, monkeypatch):
+def test_a_first_start_killed_inside_its_last_steps_restarts(tmp_path, monkeypatch):
     db = tmp_path / "k.db"
     _v6_store(db, stamped=False).close()
 
@@ -323,7 +334,7 @@ def test_a_first_start_killed_inside_v7_restarts(tmp_path, monkeypatch):
     assert conn.execute("SELECT source_uri FROM chunks WHERE id = 30").fetchone()[0] == "/d/b.md"
 
     init_schema(conn)
-    assert m.get_schema_version(conn) == 7
+    assert m.get_schema_version(conn) == 8
     assert conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0] == 3
 
 
@@ -361,6 +372,7 @@ def test_the_way_back_keeps_ids_first_holders_and_the_query_log(tmp_path):
     before = [tuple(r) for r in conn.execute(per_chunk)]
     m.migrate(conn, backup_dir=tmp_path / "backups")
     conn = get_connection(tmp_path / "k.db")
+    conn.execute("INSERT INTO documents VALUES ('/d/z.md', 1, '2026-01-02 00:00:00')")
     conn.execute(
         "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index)"
         " VALUES (10, '/d/z.md', 'note', 9)"
@@ -382,5 +394,137 @@ def test_the_way_back_keeps_ids_first_holders_and_the_query_log(tmp_path):
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [7]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [7, 8]
     assert conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0] == 4
+
+
+# --- schema v8: a document's revisions (#677) -----------------------------------
+
+PAGE = "https://page.example.test/api"
+
+
+def _v7_store(path) -> sqlite3.Connection:
+    """A v7 store: a passage two documents share, a page that already holds two texts, a session and a logged search."""
+    conn = get_connection(path)
+    init_schema(conn)
+    roll_back_v7(conn)
+    with patch.object(m, "CURRENT_SCHEMA_VERSION", 7):  # as the release before made it, not as the way back leaves it
+        m.migrate(conn, backup_dir=path.parent / "backups")
+    held = [
+        ("a shared passage", "/d/a.pdf", 0, "2026-01-01 00:00:00"),
+        ("a passage of one", "/d/a.pdf", 1, "2026-01-01 00:00:00"),
+        ("the call takes two arguments", PAGE, 0, "2026-01-02 00:00:00"),
+        ("the call takes three arguments", PAGE, 0, "2026-01-03 00:00:00"),
+    ]
+    for i, (text, uri, index, at) in enumerate(held, 1):
+        conn.execute("INSERT INTO chunks (id, content_hash, content) VALUES (?, ?, ?)", (i, f"h{i}", text))
+        insert_chunk_vec(conn, i, [float(i)] * TEST_EMBED_DIM)
+        _hold_v7(conn, i, uri, index, at)
+    _hold_v7(conn, 1, "/d/b.pdf", 0, "2026-01-04 00:00:00")
+    conn.execute("INSERT INTO document_sessions VALUES ('/d/a.pdf', 's1')")
+    conn.execute("INSERT INTO query_log (query, top_k, mode, keyword_prefilter) VALUES ('arguments', 10, 'fts', 0)")
+    conn.commit()
+    return conn
+
+
+def _hold_v7(conn: sqlite3.Connection, chunk_id: int, uri: str, index: int, at: str) -> None:
+    conn.execute(
+        "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index, ingested_at)"
+        " VALUES (?, ?, 'pdf', ?, ?)",
+        (chunk_id, uri, index, at),
+    )
+
+
+def _served(conn: sqlite3.Connection) -> tuple[list, list]:
+    """The rows of ``passages`` by v7's columns, and the full-text hits of a query."""
+    rows = conn.execute(
+        "SELECT id, content_hash, content, occurrence_id, source_uri, source_type, chunk_index, chunk_strategy,"
+        " metadata, ingested_at FROM passages ORDER BY occurrence_id"
+    )
+    hits = conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'arguments OR passage' ORDER BY rowid")
+    return [tuple(r) for r in rows], [r[0] for r in hits]
+
+
+def _tables(conn: sqlite3.Connection) -> dict[str, list[tuple]]:
+    """Every row of every table a reader's data is in; the shadow tables hold the vectors."""
+    names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    return {
+        name: sorted((tuple(r) for r in conn.execute(f"SELECT * FROM [{name}]")), key=repr)  # noqa: S608
+        for name in names
+        if not name.startswith(("folder_summ", "sqlite_"))
+    }
+
+
+def test_v8_serves_what_v7_served(tmp_path):
+    conn = _v7_store(tmp_path / "k.db")
+    before = _served(conn)
+
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8]
+
+    assert _served(conn) == before
+    documents = [tuple(r) for r in conn.execute("SELECT source_uri, head, observed_at FROM documents ORDER BY 1")]
+    assert documents == [
+        ("/d/a.pdf", 1, "2026-01-01 00:00:00"),
+        ("/d/b.pdf", 1, "2026-01-04 00:00:00"),
+        (PAGE, 1, "2026-01-03 00:00:00"),
+    ]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_the_way_back_to_v7_changes_no_row_and_v8_applies_again(tmp_path):
+    conn = _v7_store(tmp_path / "k.db")
+    shape, before = _shape(conn), _tables(conn)
+    m.migrate(conn, backup_dir=tmp_path / "backups")
+
+    roll_back_v8(conn)
+
+    assert m.get_schema_version(conn) == 7
+    assert _tables(conn) == before
+    assert _shape(conn) == shape
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8]
+
+
+def test_the_way_back_to_v7_gives_the_release_before_its_summary_tables(tmp_path):
+    """v0.2.0-rc.7 writes to all three (#723): without one, its ``remove``, ``rebase-paths`` and ``re-embed`` fail."""
+    conn = _v7_store(tmp_path / "k.db")
+    (space,) = conn.execute("SELECT name FROM embed_spaces").fetchone()
+
+    conn.execute("INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', 's', 'h')")
+    conn.execute("INSERT INTO folder_summaries_vec (embedding, folder_path) VALUES (?, '/d')", (b"vector",))
+    conn.execute("INSERT INTO folder_summary_truncations VALUES ('/d', ?, 9, 4)", (space,))
+    conn.execute("UPDATE folder_summaries_vec SET folder_path = '/e' WHERE folder_path = '/d'")
+    conn.commit()
+
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8]
+    assert not conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'folder_summ%'").fetchall()
+
+
+def test_a_passage_without_its_document_is_refused(kb_conn):
+    chunk = add_chunk(kb_conn, "a passage", source_uri="/d/a.md")
+    kb_conn.commit()
+    hold = "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index) VALUES (?, ?, 'note', 0)"
+    for sql, values in (
+        (hold, (chunk, "/d/b.md")),
+        ("UPDATE chunk_occurrences SET source_uri = ?", ("/d/b.md",)),
+    ):
+        with pytest.raises(sqlite3.IntegrityError, match="needs the row of its document"):
+            kb_conn.execute(sql, values)
+        kb_conn.rollback()
+
+    rename_document(kb_conn, "/d/a.md", "/d/b.md")
+    assert [tuple(r) for r in kb_conn.execute("SELECT source_uri, head FROM documents")] == [("/d/b.md", 1)]
+    assert [r["source_uri"] for r in kb_conn.execute("SELECT source_uri FROM passages")] == ["/d/b.md"]
+
+
+def test_a_writer_that_forgets_the_document_does_not_read_as_a_race(kb_conn, stub_document_embedder, monkeypatch):
+    def forgetful(conn, chunk_id, *, source_uri, **_):
+        conn.execute(
+            "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index) VALUES (?, ?, 'note', 0)",
+            (chunk_id, source_uri),
+        )
+
+    monkeypatch.setattr("knowledge_base.ingest._hold", forgetful)
+    with pytest.raises(sqlite3.IntegrityError, match="needs the row of its document"):
+        ingest_text(kb_conn, "a passage", source_uri=PAGE, source_type="web")
+    assert kb_conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0

@@ -68,6 +68,7 @@ def test_a_search_over_http_leaves_one_row(kb_http):
         "top_k": 3,
         "mode": "hybrid",
         "keyword_prefilter": 0,
+        "include_superseded": 0,
         "source_type": "markdown",
         "chunk_strategy": "mechanical",
         "space_name": "default",

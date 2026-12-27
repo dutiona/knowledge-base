@@ -20,10 +20,17 @@ erDiagram
         TEXT created_at
     }
 
+    documents {
+        TEXT source_uri PK
+        INTEGER head
+        TEXT observed_at
+    }
+
     chunk_occurrences {
         INTEGER id PK
         INTEGER chunk_id FK
         TEXT source_uri
+        INTEGER revision
         TEXT source_type
         INTEGER chunk_index
         TEXT chunk_strategy
@@ -152,6 +159,7 @@ erDiagram
     }
 
     chunks ||--|{ chunk_occurrences : "held by"
+    documents ||--|{ chunk_occurrences : "source_uri"
     chunk_occurrences }o--o{ document_sessions : "source_uri"
     papers ||--o{ paper_paths : "has paths"
     papers ||--o{ relationships : "source"
@@ -180,6 +188,7 @@ erDiagram
         INTEGER top_k
         TEXT mode
         INTEGER keyword_prefilter
+        INTEGER include_superseded
         TEXT source_type
         TEXT chunk_strategy
         TEXT space_name
@@ -310,16 +319,32 @@ Primary content storage. Each row is one passage, stored once however many docum
 
 ---
 
+### documents
+
+Schema v8 (#677). One row per document that holds a passage: which of its revisions is the current one, its head.
+
+| Column        | Type    | Constraints | Description                                                       |
+| ------------- | ------- | ----------- | ----------------------------------------------------------------- |
+| `source_uri`  | TEXT    | PRIMARY KEY | The document's name, as in `chunk_occurrences`                    |
+| `head`        | INTEGER | NOT NULL    | The current revision, a number that counts for this document only |
+| `observed_at` | TEXT    | NOT NULL    | The last time an ingest found the document's current text, in UTC |
+
+**Migration:** `migrate.add_v8_revisions()` makes everything a document holds its revision 1, and its head. The README
+gives the SQL that goes back to v7.
+
+---
+
 ### chunk_occurrences
 
-Schema v7 (#611). One row per (document, chunk): which documents hold a passage, and where. A chunk leaves with its last
-row.
+Schema v7 (#611), with the revision of v8 (#677). One row per (document, revision, chunk): which documents hold a passage,
+in which of their revisions, and where. A chunk leaves with its last row.
 
 | Column           | Type    | Constraints                                    | Default           | Description                                                           |
 | ---------------- | ------- | ---------------------------------------------- | ----------------- | --------------------------------------------------------------------- |
 | `id`             | INTEGER | PRIMARY KEY                                    | --                | A chunk's lowest is the first document that held it, cited by default |
 | `chunk_id`       | INTEGER | NOT NULL, FK → `chunks(id)`, no `ON DELETE`    | --                | The passage; SQLite refuses to delete a chunk a document holds        |
-| `source_uri`     | TEXT    | NOT NULL, UNIQUE with `chunk_id`               | --                | The document: a `corpus:/` name, a file's absolute path, a URL or a `content://` name |
+| `source_uri`     | TEXT    | NOT NULL, UNIQUE with `revision`, `chunk_id`   | --                | The document: a `corpus:/` name, a file's absolute path, a URL or a `content://` name |
+| `revision`       | INTEGER | NOT NULL                                       | `1`               | The document's revision that holds the passage                        |
 | `source_type`    | TEXT    | NOT NULL, CHECK                                | --                | One of: `pdf`, `markdown`, `code`, `web`, `note`, `figure`            |
 | `chunk_index`    | INTEGER | NOT NULL                                       | --                | Position within the document (0-based; figures use 1,000,000+)        |
 | `chunk_strategy` | TEXT    | NOT NULL                                       | `'mechanical'`    | Chunking strategy: `mechanical` (8K) or `semantic` (32K)              |
@@ -328,13 +353,17 @@ row.
 
 **CHECK constraint:** `source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure')`
 
-**Indexes:** `idx_chunk_occurrences_document`, unique on `(source_uri, chunk_id)`; `idx_chunk_occurrences_chunk` on
+**Indexes:** `idx_chunk_occurrences_document`, unique on `(source_uri, revision, chunk_id)`; `idx_chunk_occurrences_chunk` on
 `(chunk_id)`.
 
-A document holds a chunk once: ingesting it again rewrites the row, but a figure never replaces the document's own text.
+**Triggers:** `chunk_occurrences_document_insert` and `chunk_occurrences_document_update` refuse a row whose document has no
+row in `documents`: it would leave both views, with no error.
 
-**View `passages`:** each occurrence with its chunk (`id`, `content_hash`, `content`, `occurrence_id` and the columns
-above). A passage held by two documents is two rows.
+A revision holds a chunk once: finding it again rewrites the row, but a figure never replaces the document's own text.
+
+**View `all_passages`:** each occurrence with its chunk (`id`, `content_hash`, `content`, `occurrence_id` and the columns
+above), `is_head` (whether its revision is its document's current one) and the document's `observed_at`. **View
+`passages`:** its rows with `is_head`, what each document says now. A passage held by two documents is two rows.
 
 **Migration:** `migrate.add_v7_chunk_occurrences()` makes the document each chunk row named its first holder, then drops
 those columns from `chunks`. The README gives the SQL that goes back to v6.
@@ -453,14 +482,6 @@ before the split (#604), or one stored under a larger limit.
 **Primary key:** `(chunk_id, space_name)`. **Trigger:** `chunks_au_truncations` deletes a chunk's records when its
 `content` really changes (`WHEN old.content IS NOT new.content`): a metadata-only `redact --rewrite` keeps the vector
 and its record.
-
----
-
-### folder_summaries, folder_summaries_vec, folder_summary_truncations
-
-Three tables that nothing fills since [#723](https://github.com/dutiona/knowledge-base/issues/723): one summary per folder,
-its vector, and the record of a summary cut to fit the embedder. What an earlier release left in them is deleted when the
-server starts, and until then `redact` still looks for secrets there. The next schema step drops them.
 
 ---
 
@@ -720,7 +741,7 @@ key, so deleting a chunk or a space leaves it alone.
 | `created_at` | TEXT NOT NULL, default `datetime('now')` | When it was searched (UTC) |
 | `machine` | TEXT | The calling machine (NULL over stdio) |
 | `query` | TEXT NOT NULL | The query, redacted |
-| `top_k`, `mode`, `keyword_prefilter` | INTEGER, TEXT, INTEGER, all NOT NULL | The arguments of the call |
+| `top_k`, `mode`, `keyword_prefilter`, `include_superseded` | INTEGER, TEXT, INTEGER, INTEGER, all NOT NULL | The arguments of the call; the last one since schema v8 |
 | `source_type`, `chunk_strategy` | TEXT | The filters (NULL when not filtered) |
 | `space_name`, `embed_model`, `embed_artifact_sha256` | TEXT | The embedding space queried (NULL in `fts` mode; the artifact also when the space records none) |
 | `reranked` | INTEGER | 1 when the reranker ordered the results, 0 when it was asked but failed, NULL when it was not asked or nothing was served |

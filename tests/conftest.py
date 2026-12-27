@@ -49,11 +49,23 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def roll_back_v7(conn: sqlite3.Connection) -> None:
-    """Take a v7 store back to v6 with the very SQL the README gives an operator."""
+def _way_back_to(conn: sqlite3.Connection, version: int) -> None:
+    """Run the very SQL the README gives an operator to take a store back to schema *version*."""
     readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8")
-    (way_back,) = [block for block in re.findall(r"```sql\n(.*?)```", readme, re.S) if "DROP VIEW passages" in block]
+    blocks = re.findall(r"```sql\n(.*?)```", readme, re.S)
+    (way_back,) = [b for b in blocks if "DROP VIEW passages" in b and f"value = '{version}' WHERE key" in b]
     conn.executescript(way_back)
+
+
+def roll_back_v8(conn: sqlite3.Connection) -> None:
+    """Take a v8 store back to v7."""
+    _way_back_to(conn, 7)
+
+
+def roll_back_v7(conn: sqlite3.Connection) -> None:
+    """Take a store of the current schema back to v6."""
+    roll_back_v8(conn)
+    _way_back_to(conn, 6)
 
 
 def add_chunk(
