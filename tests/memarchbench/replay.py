@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from knowledge_base import migrate
 from knowledge_base.db import get_connection, require_active_space, space_query_instruction
 from knowledge_base.search import search
 from knowledge_base.utils import compute_file_hash
@@ -49,7 +50,7 @@ def require_snapshot(path: Path) -> None:
 
 
 def open_snapshot(path: Path, sha256: str) -> sqlite3.Connection:
-    """An in-memory copy of the snapshot at *path*, which must have the recorded *sha256*.
+    """An in-memory copy of the snapshot at *path*, which must have the recorded *sha256*, at the current schema.
 
     The file is opened read-only and immutable and closed again: callers may write to the copy, the snapshot cannot
     change.
@@ -61,6 +62,7 @@ def open_snapshot(path: Path, sha256: str) -> sqlite3.Connection:
     copy = get_connection(Path(":memory:"))
     source.backup(copy)
     source.close()
+    migrate.migrate(copy)
     return copy
 
 
