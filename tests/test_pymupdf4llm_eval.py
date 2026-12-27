@@ -342,7 +342,7 @@ class TestMarkdownHandlesVectorDrawings:
         refs = [Path(m.group(2)) for m in IMAGE_REF_RE.finditer(text)]
         assert refs, f"no image reference for the vector drawings. Text:\n{text[:500]}"
         for ref in refs:
-            assert ref.parent == image_dir and ref.is_file(), f"{ref} is not a file written to {image_dir}"
+            assert ref.name == str(ref) and (image_dir / ref).is_file(), f"{ref} is not a file name of {image_dir}"
 
 
 class TestMarkdownTableExtraction:

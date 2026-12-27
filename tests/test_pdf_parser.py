@@ -15,6 +15,7 @@ import fitz
 import pytest
 
 from knowledge_base import pdf_parser
+from knowledge_base.db import get_connection, init_schema
 from knowledge_base.exceptions import PdfParseError
 from knowledge_base.ingest import ingest_directory, ingest_file, pdf_image_dir, reingest_file
 from knowledge_base.pdf_parser import parse_pdf
@@ -56,6 +57,21 @@ def to_markdown(path, pages, **kwargs):
         calls.write("x")
     time.sleep(30)
     return [{"metadata": {"page_number": p + 1}, "text": "late"} for p in pages]
+"""
+
+
+# Names each image as pymupdf4llm does: relative to the working folder when it is under it, else by its whole path.
+ILLUSTRATES = """
+import pathlib
+def to_markdown(path, pages, image_path="", **kwargs):
+    folder, text = pathlib.Path(image_path).resolve(), "words of the section " * 40
+    for number in (1, 2):
+        image = folder / f"figure-{number}.png"
+        image.write_bytes(b"x")
+        here = pathlib.Path.cwd()
+        name = image.relative_to(here) if image.is_relative_to(here) else image
+        text += f"\\n\\n![]({name.as_posix()})\\n\\nwhat figure {number} shows"
+    return [{"metadata": {"page_number": p + 1}, "text": f"## Page {p + 1}\\n\\n{text}"} for p in pages]
 """
 
 
@@ -210,6 +226,29 @@ def test_a_child_whose_memory_cannot_be_read_is_killed(fake_parser, tmp_path, mo
     monkeypatch.setattr(pdf_parser, "_EXIT_GRACE_S", 0.2)
     with pytest.raises(PdfParseError, match="cannot be bounded"):
         parse_pdf(make_pdf(tmp_path / "blind.pdf"))
+
+
+def test_a_pdf_is_cut_the_same_wherever_its_images_are_stored(
+    stub_document_embedder, fake_parser, tmp_path, monkeypatch
+):
+    """The data folder's path and the working folder leave no trace in the passages (#728)."""
+    fake_parser(ILLUSTRATES)
+    pdf = make_pdf(tmp_path / "a.pdf", pages=2)
+    places = {"short": tmp_path / "d", "long": tmp_path / ("a long name for a folder " * 8), "here": tmp_path / "w"}
+    cut = {}
+    for name, data in places.items():
+        data.mkdir()
+        monkeypatch.setenv("KNOWLEDGE_BASE_DATA_DIR", str(data))
+        monkeypatch.chdir(data if name == "here" else tmp_path)
+        conn = get_connection(tmp_path / f"{name}.db")
+        init_schema(conn)
+        ingest_file(conn, pdf)
+        cut[name] = [tuple(r) for r in conn.execute("SELECT content, metadata FROM passages ORDER BY chunk_index")]
+        assert {f.name for f in pdf_image_dir(pdf, conn).iterdir()} == {"figure-1.png", "figure-2.png"}
+        conn.close()
+
+    assert cut["short"] == cut["long"] == cut["here"]
+    assert "![](figure-1.png)" in "".join(text for text, _ in cut["short"])
 
 
 def test_the_ingesting_process_never_loads_the_parser():

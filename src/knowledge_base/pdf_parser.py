@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -157,6 +158,10 @@ def _markdown_pages(path: str, wanted: range, image_dir: str | None) -> list[tup
 
     if image_dir:
         Path(image_dir).mkdir(parents=True, exist_ok=True)
+        # pymupdf4llm names an image in the text by its path from the working folder. From the image folder that is the
+        # file's name alone, so neither the cut of the text nor the text tells where this machine keeps its data (#728).
+        path = str(Path(path).resolve())
+        os.chdir(image_dir)
     # With page_chunks=True, to_markdown returns a list of per-page dicts
     # (the stub annotates it as str), so narrow to the documented shape.
     chunks = cast(
@@ -165,7 +170,7 @@ def _markdown_pages(path: str, wanted: range, image_dir: str | None) -> list[tup
             path,
             pages=list(wanted),
             write_images=image_dir is not None,
-            image_path=image_dir or "",
+            image_path="." if image_dir else "",
             image_format="png",
             page_chunks=True,
             force_text=True,
