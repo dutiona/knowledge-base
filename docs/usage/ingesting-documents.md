@@ -344,6 +344,8 @@ with the server stopped. The file is a JSON list with one entry for each paper:
   `get_paper_paths_tool` gives as `content_hash` (`null` when there is none). The file itself is not read.
 - `before` and `after` name the same fields: what the record holds now, and what it must hold. `null` clears a field, except
   the title; `null` and an empty string are different values. Fields left out do not change.
+- Both sides take the same values, so that every correction can be put back: a title that is not blank, authors as a list
+  of strings, a year as an integer, and text for the others.
 - Any other key of an entry is ignored, so a list can carry its own notes.
 
 Every entry is compared with the store before anything is written. When one differs, or names a paper twice, or gives a DOI

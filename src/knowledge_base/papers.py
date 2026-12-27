@@ -220,7 +220,7 @@ def _check_fields(paper_id: int, fields: dict) -> None:
             valid = value is None or (isinstance(value, list) and all(isinstance(author, str) for author in value))
             rule = "a list of strings, or null"
         elif name == "year":
-            valid, rule = value is None or (type(value) is int and abs(value) < 10_000), "a year as an integer, or null"
+            valid, rule = value is None or (type(value) is int and value.bit_length() < 64), "an integer, or null"
         else:
             valid, rule = value is None or isinstance(value, str), "a string, or null"
         if not valid:
@@ -268,7 +268,7 @@ def _differences(conn: sqlite3.Connection, correction: dict) -> str | None:
         return "not registered"
     expected = _as_stored(correction["before"])
     now = _as_stored({name: json.loads(row[name] or "[]") if name == "authors" else row[name] for name in expected})
-    differ = [name for name in expected if json.dumps(now[name]) != json.dumps(expected[name])]  # 1 is not true or 1.0
+    differ = [name for name in expected if now[name] != expected[name]]
     if row["sha256"] != correction["sha256"]:
         differ.append("sha256")
     return ", ".join(differ) or None
@@ -297,7 +297,8 @@ def correct_papers(conn: sqlite3.Connection, corrections: list[dict]) -> int:
         seen.add(paper_id)
         if not (isinstance(before, dict) and isinstance(after, dict) and after and before.keys() == after.keys()):
             raise ValidationError(f"paper {paper_id}: before and after must name the same fields, one at least")
-        _check_fields(paper_id, after)
+        for fields in (before, after):  # before too: what replaces a value must be able to give it back
+            _check_fields(paper_id, fields)
 
     conn.execute("BEGIN IMMEDIATE")
     try:

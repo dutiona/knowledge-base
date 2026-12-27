@@ -1,6 +1,7 @@
 """Tests for paper registration, retrieval, relationships, and suggestions."""
 
 import hashlib
+import json
 
 import pytest
 
@@ -703,6 +704,11 @@ def _entry(ids: dict[str, int], name: str, before: dict, after: dict, **changes)
     return {"id": ids[name], "sha256": HASHES.get(name), "before": before, "after": after, **changes}
 
 
+def _field(conn, paper_id: int, field: str):
+    (value,) = conn.execute(f"SELECT {field} FROM papers WHERE id = ?", (paper_id,)).fetchone()  # noqa: S608  # literal names
+    return json.loads(value or "[]") if field == "authors" else value
+
+
 def _good(ids: dict[str, int]) -> dict:
     return _entry(ids, "first", {"title": "Wrong first"}, {"title": "Right first"})
 
@@ -800,7 +806,7 @@ def test_a_list_goes_back_after_a_redaction_and_null_authors(registered):
         (lambda ids: _entry(ids, "second", {"added_at": "x"}, {"added_at": "y"}), "no field 'added_at'"),
         (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1, "venue": "V"}), "the same fields"),
         (lambda ids: _entry(ids, "second", {}, {}), "the same fields"),
-        (lambda ids: _entry(ids, "second", {"year": 1999.0}, {"year": 1}), r"\(year\)"),  # equal only in Python
+        (lambda ids: _entry(ids, "second", {"year": 1999.0}, {"year": 1}), "year must be"),  # equal only in Python
         (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 2**63}), "year must be"),
         (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, id="2"), "id must be"),
         (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, id=2**63), "id must be"),
@@ -829,6 +835,34 @@ def test_null_and_the_empty_string_are_different_values(registered):
             correct_papers(conn, [_entry(ids, "first", {"venue": stale}, {"venue": "Hall"})])
     assert correct_papers(conn, [_entry(ids, "first", {"venue": ""}, {"venue": None})]) == 1
     assert get_paper(conn, paper_id=ids["first"])[0]["venue"] is None
+
+
+@pytest.mark.parametrize(
+    ("field", "stored"),
+    [("year", 20170), ("year", -1), ("year", 2**63 - 1), ("venue", ""), ("doi", ""), ("authors", None)],
+)
+def test_what_a_list_replaces_can_be_put_back(registered, field, stored):
+    conn, ids = registered
+    conn.execute(f"UPDATE papers SET {field} = ? WHERE id = ?", (stored, ids["first"]))  # noqa: S608  # literal names
+    conn.commit()
+    kept = _field(conn, ids["first"], field)
+    new = {"year": 2017, "venue": "Hall", "doi": "10.1/new", "authors": ["A. Right"]}[field]
+    for before, after in ((stored, new), (new, stored)):
+        assert correct_papers(conn, [_entry(ids, "first", {field: before}, {field: after})]) == 1
+    assert _field(conn, ids["first"], field) == kept
+
+
+@pytest.mark.parametrize(
+    ("field", "stored", "listed"),
+    [("title", " ", " "), ("year", "n.d.", "n.d."), ("year", 1.5, 1.5), ("authors", '["A", 1]', ["A", 1])],
+)
+def test_a_value_that_could_not_be_put_back_is_not_replaced(registered, field, stored, listed):
+    conn, ids = registered
+    conn.execute(f"UPDATE papers SET {field} = ? WHERE id = ?", (stored, ids["first"]))  # noqa: S608  # literal names
+    conn.commit()
+    new = {"title": "Right", "year": 2017, "authors": ["A. Right"]}[field]
+    with pytest.raises(ValidationError, match=f"{field} must be"):
+        correct_papers(conn, [_entry(ids, "first", {field: listed}, {field: new})])
 
 
 def test_every_stale_paper_is_named(registered):
