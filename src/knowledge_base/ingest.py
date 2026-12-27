@@ -25,6 +25,7 @@ from .chunking import (
     chunk_text as _chunk_text,
 )
 from .db import (
+    _batched_execute,
     _batched_select,
     bump_chunk_count,
     get_vec_table_name,
@@ -275,7 +276,7 @@ def replace_figures(
 
     Returns the number of figures held and the number let go.
     """
-    already = "SELECT 1 FROM chunk_occurrences WHERE source_uri = ? AND chunk_id = ?"
+    already = "SELECT 1 FROM passages WHERE source_uri = ? AND id = ?"
     replaced = set(old_ids)
     held: set[int] = set()
     n_vectors = 0
@@ -315,7 +316,19 @@ def replace_figures(
         if n_vectors:
             bump_chunk_count(conn, vec_table, n_vectors)
         gone = [chunk_id for chunk_id in old_ids if chunk_id not in held]
-        release_chunks(conn, source_uri, gone)
+        _batched_execute(
+            conn,
+            "DELETE FROM chunk_occurrences WHERE source_uri = ? AND source_type = 'figure' AND chunk_id IN ({ph})",
+            gone,
+            [source_uri],
+        )
+        earlier_text = _batched_select(
+            conn,
+            "SELECT chunk_id FROM chunk_occurrences WHERE chunk_id IN ({ph}) AND source_uri = ?",
+            gone,
+            [source_uri],
+        )
+        release_chunks(conn, source_uri, list(set(gone) - {row["chunk_id"] for row in earlier_text}))
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -737,18 +750,17 @@ def reingest_file(
     """Replace what an ingested file's document holds by the file's current passages, in one transaction.
 
     A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
-    are let go (``release_chunks``), and the papers and named entities left without a link are linked to the new ones.
-    Extracted figures stay while the file's bytes are the ones its registered paper recorded. Every new passage is
-    embedded before the first write; any failure changes nothing. A PDF's result counts its passages as
-    ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never ingested, and what
-    ``ingest_file`` raises.
+    are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
+    a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
+    recorded. Every new passage is embedded before the first write; any failure changes nothing. A PDF's result counts
+    its passages as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never ingested, and
+    what ``ingest_file`` raises.
     """
     source_uri = document_name(conn, path)
     path = path.resolve()
-    held_sql = "SELECT chunk_id, source_type FROM chunk_occurrences WHERE source_uri = ?"
 
     # Check that this source_uri was previously ingested
-    known = conn.execute(held_sql, (source_uri,)).fetchone() is not None
+    known = conn.execute("SELECT 1 FROM documents WHERE source_uri = ?", (source_uri,)).fetchone() is not None
     if not path.exists():
         if known:
             raise NotFoundError(
@@ -777,16 +789,19 @@ def reingest_file(
             chunk_strategy=strategy,
             session_id=session_id,
         )
-        gone = [
-            r["chunk_id"]
-            for r in conn.execute(held_sql, (source_uri,)).fetchall()
-            if r["chunk_id"] not in document and not (keep_figures and r["source_type"] == "figure")
-        ]
+        rows = conn.execute("SELECT id, source_type FROM all_passages WHERE source_uri = ?", (source_uri,)).fetchall()
+        kept = {r["id"] for r in rows if keep_figures and r["source_type"] == "figure"} | document.keys()
+        gone = list({r["id"] for r in rows} - kept)
         links = {
             table: _batched_select(conn, f"SELECT id, {name} AS name FROM {table} WHERE {column} IN ({{ph}})", gone)  # noqa: S608  # hardcoded names
             for table, name, column in _LINKS
         }
         deleted = release_chunks(conn, source_uri, gone)
+        conn.execute(
+            "DELETE FROM chunk_occurrences WHERE source_uri = ?"
+            " AND revision < (SELECT head FROM documents WHERE source_uri = chunk_occurrences.source_uri)",
+            (source_uri,),
+        )
         for table, _name, column in _LINKS:
             for row in links[table]:
                 if table == "papers":
@@ -829,11 +844,11 @@ def damaged_documents(conn: sqlite3.Connection) -> list[dict]:
 def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
     """Remove the document stored under *source_uri* (#595, #631), in one transaction.
 
-    It lets go of every chunk, a web page's figures included: one that no other document holds is deleted, with its
-    vectors in every space and every reference to it, and one that another document holds stays (#611). A file document
-    is removed only once its file is gone (deleted or moved); while the file exists it is refused, since ``reingest``
-    replaces it. Without a declared corpus folder a ``corpus:/`` document is refused too, since nothing can tell. The
-    name is taken as it is stored.
+    It lets go of every chunk of every revision, a web page's figures included: one that no other document holds is
+    deleted, with its vectors in every space and every reference to it, and one that another document holds stays
+    (#611). A file document is removed only once its file is gone (deleted or moved); while the file exists it is
+    refused, since ``reingest`` replaces it. Without a declared corpus folder a ``corpus:/`` document is refused too,
+    since nothing can tell. The name is taken as it is stored.
     """
     uri = without_userinfo(source_uri)  # ingest stores a URL without its userinfo
     is_file = not uri.lower().startswith(("http://", "https://", "content://"))
@@ -842,7 +857,7 @@ def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
             f"{uri} exists: reingest replaces a file document from its file; remove takes a URL, a content:// "
             "document, or a file document whose file is gone"
         )
-    ids = [r["chunk_id"] for r in conn.execute("SELECT chunk_id FROM chunk_occurrences WHERE source_uri = ?", (uri,))]
+    ids = [r[0] for r in conn.execute("SELECT DISTINCT chunk_id FROM chunk_occurrences WHERE source_uri = ?", (uri,))]
     if not ids:
         raise NotFoundError(f"no document is stored under {uri}")
     try:

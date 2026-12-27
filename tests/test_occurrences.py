@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from knowledge_base.auto_relate import auto_relate
+from knowledge_base.auto_relate import _get_paper_embeddings, auto_relate
 from knowledge_base.conclusions import get_conclusions, record_conclusion
 from knowledge_base.db import (
     co_occurrence_pairs,
@@ -18,6 +18,7 @@ from knowledge_base.db import (
     get_connection,
     get_index_stats,
     insert_chunk_vec,
+    rename_document,
 )
 from knowledge_base.embed_swap import backfill_space, create_space, promote_space, truncated_chunks
 from knowledge_base.exceptions import KnowledgeBaseError
@@ -32,7 +33,7 @@ from knowledge_base.papers import (
 )
 from knowledge_base.vision import CaptionMap, _collect_extracted_images, _extract_captions, _persist_figures
 from knowledge_base.web import _replace_figures
-from tests.conftest import StubEmbedder, add_chunk
+from tests.conftest import StubEmbedder, add_chunk, add_revision
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 NOTE = "content:///note.md"
@@ -434,6 +435,136 @@ def test_a_hit_names_every_document_that_holds_it(store):
         shared, own = sorted(json.loads(search_index("opening passage")), key=lambda hit: hit["content"] != SHARED)
     assert (shared["source_uri"], shared["also_in"]) == (PAGE, [NOTE, "content:///third"])
     assert "also_in" not in own
+
+
+# --- a document with several revisions (#677) --------------------------------------
+
+LATER = "What the document says since it was revised."
+
+
+def _revisions(conn: sqlite3.Connection, uri: str) -> list[tuple[int, str, str]]:
+    """The (revision, source_type, content) of each row of the document *uri*."""
+    rows = conn.execute(
+        "SELECT revision, source_type, content FROM all_passages WHERE source_uri = ? ORDER BY revision, chunk_index",
+        (uri,),
+    )
+    return [tuple(r) for r in rows]
+
+
+def test_remove_counts_a_passage_of_two_revisions_once(store):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    ingest_text(store, OWN, source_uri=NOTE, source_type="markdown")
+    add_revision(store, PAGE, SHARED, OWN, LATER, source_type="web")
+
+    assert remove_document(store, PAGE) == {"source_uri": PAGE, "chunks_deleted": 2, "chunks_kept": 1}
+
+    assert [r[0] for r in store.execute("SELECT source_uri FROM documents")] == [NOTE]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_reingest_leaves_one_revision_the_files(store, tmp_path):
+    """What only an earlier revision held goes with what rests on it; what the file still holds stays."""
+    path, uri = _file(tmp_path, "a.md", f"{SHARED}\n\n{OWN}")
+    ingest_file(store, path)
+    add_revision(store, uri, SHARED, LATER)
+    ids = {r["content"]: r["id"] for r in store.execute("SELECT id, content FROM chunks")}
+    only_earlier, kept = (
+        record_conclusion(store, claim, source_chunk_ids=[ids[text]])["conclusion_id"]
+        for claim, text in (("rests on what left", OWN), ("rests on what stays", SHARED))
+    )
+    path.write_text(f"{SHARED}\n\nThe file's own new passage.")
+
+    assert reingest_file(store, path) == {"file": uri, "chunks_deleted": 2, "chunks_added": 1}
+
+    ((head, *_), *_) = held = _revisions(store, uri)
+    assert held == [(head, "markdown", SHARED), (head, "markdown", "The file's own new passage.")]
+    assert _ids(store, uri)[SHARED] == ids[SHARED]
+    assert [c["id"] for c in get_conclusions(store)] == [kept] != [only_earlier]
+
+
+def test_reingest_keeps_a_figure_whose_text_an_earlier_revision_held(store, tmp_path):
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, SHARED)]):
+        path, uri, _paper = _pdf_paper(store, tmp_path)
+        add_revision(store, uri, "a figure of the paper", source_type="pdf")  # held as text by the revision to come
+        add_revision(store, uri, SHARED, source_type="pdf")
+        _replace_figures(store, uri, (0, None), [(1_000_000, "a figure of the paper", "{}", VECTOR, None)])
+
+        reingest_file(store, path)
+
+    assert [(kind, text) for _, kind, text in _revisions(store, uri)] == [
+        ("pdf", SHARED),
+        ("figure", "a figure of the paper"),
+    ]
+
+
+def test_a_figure_that_goes_leaves_an_earlier_revisions_text(store):
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, LATER, source_type="web")
+    _replace_figures(store, PAGE, (0, None), [(9000, SHARED, "{}", VECTOR, None)])
+    assert (2, "figure", SHARED) in _revisions(store, PAGE)
+
+    assert _replace_figures(store, PAGE, (0, None), []) == (0, 1)
+
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", LATER)]
+
+
+def test_status_counts_what_documents_say_now_and_every_stored_text(store):
+    """The first revision's two passages leave the counts by type and the recent list, not the total."""
+    for text in (SHARED, OWN):
+        ingest_text(store, text, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, LATER, source_type="web")
+
+    stats = get_index_stats(store)
+    assert (stats["total_chunks"], stats["by_type"]) == (3, {"web": 1})
+    assert [(r["source_uri"], r["chunks"]) for r in stats["recent_ingestions"]] == [(PAGE, 1)]
+
+
+def test_a_papers_current_text_is_compared(store):
+    for uri, text in (("/a.pdf", SHARED), ("/b.pdf", OWN)):
+        ingest_text(store, text, source_uri=uri, source_type="pdf")
+    paper = register_paper(store, "A", source_uri="/a.pdf")["paper_id"]
+    add_revision(store, "/a.pdf", LATER, source_type="pdf")
+
+    (row,) = _get_paper_embeddings(store, paper)
+    assert row["chunk_id"] == _ids(store, "/a.pdf")[LATER]
+
+
+def test_two_names_that_become_one_keep_the_survivors_revisions(store, tmp_path):
+    """The absorbed name's revisions go below the survivor's, in their order; its figures join the survivor's head."""
+    old, old_uri = _file(tmp_path, "old.md", SHARED)
+    ingest_file(store, old)
+    add_revision(store, old_uri, SHARED, OWN)
+    paper = register_paper(store, "P", source_uri=old_uri)["paper_id"]
+    _replace_figures(store, old_uri, (0, None), [(1_000_000, "a figure of the paper", "{}", VECTOR, None)])
+    new = old.rename(old.with_name("new.md"))
+    new_uri = new.resolve().as_posix()
+    ingest_text(store, LATER, source_uri=new_uri, source_type="markdown")
+    add_revision(store, new_uri, LATER, SHARED)
+
+    relocate_paper(store, paper, str(new))
+
+    assert _revisions(store, new_uri) == [
+        (-1, "markdown", SHARED),
+        (0, "markdown", SHARED),
+        (0, "markdown", OWN),
+        (1, "markdown", LATER),
+        (2, "markdown", LATER),
+        (2, "markdown", SHARED),
+        (2, "figure", "a figure of the paper"),
+    ]
+    assert [tuple(r) for r in store.execute("SELECT source_uri, head FROM documents")] == [(new_uri, 2)]
+
+
+def test_a_name_with_figures_alone_takes_the_others_current_text(store):
+    """No text of the survivor is current, so the absorbed name's stays searchable."""
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, LATER, source_type="web")
+    _replace_figures(store, NOTE, (0, None), [(9000, "a figure", "{}", VECTOR, None)])
+
+    rename_document(store, PAGE, NOTE)
+    store.commit()
+
+    assert _revisions(store, NOTE) == [(0, "web", SHARED), (1, "web", LATER), (1, "figure", "a figure")]
 
 
 # --- every other reader, and moves ------------------------------------------------

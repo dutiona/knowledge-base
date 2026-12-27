@@ -23,10 +23,10 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from knowledge_base.db import get_connection, init_schema
-from knowledge_base.ingest import _insert_chunk
+from knowledge_base.db import get_connection, init_schema, insert_chunk_vec
+from knowledge_base.ingest import _hold, _insert_chunk
 from knowledge_base.utils import content_hash as hash_of
-from tests.declared_env import DECLARATION
+from tests.declared_env import DECLARATION, TEST_EMBED_DIM
 
 
 @pytest.fixture
@@ -90,6 +90,23 @@ def add_chunk(
         chunk_strategy=chunk_strategy,
         metadata=metadata,
     )
+
+
+def add_revision(conn: sqlite3.Connection, source_uri: str, *texts: str, source_type: str = "markdown") -> None:
+    """Give the stored document *source_uri* a new head that holds *texts*, each with a vector; commits."""
+    conn.execute("UPDATE documents SET head = head + 1 WHERE source_uri = ?", (source_uri,))
+    conn.execute(
+        "UPDATE chunk_occurrences SET revision = revision + 1 WHERE source_uri = ? AND source_type = 'figure'",
+        (source_uri,),
+    )
+    for index, text in enumerate(texts):
+        where = {"source_uri": source_uri, "source_type": source_type, "chunk_index": index}
+        stored = conn.execute("SELECT id FROM chunks WHERE content_hash = ?", (hash_of(text),)).fetchone()
+        if stored:
+            _hold(conn, stored["id"], ingested_at="2026-02-01 00:00:00", **where)
+        else:
+            insert_chunk_vec(conn, add_chunk(conn, text, **where), [0.1] * TEST_EMBED_DIM)
+    conn.commit()
 
 
 @pytest.fixture(autouse=True)

@@ -22,7 +22,8 @@ from knowledge_base.db import (
 )
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.ingest import ingest_text
-from tests.conftest import add_chunk, roll_back_v7, roll_back_v8
+from knowledge_base.utils import content_hash
+from tests.conftest import add_chunk, add_revision, roll_back_v7, roll_back_v8
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -417,7 +418,7 @@ def _v7_store(path) -> sqlite3.Connection:
         ("the call takes three arguments", PAGE, 0, "2026-01-03 00:00:00"),
     ]
     for i, (text, uri, index, at) in enumerate(held, 1):
-        conn.execute("INSERT INTO chunks (id, content_hash, content) VALUES (?, ?, ?)", (i, f"h{i}", text))
+        conn.execute("INSERT INTO chunks (id, content_hash, content) VALUES (?, ?, ?)", (i, content_hash(text), text))
         insert_chunk_vec(conn, i, [float(i)] * TEST_EMBED_DIM)
         _hold_v7(conn, i, uri, index, at)
     _hold_v7(conn, 1, "/d/b.pdf", 0, "2026-01-04 00:00:00")
@@ -498,6 +499,31 @@ def test_the_way_back_to_v7_gives_the_release_before_its_summary_tables(tmp_path
 
     assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8]
     assert not conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'folder_summ%'").fetchall()
+
+
+def test_the_way_back_to_v7_from_two_revisions_keeps_every_text(tmp_path):
+    """A passage two revisions hold keeps its newest row; v7 then serves the earlier text beside the current one."""
+    conn = _v7_store(tmp_path / "k.db")
+    m.migrate(conn, backup_dir=tmp_path / "backups")
+    add_revision(conn, PAGE, "the call takes three arguments", "and returns one")
+    stored = {t: rows for t, rows in _tables(conn).items() if t.startswith("chunks")}
+    newest = conn.execute(
+        "SELECT id, source_uri, MAX(revision), chunk_index, ingested_at FROM all_passages GROUP BY source_uri, id"
+    ).fetchall()
+
+    roll_back_v8(conn)
+
+    assert {t: rows for t, rows in _tables(conn).items() if t.startswith("chunks")} == stored
+    cited = conn.execute("SELECT id, source_uri, chunk_index, ingested_at FROM passages ORDER BY source_uri, id")
+    assert [tuple(r) for r in cited] == [(i, uri, index, at) for i, uri, _, index, at in newest]
+    page = conn.execute("SELECT content FROM passages WHERE source_uri = ? ORDER BY id", (PAGE,))
+    assert [r[0] for r in page] == [
+        "the call takes two arguments",
+        "the call takes three arguments",
+        "and returns one",
+    ]
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8]
 
 
 def test_a_passage_without_its_document_is_refused(kb_conn):

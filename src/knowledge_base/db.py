@@ -310,9 +310,10 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
     location of the SQL changed. Cross-module figures (prediction errors,
     embedding config) are intentionally left to the caller.
     """
-    # A passage counts once under each type it is held as, so the types can add up to more than the total.
+    # What documents say now. A passage counts once under each type it is held as, so the types can add up to more than
+    # the total, which counts every stored text, superseded ones included.
     type_counts = conn.execute(
-        "SELECT source_type, COUNT(DISTINCT chunk_id) as count FROM chunk_occurrences GROUP BY source_type"
+        "SELECT source_type, COUNT(DISTINCT id) as count FROM passages GROUP BY source_type"
     ).fetchall()
 
     total: int = conn.execute("SELECT COUNT(*) as count FROM chunks").fetchone()["count"]
@@ -326,7 +327,7 @@ def get_index_stats(conn: sqlite3.Connection) -> IndexStats:
 
     recent = conn.execute(
         "SELECT source_uri, source_type, COUNT(*) as chunks, MAX(ingested_at) as created_at"
-        " FROM chunk_occurrences GROUP BY source_uri ORDER BY created_at DESC LIMIT 5"
+        " FROM passages GROUP BY source_uri ORDER BY created_at DESC LIMIT 5"
     ).fetchall()
 
     # Report the DB the connection actually opened (env/CLI-resolved, #449), not
@@ -830,7 +831,9 @@ def delete_chunks_cascade(conn: sqlite3.Connection, chunk_ids: list[int]) -> int
 
 
 def release_chunks(conn: sqlite3.Connection, source_uri: str, chunk_ids: list[int]) -> int:
-    """Make the document *source_uri* let go of *chunk_ids*, and delete those no other document holds; commits nothing.
+    """Make *source_uri*, in every revision, let go of *chunk_ids*, and delete those no other document holds.
+
+    Commits nothing.
 
     The document's own paper lets go of them too: its abstract and named entities, and its entity mentions. What rests
     on a passage, not on a document (conclusions, relationship evidence), keeps it while it is stored. A document left
@@ -877,10 +880,31 @@ def release_chunks(conn: sqlite3.Connection, source_uri: str, chunk_ids: list[in
 def rename_document(conn: sqlite3.Connection, old: str, new: str) -> None:
     """Move what the document *old* holds, and its sessions, to *new*; commits nothing.
 
-    A chunk both hold stays as *new* holds it.
+    When both hold passages, *new* keeps its revisions, their numbers and its head. Those of *old* are numbered below
+    them, in their order, so *old*'s current text becomes history; it stays current when *new* holds figures alone.
+    The figures of *old* are current either way.
     """
     if old == new:
         return
+    heads = dict(
+        conn.execute("SELECT source_uri, head FROM documents WHERE source_uri IN (?, ?)", (old, new)).fetchall()
+    )
+    if len(heads) == 2:
+        lowest, text = conn.execute(
+            "SELECT MIN(revision), MAX(source_type <> 'figure') FROM chunk_occurrences WHERE source_uri = ?", (new,)
+        ).fetchone()
+        becomes = lowest - 1 if text else heads[new]  # the number old's head takes
+        conn.execute(
+            "UPDATE OR IGNORE chunk_occurrences SET source_uri = ?, revision = revision + ? WHERE source_uri = ?",
+            (new, becomes - heads[old], old),
+        )
+        figures = "source_uri = ? AND revision = ? AND source_type = 'figure'"
+        if text:
+            conn.execute(
+                f"UPDATE OR IGNORE chunk_occurrences SET revision = ? WHERE {figures}",  # noqa: S608  # literal condition
+                (heads[new], new, becomes),
+            )
+            conn.execute(f"DELETE FROM chunk_occurrences WHERE {figures}", (new, becomes))  # noqa: S608  # new's head holds it
     for table in (table for table, column in NAME_COLUMNS if column == "source_uri"):  # the documents row first
         conn.execute(f"UPDATE OR IGNORE {table} SET source_uri = ? WHERE source_uri = ?", (new, old))  # noqa: S608  # literal names
         conn.execute(f"DELETE FROM {table} WHERE source_uri = ?", (old,))  # noqa: S608  # literal names

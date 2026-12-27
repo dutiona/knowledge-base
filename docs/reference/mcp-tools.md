@@ -309,7 +309,9 @@ Get index statistics: chunk counts by type, recent ingestions, DB size.
 }
 ```
 
-A passage counts under each source type it is held as, so `by_type` can add up to more than `total_chunks`.
+`total_chunks` counts every stored text, those of superseded revisions included. `by_type` and `recent_ingestions` count
+what documents say now, so they can add up to less; a passage counts under each source type it is held as, so `by_type`
+can also add up to more.
 
 ---
 

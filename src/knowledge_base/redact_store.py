@@ -82,10 +82,10 @@ def _contents(conn: sqlite3.Connection) -> dict[int, tuple[str, list[str]]]:
         return len(a) - k if k >= 0 else 0
 
     rows = conn.execute(
-        "SELECT id, content, source_uri, chunk_index FROM passages ORDER BY source_uri, chunk_index, id"
+        "SELECT id, content, source_uri, chunk_index FROM all_passages ORDER BY source_uri, chunk_index, id"
     )
     for _uri, document in groupby(rows, key=lambda r: r["source_uri"]):
-        # Re-ingesting a source can leave several revisions under it: a row's neighbours are the windows at the
+        # A document can have several revisions: a row's neighbours are the windows at the
         # adjacent indexes that overlap it, and a row two revisions share is read in each of their contexts.
         by_index: dict[int, list[sqlite3.Row]] = {}
         for row in document:
@@ -122,7 +122,7 @@ def _contents(conn: sqlite3.Connection) -> dict[int, tuple[str, list[str]]]:
 def report(conn: sqlite3.Connection) -> dict:
     """What a rewrite would change: counts and chunk ids only, never stored text.
 
-    A chunk's text counts once; its metadata and its URI count for each document that holds it.
+    A chunk's text counts once; its metadata and its URI count for each revision of a document that holds it.
     """
     to_rewrite = Counter[str]()
     spans = Counter[str]()

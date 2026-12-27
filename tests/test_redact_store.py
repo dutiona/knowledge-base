@@ -16,7 +16,7 @@ from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.indexer import main
 from knowledge_base.ingest import _insert_chunk
 from knowledge_base.utils import content_hash, serialize_f32
-from tests.conftest import StubEmbedder, add_chunk, roll_back_v8
+from tests.conftest import StubEmbedder, add_chunk, add_revision, roll_back_v8
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 SECRET = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay"  # an example shape, built here and nowhere committed as one
@@ -743,12 +743,32 @@ def test_a_merge_keeps_both_documents(kb_conn, tmp_path, vectors):
     conn.close()
 
 
+def test_a_secret_of_a_superseded_revision_is_redacted(kb_conn, tmp_path, vectors, capsys):
+    db = tmp_path / "test.db"
+    _with_vector(kb_conn, f"the deploy key is {SECRET}", uri="content://b")
+    add_revision(kb_conn, "content://b", "the deploy key has gone")
+    kb_conn.close()
+
+    assert _run(db, "redact") == 1
+    assert json.loads(capsys.readouterr().out)["rows_to_rewrite"]["content"] == 1
+    assert _run(db, "redact", "--rewrite") == 0
+
+    assert not _shows(_file_bytes(db), SECRET, 12)
+    conn = _open(db)
+    rows = conn.execute("SELECT revision, is_head, content FROM all_passages ORDER BY revision").fetchall()
+    conn.close()
+    assert [tuple(r) for r in rows] == [
+        (1, 0, "the deploy key is [REDACTED:github-pat]"),
+        (2, 1, "the deploy key has gone"),
+    ]
+
+
 def test_two_uris_that_differ_by_userinfo_become_one_document(kb_conn, tmp_path, vectors):
     db = tmp_path / "test.db"
     clean, dirty = "https://docs.example.test/p", "https://reader:example-pass@docs.example.test/p"
-    shared = _with_vector(kb_conn, "a passage both revisions hold", uri=clean)
+    shared = _with_vector(kb_conn, "a passage both hold", uri=clean)
     _held_too(kb_conn, shared, dirty)
-    _with_vector(kb_conn, "a passage of the later one", uri=dirty, index=1)
+    _with_vector(kb_conn, "a passage of the other", uri=dirty, index=1)
     kb_conn.executemany("INSERT INTO document_sessions VALUES (?, ?)", [(clean, "s1"), (dirty, "s1"), (dirty, "s2")])
     kb_conn.commit()
     kb_conn.close()
@@ -756,8 +776,13 @@ def test_two_uris_that_differ_by_userinfo_become_one_document(kb_conn, tmp_path,
     assert _run(db, "redact", "--rewrite") == 0
 
     conn = _open(db)
-    held = conn.execute("SELECT source_uri, content FROM passages ORDER BY chunk_index").fetchall()
-    assert [tuple(r) for r in held] == [(clean, "a passage both revisions hold"), (clean, "a passage of the later one")]
+    held = conn.execute("SELECT source_uri, revision, content FROM all_passages ORDER BY revision DESC, chunk_index")
+    assert [tuple(r) for r in held] == [
+        (clean, 1, "a passage both hold"),
+        (clean, 0, "a passage both hold"),
+        (clean, 0, "a passage of the other"),
+    ]
+    assert [tuple(r) for r in conn.execute("SELECT source_uri, head FROM documents")] == [(clean, 1)]
     assert [tuple(r) for r in conn.execute("SELECT * FROM document_sessions")] == [(clean, "s1"), (clean, "s2")]
     conn.close()
     assert not _shows(_file_bytes(db), "example-pass", 11)
