@@ -191,3 +191,13 @@ def test_chunk_markdown_offset_exact_with_preamble():
 
     b_chunk = next((c, p) for c, p in result if "Section B" in c)
     assert 2 in b_chunk[1], f"Section B should be on page 2: {b_chunk[1]}"
+
+
+def test_a_paragraph_set_as_a_heading_is_kept():
+    """A PDF can set a whole paragraph as a heading: a section too long for one chunk, with no text under its line."""
+    words = [f"word{i}" for i in range(180)]  # 1,300 characters on one heading line
+    chunks = [chunk for chunk, _ in _chunk_markdown(f"## {' '.join(words)}\n\n## Next\nText.\n", max_chunk_size=1000)]
+    stored = " ".join(chunks)
+    assert [word for word in words if word not in stored] == []
+    assert chunks[0].startswith("## word0 ")
+    assert chunks[-1] == "## Next\nText."

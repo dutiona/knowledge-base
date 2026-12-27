@@ -325,6 +325,8 @@ def chunk_markdown(
         lines = section_text.split("\n")
         heading_line = lines[0] if level is not None else ""
         body_lines = lines[1:] if heading_line else lines
+        if not any(line.strip() for line in body_lines):  # a paragraph set as a heading is the text
+            heading_line, body_lines = "", lines
         sec_pages = pages_for_range(sec_offset, sec_offset + len(section_text), pm)
 
         # Walk lines in order, alternating between prose and table segments
