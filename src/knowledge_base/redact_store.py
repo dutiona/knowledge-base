@@ -15,6 +15,7 @@ from itertools import groupby, product
 
 from . import migrate as _migrate
 from .db import (
+    PENDING_KEY,
     _batched_select,
     delete_chunk_vecs,
     get_active_space,
@@ -30,9 +31,6 @@ from .chunking import CHUNK_OVERLAP
 from .ingest import redact_metadata
 from .redact import findings, redact_in_context, scrub
 from .utils import content_hash, without_userinfo
-
-#: Present while a ``--rewrite`` has committed its rows but not yet purged the file.
-PENDING_KEY = "redact_rewrite_pending"
 
 
 def _backups(conn: sqlite3.Connection) -> list[str]:

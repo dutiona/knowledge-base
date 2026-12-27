@@ -525,6 +525,25 @@ def test_a_summary_that_alone_holds_a_secret_is_reported_and_deleted(kb_conn, tm
     assert vectors == []
 
 
+def test_a_refused_rewrite_keeps_a_summarys_secret_reported(kb_conn, tmp_path, vectors):
+    """Opening the store deleted the summary (#723); its bytes are still in the file until a rewrite purges it."""
+    db = tmp_path / "test.db"
+    _with_vector(kb_conn, "plain prose", uri="/d/a.md")
+    kb_conn.execute(
+        "INSERT INTO folder_summaries (folder_path, summary, content_hash) VALUES ('/d', ?, 'x')", (f"a.md: {SECRET}",)
+    )
+    kb_conn.commit()
+
+    assert _run(db, "redact", "--rewrite") == 1  # kb_conn is still open: the server's connection
+
+    assert kb_conn.execute("SELECT COUNT(*) FROM folder_summaries").fetchone()[0] == 0
+    assert _run(db, "redact") == 1
+    kb_conn.close()
+    assert _run(db, "redact", "--rewrite") == 0
+    assert _run(db, "redact") == 0
+    assert not _shows(_file_bytes(db), SECRET, 12)
+
+
 def _legacy_windows(text: str, size: int = 1000, overlap: int = 200) -> list[str]:
     """The fixed windows KB's chunker stored before #592, cut wherever they ended."""
     return [text[start : start + size] for start in range(0, len(text) - overlap, size - overlap)]

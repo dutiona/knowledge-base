@@ -18,6 +18,7 @@ from . import migrate as _migrate  # schema-version framework (#450); read attrs
 from .migrate import SOURCE_TYPE_CHECK
 from .embeddings import default_query_instruction
 from .exceptions import KnowledgeBaseError, ValidationError
+from .redact import scrub
 from .settings import (
     VARIABLES,
     EmbedSettings,
@@ -1414,13 +1415,21 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
         migration(conn)
 
 
+#: In ``config`` while the file may hold the bytes of a secret whose row is gone, until ``redact --rewrite`` purges it.
+PENDING_KEY = "redact_rewrite_pending"
+
+
 def _delete_folder_summaries(conn: sqlite3.Connection) -> None:
     """Delete the folder summaries an earlier release left (#723): no search reads them, and they hold documents' text.
 
-    Commits, once: a store holds none afterwards. The three tables stay until the next schema step drops them.
+    Commits, once: a store holds none afterwards. When one held a secret, ``redact`` goes on asking for a rewrite, since
+    the deletion leaves its bytes in the file. The three tables stay until the next schema step drops them.
     """
-    if conn.execute("SELECT 1 FROM folder_summaries LIMIT 1").fetchone():
+    summaries = [summary for (summary,) in conn.execute("SELECT summary FROM folder_summaries")]
+    if summaries:
         with conn:
+            if any(scrub(summary) != summary for summary in summaries):
+                conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')", (PENDING_KEY,))
             conn.execute("DELETE FROM folder_summaries_vec")
             conn.execute("DELETE FROM folder_summaries")  # each one's cut record follows by its foreign key
 

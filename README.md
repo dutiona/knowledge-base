@@ -258,11 +258,12 @@ Never delete the lock file: deleting a held one lets a second writer in. The loc
 containers sharing the database's volume included, never across hosts or on a network filesystem.
 
 **Upgrading past the folder summaries** (#723): there is nothing to run, and the schema stays at v7. No search read these
-summaries any more. The first start of the server deletes them, and their bytes leave the file with the next
-`redact --rewrite`. Start it once before you rename the store: `rebase-paths` leaves them under their old names, which the
-`sqlite3 .dump` check above would find. Some results lose a key: `status` its `folder_summaries`, `re-embed` its
-`folders_processed`, `rebase-paths` its `folders` and `folders_left`, and `redact --rewrite` its `folders_rebuilt`. The
-previous release takes the store back as it is, and builds a folder's summary again at the folder's next ingest.
+summaries any more. The first start of the server, or of a command that needs the embedder declared, deletes them. Their
+bytes leave the file with the next `redact --rewrite`, which `redact` asks for when one of them held a secret. Start the
+server once before you rename the store: `rebase-paths` leaves them under their old names, which the `sqlite3 .dump`
+check above would find. Some results lose a key: `status` its `folder_summaries`, `re-embed` its `folders_processed`,
+`rebase-paths` its `folders` and `folders_left`, and `redact --rewrite` its `folders_rebuilt`. The previous release takes
+the store back as it is, and builds a folder's summary again at the folder's next ingest.
 
 **Upgrading to schema v3** (#579, the chunks each space's embedder refused): stop the unit and run
 `knowledge-base-ingest migrate` once; it backs the database up first, adds `embed_refusals` and sets every space's
