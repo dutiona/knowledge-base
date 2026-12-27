@@ -6,8 +6,9 @@ import pytest
 
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.exceptions import NotFoundError, ValidationError
-from knowledge_base.ingest import ingest_file
+from knowledge_base.ingest import ingest_file, ingest_text
 from knowledge_base.papers import (
+    correct_papers,
     add_relationship,
     compute_file_hash,
     get_paper,
@@ -19,7 +20,8 @@ from knowledge_base.papers import (
     relocate_paper,
     suggest_relationships,
 )
-from tests.conftest import roll_back_v7
+from knowledge_base.search import search
+from tests.conftest import GITHUB_TOKEN, roll_back_v7
 
 
 def _setup(tmp_path):
@@ -674,3 +676,161 @@ def test_relocate_paper_rolls_back_on_partial_failure(tmp_path):
     # paper_paths must be unchanged — the first UPDATE was rolled back
     paths = get_paper_paths(conn, paper_id)
     assert paths[0]["path"] == old_path, "paper_paths was not rolled back after partial failure"
+
+
+# --- correcting the records of registered papers (#758) ---
+
+HASHES = {"first": "a" * 64, "second": "b" * 64}
+
+
+@pytest.fixture
+def registered(kb_conn, stub_embedder, stub_document_embedder):
+    """Two papers, each with a file of recorded hash and a passage, and one without a file that holds a DOI."""
+    ids = {}
+    for name, digest in HASHES.items():
+        uri = f"/corpus/{name}.pdf"
+        ingest_text(kb_conn, f"What the {name} document says.", source_uri=uri, source_type="pdf")
+        ids[name] = register_paper(
+            kb_conn, f"Wrong {name}", ["A. Wrong"], 1999, "Nowhere", f"10.1/{name}", "@misc{wrong}", source_uri=uri
+        )["paper_id"]
+        kb_conn.execute("UPDATE paper_paths SET content_hash = ? WHERE path = ?", (digest, uri))
+    ids["other"] = register_paper(kb_conn, "Another", doi="10.1/taken")["paper_id"]
+    kb_conn.commit()
+    return kb_conn, ids
+
+
+def _entry(ids: dict[str, int], name: str, before: dict, after: dict, **changes) -> dict:
+    return {"id": ids[name], "sha256": HASHES.get(name), "before": before, "after": after, **changes}
+
+
+def _good(ids: dict[str, int]) -> dict:
+    return _entry(ids, "first", {"title": "Wrong first"}, {"title": "Right first"})
+
+
+def _titled(conn, word: str) -> list[int]:
+    return [r[0] for r in conn.execute("SELECT rowid FROM papers_fts WHERE papers_fts MATCH ?", (word,))]
+
+
+def test_a_list_corrects_the_fields_it_names_and_nothing_else(registered):
+    conn, ids = registered
+
+    def searches():
+        return [search(conn, "what the document says", mode=mode) for mode in ("fts", "vec", "hybrid")]
+
+    def others() -> list[str]:  # every table but the papers and their title index
+        return [line for line in conn.iterdump() if not line.startswith('INSERT INTO "papers')]
+
+    def papers() -> list[tuple]:
+        return [tuple(row) for row in conn.execute("SELECT * FROM papers ORDER BY id")]
+
+    before, records, found = others(), papers(), searches()
+    corrections = [
+        {**_good(ids), "file": "theme/first.pdf"},  # a list's own note
+        _entry(
+            ids,
+            "second",
+            {"title": "Wrong second", "authors": ["A. Wrong"], "year": 1999, "venue": "Nowhere", "doi": "10.1/second"},
+            {"title": "Exact second", "authors": None, "year": None, "venue": None, "doi": None},
+        ),
+    ]
+
+    assert correct_papers(conn, corrections) == 2
+
+    first, second, other = (get_paper(conn, paper_id=paper_id)[0] for paper_id in ids.values())
+    assert (first["title"], first["authors"], first["year"], first["doi"]) == (
+        "Right first",
+        ["A. Wrong"],
+        1999,
+        "10.1/first",
+    )
+    assert [second[k] for k in ("title", "authors", "year", "venue", "doi", "bibtex")] == [
+        "Exact second",
+        [],
+        None,
+        None,
+        None,
+        "@misc{wrong}",
+    ]
+    assert other["title"] == "Another"
+    assert [p["id"] for p in get_paper(conn, title_pattern="Right")] == [ids["first"]]
+    assert get_paper(conn, title_pattern="Wrong") == []
+    assert (_titled(conn, "right"), _titled(conn, "wrong")) == ([ids["first"]], [])
+    assert others() == before and searches() == found
+    assert not conn.in_transaction
+
+    back = [{**c, "before": c["after"], "after": c["before"]} for c in corrections]
+    assert correct_papers(conn, back) == 2
+    assert papers() == records
+    assert _titled(conn, "wrong") == [ids["first"], ids["second"]]
+
+
+def test_a_list_goes_back_after_a_redaction_and_null_authors(registered):
+    conn, ids = registered
+    correction = _entry(
+        ids,
+        "first",
+        {"venue": "Nowhere", "authors": ["A. Wrong"]},
+        {"venue": f"Hall {GITHUB_TOKEN}", "authors": None},
+    )
+    correct_papers(conn, [correction])
+    assert get_paper(conn, paper_id=ids["first"])[0]["venue"] == "Hall [REDACTED:github-pat]"
+
+    correct_papers(conn, [{**correction, "before": correction["after"], "after": correction["before"]}])
+
+    paper = get_paper(conn, paper_id=ids["first"])[0]
+    assert (paper["venue"], paper["authors"]) == ("Nowhere", ["A. Wrong"])
+
+
+@pytest.mark.parametrize(
+    ("bad", "reason"),
+    [
+        (lambda ids: _entry(ids, "second", {"title": "Wrong", "year": 1999}, {"title": "T", "year": 1}), r"\(title\)"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, sha256="c" * 64), r"\(sha256\)"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, sha256=None), r"\(sha256\)"),
+        (lambda ids: _entry(ids, "other", {"venue": ""}, {"venue": "Hall"}), r"\(venue\)"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, id=999), r"999 \(not registered\)"),
+        (lambda ids: _entry(ids, "second", {"doi": "10.1/second"}, {"doi": "10.1/taken"}), "another paper has"),
+        (lambda ids: _good(ids), "twice"),
+        (lambda ids: _entry(ids, "second", {"title": "Wrong second"}, {"title": " "}), "title must be"),
+        (lambda ids: _entry(ids, "second", {"title": "Wrong second"}, {"title": None}), "title must be"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": "2001"}), "year must be"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": True}), "year must be"),
+        (lambda ids: _entry(ids, "second", {"authors": ["A. Wrong"]}, {"authors": "B"}), "authors must be"),
+        (lambda ids: _entry(ids, "second", {"venue": "Nowhere"}, {"venue": ["x"]}), "venue must be"),
+        (lambda ids: _entry(ids, "second", {"added_at": "x"}, {"added_at": "y"}), "no field 'added_at'"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1, "venue": "V"}), "the same fields"),
+        (lambda ids: _entry(ids, "second", {}, {}), "the same fields"),
+        (lambda ids: _entry(ids, "second", {"year": 1999}, {"year": 1}, id="2"), "id must be"),
+        (lambda ids: {"id": ids["second"]}, "entry 2"),
+        (lambda ids: "second", "entry 2"),
+    ],
+)
+def test_one_bad_entry_refuses_the_whole_list(registered, bad, reason):
+    conn, ids = registered
+    before = list(conn.iterdump())
+
+    with pytest.raises(ValidationError, match=reason) as refused:
+        correct_papers(conn, [_good(ids), bad(ids)])
+
+    assert "Wrong" not in str(refused.value) and "10.1/" not in str(refused.value)  # ids and fields, never their text
+    assert not conn.in_transaction
+    assert list(conn.iterdump()) == before
+
+
+def test_null_and_the_empty_string_are_different_values(registered):
+    conn, ids = registered
+    conn.execute("UPDATE papers SET venue = '' WHERE id = ?", (ids["first"],))
+    conn.commit()
+    for stale in (None, " "):
+        with pytest.raises(ValidationError, match=r"\(venue\)"):
+            correct_papers(conn, [_entry(ids, "first", {"venue": stale}, {"venue": "Hall"})])
+    assert correct_papers(conn, [_entry(ids, "first", {"venue": ""}, {"venue": None})]) == 1
+    assert get_paper(conn, paper_id=ids["first"])[0]["venue"] is None
+
+
+def test_every_stale_paper_is_named(registered):
+    conn, ids = registered
+    stale = [_entry(ids, name, {"title": "T", "year": 1}, {"title": "U", "year": 2}) for name in ("first", "second")]
+    with pytest.raises(ValidationError) as refused:
+        correct_papers(conn, stale)
+    assert f"{ids['first']} (title, year); {ids['second']} (title, year)" in str(refused.value)

@@ -687,6 +687,24 @@ def test_papers_are_stored_redacted_and_keep_their_links(kb_conn):
     assert row["bibtex"].startswith("@inproceedings{DBLP:conf/nips/VaswaniSPUJGKP17,") and link in row["bibtex"]
 
 
+def test_a_corrected_paper_is_stored_redacted(kb_conn):
+    from knowledge_base.papers import correct_paper, register_paper
+
+    paper = register_paper(kb_conn, "P")["paper_id"]
+    correct_paper(
+        kb_conn,
+        paper,
+        title=f"Title {GITHUB_TOKEN}",
+        authors=["Ada Lovelace", f"Bob {AWS_KEY}"],
+        venue=f"Venue {GITHUB_TOKEN}",
+        doi=f"10.1/{AWS_KEY}",
+        bibtex=f"@misc{{p, note = {{{GITHUB_TOKEN}}}}}",
+    )
+    row = kb_conn.execute("SELECT * FROM papers").fetchone()
+    _assert_row_clean(row, GITHUB_TOKEN, AWS_KEY)
+    assert json.loads(row["authors"]) == ["Ada Lovelace", "Bob [REDACTED:aws-access-key]"]
+
+
 def test_recorded_entities_are_stored_redacted(kb_conn):
     from knowledge_base.extraction import record_dataset, record_method, record_metric
     from knowledge_base.papers import register_paper
