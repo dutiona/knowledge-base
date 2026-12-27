@@ -16,6 +16,8 @@ from .utils import TITLE_STOPWORDS as _STOPWORDS, compute_file_hash  # re-export
 __all__ = [
     "add_relationship",
     "compute_file_hash",
+    "correct_paper",
+    "correct_papers",
     "export_bibtex",
     "get_paper",
     "get_paper_chunks",
@@ -203,6 +205,113 @@ def register_paper(
     if source_uri and path_conflict is not None:
         result["path_conflict"] = path_conflict
     return result
+
+
+_CORRECTABLE = ("title", "authors", "year", "venue", "doi", "bibtex")
+
+
+def _check_fields(paper_id: int, fields: dict) -> None:
+    for name, value in fields.items():
+        if name not in _CORRECTABLE:
+            raise ValidationError(f"paper {paper_id}: no field {name!r} to correct, only {', '.join(_CORRECTABLE)}")
+        if name == "title":
+            valid, rule = isinstance(value, str) and value.strip(), "a string that is not blank"
+        elif name == "authors":
+            valid = value is None or (isinstance(value, list) and all(isinstance(author, str) for author in value))
+            rule = "a list of strings, or null"
+        elif name == "year":
+            valid, rule = value is None or (type(value) is int and value.bit_length() < 64), "an integer, or null"
+        else:
+            valid, rule = value is None or isinstance(value, str), "a string, or null"
+        if not valid:
+            raise ValidationError(f"paper {paper_id}: {name} must be {rule}")
+
+
+def _as_stored(fields: dict) -> dict:
+    """*fields* redacted as :func:`register_paper` stores them, ``authors`` as a list."""
+    clean = dict(zip(fields, redact_json(list(fields.values())), strict=True))
+    if clean.get("authors", ...) is None:
+        clean["authors"] = []
+    return clean
+
+
+def correct_paper(conn: sqlite3.Connection, paper_id: int, **fields: str | list[str] | int | None) -> None:
+    """Replace the *fields* given of a registered paper, None clearing one but the title; commits nothing.
+
+    They are among title, authors, year, venue, doi and bibtex. The paper keeps its id, its files and its passages.
+    """
+    if not fields:
+        raise ValidationError(f"paper {paper_id}: no field to correct")
+    _check_fields(paper_id, fields)
+    values = _as_stored(fields)
+    if "authors" in values:
+        values["authors"] = json.dumps(values["authors"])
+    try:
+        updated = conn.execute(
+            f"UPDATE papers SET {', '.join(f'{name} = ?' for name in values)} WHERE id = ?",  # noqa: S608  # names of _CORRECTABLE
+            (*values.values(), paper_id),
+        )
+    except sqlite3.IntegrityError as e:
+        raise ValidationError(f"paper {paper_id}: another paper has this doi") from e
+    if updated.rowcount == 0:
+        raise NotFoundError(f"paper {paper_id} is not registered")
+
+
+def _differences(conn: sqlite3.Connection, correction: dict) -> str | None:
+    """How the store differs from what *correction* expects of its paper: the names of the fields, never their text."""
+    row = conn.execute(
+        "SELECT p.*, f.content_hash AS sha256 FROM papers p"
+        " LEFT JOIN paper_paths f ON f.paper_id = p.id AND f.is_primary = TRUE WHERE p.id = ?",
+        (correction["id"],),
+    ).fetchone()
+    if row is None:
+        return "not registered"
+    expected = _as_stored(correction["before"])
+    now = _as_stored({name: json.loads(row[name] or "[]") if name == "authors" else row[name] for name in expected})
+    differ = [name for name in expected if now[name] != expected[name]]
+    if row["sha256"] != correction["sha256"]:
+        differ.append("sha256")
+    return ", ".join(differ) or None
+
+
+def correct_papers(conn: sqlite3.Connection, corrections: list[dict]) -> int:
+    """Correct the records of a list of papers in one transaction, or none of them (#758); returns how many.
+
+    Each correction holds the paper's ``id``, the ``sha256`` recorded for its primary file (None when there is none),
+    and in ``before`` and ``after`` the same fields of :func:`correct_paper`: what the record holds now, and what it
+    must hold. Other keys are ignored. The list with the two exchanged goes back.
+
+    Raises ``ValidationError``, naming papers by id, when an entry is malformed, a paper is named twice, a record or a
+    hash is not what the list expects, or a DOI belongs to another paper.
+    """
+    seen: set[int] = set()
+    for number, correction in enumerate(corrections, 1):
+        try:
+            paper_id, _sha256, before, after = (correction[key] for key in ("id", "sha256", "before", "after"))
+        except (KeyError, TypeError) as e:
+            raise ValidationError(f"entry {number} needs id, sha256, before and after") from e
+        if type(paper_id) is not int or paper_id.bit_length() > 63:
+            raise ValidationError(f"entry {number}: id must be a paper's integer id")
+        if paper_id in seen:
+            raise ValidationError(f"paper {paper_id} is in the list twice")
+        seen.add(paper_id)
+        if not (isinstance(before, dict) and isinstance(after, dict) and after and before.keys() == after.keys()):
+            raise ValidationError(f"paper {paper_id}: before and after must name the same fields, one at least")
+        for fields in (before, after):  # before too: what replaces a value must be able to give it back
+            _check_fields(paper_id, fields)
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        stale = [f"{c['id']} ({differ})" for c in corrections if (differ := _differences(conn, c))]
+        if stale:
+            raise ValidationError(f"nothing was corrected, these papers are not what the list says: {'; '.join(stale)}")
+        for correction in corrections:
+            correct_paper(conn, correction["id"], **correction["after"])
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return len(corrections)
 
 
 def get_paper(

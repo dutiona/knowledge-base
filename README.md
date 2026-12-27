@@ -244,7 +244,7 @@ Do this before you rename the store back, which would refuse otherwise.
 
 Every KB process that writes a database holds one exclusive advisory lock on `<database>.store-lock`, beside the
 database (memory-engine's ADR-0020 §8): `knowledge-base`, stdio or `--http`, for its whole life, and every writing
-`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `rebase-paths`, `re-embed`, `rebind`,
+`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `rebase-paths`, `correct-papers`, `re-embed`, `rebind`,
 `migrate`, `redact --rewrite`) for its run. A second taker refuses before it reads the database, naming the holder (its
 role, PID and start time, which the holder writes into the lock file) and the lock file: a server exits 78, a command
 exits 1 with its JSON error. A process releases the lock only after its background job worker has

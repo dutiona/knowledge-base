@@ -324,6 +324,38 @@ images extracted from a removed PDF stay unsearchable under the data directory, 
 bytes stay in the database file's free pages, FTS segments and WAL until `knowledge-base-ingest redact --rewrite`,
 which always purges them.
 
+## Correcting a Paper's Record
+
+`knowledge-base-ingest correct-papers <file>` corrects the title, authors, year, venue, DOI or BibTeX of registered papers,
+with the server stopped. The file is a JSON list with one entry for each paper:
+
+```json
+[
+  {
+    "id": 12,
+    "sha256": "9f2c…",
+    "before": { "title": "An ivented title", "year": 2018 },
+    "after": { "title": "An Invented Title", "year": 2017 }
+  }
+]
+```
+
+- `id` is the paper's, as `get_paper_tool` gives it, and `sha256` the hash recorded for its file, which
+  `get_paper_paths_tool` gives as `content_hash` (`null` when there is none). The file itself is not read.
+- `before` and `after` name the same fields: what the record holds now, and what it must hold. `null` clears a field, except
+  the title; `null` and an empty string are different values. Fields left out do not change.
+- Both sides take the same values, so that every correction can be put back: a title that is not blank, authors as a list
+  of strings, a year as an integer, and text for the others.
+- Any other key of an entry is ignored, so a list can carry its own notes.
+
+Every entry is compared with the store before anything is written. When one differs, or names a paper twice, or gives a DOI
+that another paper has, the command exits 1, names the papers by id and the fields that differ, and changes nothing.
+Otherwise the whole list is applied at once, and it prints `{"corrected": 1}`. Passages, vectors, search results and paper
+ids stay as they are, and nothing is embedded.
+
+To go back, exchange `before` and `after` in each entry and run the list again. The text is stored
+[redacted](#redaction), and what redaction removed does not come back.
+
 ## Names of Files
 
 Declare the corpus folder, and each of its files is named by its place in it:

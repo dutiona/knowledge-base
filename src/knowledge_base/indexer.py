@@ -21,7 +21,7 @@ import httpx
 from . import migrate as _mig
 from .auth import RedactingFormatter
 from .db import get_connection, init_schema, open_declared_db, resolve_db_path
-from .exceptions import KnowledgeBaseError
+from .exceptions import KnowledgeBaseError, ValidationError
 from .jobs import shutdown_worker
 from .store_lock import hold
 from .utils import error_text
@@ -228,6 +228,26 @@ def cmd_rebase_paths(args: argparse.Namespace) -> None:
     _print(result, quiet=args.quiet)
 
 
+def cmd_correct_papers(args: argparse.Namespace) -> None:
+    """Correct paper records from a list (#758); the store lock keeps the server stopped."""
+    from .papers import correct_papers
+
+    _require_current_store(args.db)
+    not_a_list = f"{args.file} is not a JSON list of corrections"
+    try:
+        corrections = json.loads(args.file.expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValidationError(f"{not_a_list}: {e}") from e
+    if not isinstance(corrections, list):
+        raise ValidationError(not_a_list)
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        corrected = correct_papers(conn, corrections)
+    finally:
+        conn.close()
+    _print({"corrected": corrected}, quiet=args.quiet)
+
+
 def cmd_status(args: argparse.Namespace) -> None:
     from .embed_swap import get_embed_config
     from .ingest import damaged_documents
@@ -420,6 +440,19 @@ def build_parser() -> argparse.ArgumentParser:
         "new", metavar="NEW", help="what replaces it: an absolute path, or corpus:/ for portable names"
     )
 
+    # -- correct-papers -------------------------------------------------------
+    p_correct = sub.add_parser(
+        "correct-papers",
+        help="Correct the title, authors, year, venue, DOI or BibTeX of papers from a list (server stopped).",
+        description=(
+            'Correct paper records from a JSON list of {"id", "sha256", "before", "after"}: the paper, the hash '
+            "recorded for its file, and the same fields as the record holds them now and as it must hold them. Every "
+            "entry is compared with the store first, and one difference refuses the whole list. Passages, vectors and "
+            "paper ids do not change. Exchange before and after to go back."
+        ),
+    )
+    p_correct.add_argument("file", metavar="FILE", type=Path, help="the JSON list")
+
     # -- re-embed -------------------------------------------------------------
     p_embed = sub.add_parser(
         "re-embed",
@@ -503,6 +536,7 @@ def main(argv: list[str] | None = None) -> None:
         "ingest-url": cmd_ingest_url,
         "remove": cmd_remove,
         "rebase-paths": cmd_rebase_paths,
+        "correct-papers": cmd_correct_papers,
         "re-embed": cmd_re_embed,
         "rebind": cmd_rebind,
         "status": cmd_status,

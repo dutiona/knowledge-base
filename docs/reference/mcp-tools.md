@@ -366,6 +366,9 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 
 When `source_uri` is provided and `skip_auto_relate` is false (default), an `auto_relate` background job is automatically scheduled. It creates nothing while the scan is off, the default.
 
+Registering the same file again makes a second record. To correct the record of a registered paper, use
+[`knowledge-base-ingest correct-papers`](../usage/ingesting-documents.md#correcting-a-papers-record).
+
 ### get_paper_tool
 
 Retrieve paper metadata, related chunks, and relationships. At least one lookup parameter must be provided.
