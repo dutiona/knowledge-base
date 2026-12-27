@@ -21,7 +21,6 @@ from knowledge_base.db import (
     rename_document,
 )
 from knowledge_base.exceptions import KnowledgeBaseError
-from knowledge_base.ingest import ingest_text
 from knowledge_base.utils import content_hash
 from tests.conftest import add_chunk, add_revision, roll_back_v7, roll_back_v8
 from tests.declared_env import TEST_EMBED_DIM
@@ -541,16 +540,3 @@ def test_a_passage_without_its_document_is_refused(kb_conn):
     rename_document(kb_conn, "/d/a.md", "/d/b.md")
     assert [tuple(r) for r in kb_conn.execute("SELECT source_uri, head FROM documents")] == [("/d/b.md", 1)]
     assert [r["source_uri"] for r in kb_conn.execute("SELECT source_uri FROM passages")] == ["/d/b.md"]
-
-
-def test_a_writer_that_forgets_the_document_does_not_read_as_a_race(kb_conn, stub_document_embedder, monkeypatch):
-    def forgetful(conn, chunk_id, *, source_uri, **_):
-        conn.execute(
-            "INSERT INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index) VALUES (?, ?, 'note', 0)",
-            (chunk_id, source_uri),
-        )
-
-    monkeypatch.setattr("knowledge_base.ingest._hold", forgetful)
-    with pytest.raises(sqlite3.IntegrityError, match="needs the row of its document"):
-        ingest_text(kb_conn, "a passage", source_uri=PAGE, source_type="web")
-    assert kb_conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0

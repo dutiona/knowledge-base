@@ -370,6 +370,9 @@ def test_no_http_tool_deletes(
             assert rows <= after[table], table  # rows added, none deleted or rewritten
         elif table == "chunk_occurrences":  # a document ingested again says where and when; none stops holding a chunk
             assert {r[1:3] for r in rows} <= {r[1:3] for r in after[table]}
+        elif table == "documents":  # a head may grow; no document goes
+            heads = {uri: head for uri, head, _ in after[table]}
+            assert all(heads[uri] >= head for uri, head, _ in rows)
         elif table == "embed_spaces":  # only the active space's chunk_count, which may only grow
             columns = [c[1] for c in conn.execute("PRAGMA table_info(embed_spaces)")]
             k, name, status = (columns.index(c) for c in ("chunk_count", "name", "status"))

@@ -240,10 +240,6 @@ the absolute names are gone. For each document that has one:
 
 Do this before you rename the store back, which would refuse otherwise.
 
-Until [#728](https://github.com/dutiona/knowledge-base/issues/728), the passages of a PDF with images also depend on the
-length of the data folder's path. To ingest such a corpus again on another machine without new passages, set
-`KNOWLEDGE_BASE_DATA_DIR` there to the path the store was built with.
-
 ### The store lock
 
 Every KB process that writes a database holds one exclusive advisory lock on `<database>.store-lock`, beside the
@@ -264,10 +260,17 @@ containers sharing the database's volume included, never across hosts or on a ne
 backs the database up first. It gives each document a current revision, adds the table `documents` and the view
 `all_passages`, and drops the folder summaries, which no search read any more (#723). Until then the server exits 78
 naming that command. Everything a document holds is its current revision at the upgrade, so no search changes, no chunk id
-changes and nothing is embedded again. When a dropped summary held a secret, `redact` asks for a `--rewrite`, which purges
+changes and nothing is embedded again. From then on, changed text ingested under a name already used
+[replaces the earlier text in searches](docs/usage/ingesting-documents.md#revisions), also for a document that already
+holds two versions. When a dropped summary held a secret, `redact` asks for a `--rewrite`, which purges
 its bytes from the file. Some results lose a key: `status` its `folder_summaries`, `re-embed` its `folders_processed`,
 `rebase-paths` its `folders` and `folders_left`, `redact` its `folder_summaries_to_rebuild`, and `redact --rewrite` its
 `folders_rebuilt`.
+
+A PDF is also cut the same on every machine from this release on (#728). Before, the cut of one with images followed the
+length of the data folder's path, and a passage could keep a piece of that path. Nothing changes for a stored PDF until it
+is ingested again. Then some of its passages can be cut anew, once: `ingest` keeps the old ones as history, `reingest`
+drops them, with the conclusions that rest on them.
 
 A build on schema v7 refuses the store from then on. To roll back, stop the unit, run this on the database with
 `sqlite3 -bail <knowledge.db>`, then start the previous build on the same file:
@@ -651,6 +654,7 @@ database and checked at every start (see [Configuration](#configuration)).
 - One process (SQLite WAL mode, no concurrent writers), shared over HTTP by every machine holding a token; each
   reaches only the four network tools
 - Only the maintenance command `knowledge-base-ingest remove` removes a document ingested by URL or by content, or a
-  file document whose file is gone; re-ingesting changed text keeps the earlier version searchable
+  file document whose file is gone; ingest keeps the earlier text of a changed document as
+  [history](docs/usage/ingesting-documents.md#revisions), which only `reingest` (files) or `remove` drops
 - AST-aware chunking only for Python files; other code uses fixed-size chunks
 - Embedding model swap re-embeds all chunks sequentially (can be slow for large indexes)

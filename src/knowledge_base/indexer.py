@@ -122,6 +122,7 @@ def cmd_ingest(args: argparse.Namespace) -> None:
         results = ingest_directory(conn, p, session_id=args.session_id)
         total_added = sum(r["chunks_added"] for r in results)
         total_skipped = sum(r["chunks_skipped"] for r in results)
+        total_superseded = sum(r.get("chunks_superseded", 0) for r in results)
         failures = [r for r in results if "error" in r]
         _print(
             {
@@ -129,6 +130,7 @@ def cmd_ingest(args: argparse.Namespace) -> None:
                 "files_failed": len(failures),
                 "chunks_added": total_added,
                 "chunks_skipped": total_skipped,
+                "chunks_superseded": total_superseded,
                 "details": results,
             },
             quiet=args.quiet,

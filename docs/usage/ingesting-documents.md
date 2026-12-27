@@ -36,8 +36,7 @@ share first. It only reads, and runs beside a server:
 ]
 ```
 
-The list counts what the store holds, and a result what the file gave. They differ for a file that changed and was
-ingested again, whose earlier passages stay until `reingest` replaces them.
+The list counts the current [revision](#revisions) of each PDF, not its history.
 
 The count is a floor, not a score of quality. It does not see table rows fused into one cell, a wrong reading order, a
 formula read as loose letters, or a scan with no text layer. Reading the text layer again does not repair a damaged PDF:
@@ -71,10 +70,63 @@ from one machine becomes searchable from another.
 ```
 
 The content is chunked like a markdown file and stored with `source_type` `markdown` under
-`content://<machine>/<name>` (the machine is the caller's token's; `content:///<name>` over stdio). Ingest only
-adds: identical text is skipped, and a passage already stored is not stored again: this document
-[holds it too](#passages-shared-by-documents). Re-ingesting changed text under the same name stores it again from its first edit on, and
-the earlier version stays searchable beside it, so give each revision its own name.
+`content://<machine>/<name>` (the machine is the caller's token's; `content:///<name>` over stdio). A passage already
+stored is not stored again: this document [holds it too](#passages-shared-by-documents). Changed text under the same name
+becomes the document's current [revision](#revisions).
+
+## Revisions
+
+A document is a name and the text last ingested under it: a file, a page's URL, or the name given to `ingest_text`.
+**Each ingest under a name is the whole document.**
+
+- Ingest deletes no text.
+- Text identical to the document's current revision is skipped: no new revision, only the time it was last observed.
+- Any other text under the same name, a passage more or a passage less, becomes the document's current revision. Searches
+  then return only that one, and the earlier ones come back with
+  [`include_superseded=true`](searching.md#current-text-and-history).
+- A failed ingest stored no text and leaves the current revision in place.
+
+The answer says what happened. Here the document's second revision no longer has 7 passages of the first:
+
+```json
+{ "chunks_added": 5, "chunks_skipped": 12, "revision": 2, "chunks_superseded": 7 }
+```
+
+What follows from the rule:
+
+| You ingest, under a name already used | Default searches then return |
+| --- | --- |
+| a new part of the text alone | that part alone: the others are history. Give each part its own name, or send the whole text |
+| an unrelated text | that text alone. Give it its own name |
+| a page that now answers with a login or consent form | the form, until the good page is ingested again |
+| the text of an earlier revision | that text again, as a new revision; nothing is embedded |
+
+A text hidden by mistake is not lost: ingest it again under its own name, and it is found again, without being embedded.
+Two texts under two names are two documents, both current, so giving each version its own name still works.
+
+A document upgraded to schema v8 keeps everything it held as its current revision, two versions of a page included, until
+it is ingested again.
+
+Two things stay outside the promise:
+
+- **Figures have no history.** They always belong to the current revision, and each extraction
+  [replaces them](#figures-of-a-page-ingested-again), before the page's text is stored and even if storing it then fails.
+  This needs vision or a browser, which the network surface never has.
+- **Two names can become one**: `relocate_paper_tool` onto a path already ingested, or `redact --rewrite` dropping the
+  password of a URL. The surviving name's current text stays current, and the other's becomes its history, numbered
+  below its first revision. So a revision number can be zero or negative; it counts for its document only.
+
+### Ingest or reingest a changed file
+
+| | `ingest` | `reingest` |
+| --- | --- | --- |
+| Text the file no longer has | kept as history | deleted, with the conclusions that rest on it alone, unless another document holds it |
+| Earlier revisions | kept | deleted |
+| The paper's abstract and named entities | stay linked to the text they were read from | linked to the new text |
+| Figures of a changed PDF | stay | deleted |
+
+`ingest` keeps what you may have cited; `reingest` keeps the store small. After `configure_chunking`, a PDF ingested again
+has other passages, so its first cut becomes history.
 
 ## Code Files
 
@@ -195,11 +247,14 @@ The response includes per-file results:
   "files_failed": 0,
   "chunks_added": 47,
   "chunks_skipped": 0,
+  "chunks_superseded": 0,
   "details": [
     {
       "file": "/home/user/papers/paper1.pdf",
       "chunks_added": 22,
       "chunks_skipped": 0,
+      "revision": 1,
+      "chunks_superseded": 0,
       "passages": 22,
       "damaged_passages": 0
     },
@@ -207,13 +262,17 @@ The response includes per-file results:
       "file": "/home/user/papers/paper2.pdf",
       "chunks_added": 15,
       "chunks_skipped": 0,
+      "revision": 1,
+      "chunks_superseded": 0,
       "passages": 15,
       "damaged_passages": 3
     },
     {
       "file": "/home/user/papers/notes.md",
       "chunks_added": 10,
-      "chunks_skipped": 0
+      "chunks_skipped": 0,
+      "revision": 1,
+      "chunks_superseded": 0
     }
   ]
 }
@@ -225,11 +284,13 @@ The response includes per-file results:
 `knowledge-base-ingest remove` (see [Removing a Document](#removing-a-document)), then ingested again. `reingest` of
 a file that is gone refuses and names `knowledge-base-ingest remove`, which removes its document.
 
-Use the `reingest` tool after a file has been updated. It replaces only what changed:
+Use the `reingest` tool after a file has been updated, to replace its text without keeping
+[history](#ingest-or-reingest-a-changed-file). It replaces only what changed:
 
 - a passage the file still has keeps its chunk, and so its vectors and the conclusions that rest on it. An unchanged file
   reports 0 deleted and 0 added, and nothing is embedded;
-- a passage the file lost is deleted, unless [another document holds it](#passages-shared-by-documents);
+- a passage the file lost is deleted, and so is one that only an earlier [revision](#revisions) held, unless
+  [another document holds it](#passages-shared-by-documents);
 - a chunk stored cut to fit the embedder's [input limit](#embedding) is split;
 - figures extracted from a registered paper's PDF stay while the file's bytes are unchanged; a changed PDF loses them, and
   `extract_figures_tool` finds them again.
@@ -247,7 +308,7 @@ The references to a deleted chunk go with it: `papers.abstract_chunk_id`, `relat
 
 `knowledge-base-ingest remove <source_uri>` removes one document stored by URL (`https://…`, matched without its
 userinfo), by content (`content://<machine>/<name>`), or from a file that no longer exists (the name results cite, `corpus:/…` or its absolute path), with the server stopped (the store lock refuses otherwise). In
-one transaction the document lets go of every passage it holds, a web page's figures included. One that no other
+one transaction the document lets go of every passage of every revision, a web page's figures included. One that no other
 document holds is deleted, with its vectors in every embedding space and every reference to it; one that
 [another document holds](#passages-shared-by-documents) stays, with the conclusions and relationship evidence that rest on
 it. It embeds nothing, so it needs no embedding declaration, and prints
@@ -287,9 +348,10 @@ The README's [Moving the corpus](https://github.com/dutiona/knowledge-base/blob/
 the procedure, which tries the move and the way back on a copy first, and says what to do with a store that got both
 kinds of names.
 
-A PDF with images is one exception until [#728](https://github.com/dutiona/knowledge-base/issues/728): its passages also
-depend on the length of the data folder's path, so on another machine it can bring new passages under the same name. Set
-`KNOWLEDGE_BASE_DATA_DIR` to the path the store was built with to avoid it.
+A PDF gives the same passages on every machine, wherever the data folder is. One with images that was ingested before
+[#728](https://github.com/dutiona/knowledge-base/issues/728) was cut by the length of that folder's path, and some of its
+passages can hold a piece of the path. Its next ingest can cut it anew, once: `ingest` makes the new cut the current
+[revision](#revisions) and keeps the old one as history, and `reingest` replaces it, so that no piece of a path stays.
 
 ## Chunking Strategy
 
@@ -332,10 +394,11 @@ position and metadata. So:
 
 - a search filter finds the passage by any of its documents, and the hit cites the first one that passes the filters;
   `also_in` names the others;
-- removing or re-ingesting one document leaves the passage while another holds it;
+- removing or re-ingesting one document leaves the passage while another holds it, and a passage that is history in one
+  document stays current in the other;
 - `status` counts the passage under each source type it is held as, so the types can add up to more than the total.
 
-A document holds a passage once, where its latest ingest found it. A figure whose words equal a passage of its own
+A revision holds a passage once, where its latest ingest found it. A figure whose words equal a passage of its own
 document is held as text, and one found on two pages stays with the first.
 
 Before schema v7, only the first document of a passage was recorded. The migration cannot recover the others: to record

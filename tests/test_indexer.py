@@ -936,7 +936,7 @@ def test_remove_a_content_document_leaves_its_shared_passage_to_later_ones(tmp_p
     passage = "A passage two documents contain."
     ingest_text(conn, passage, source_uri="content://laptop/early.md", source_type="markdown")
     later = ingest_text(conn, passage, source_uri="content://laptop/later.md", source_type="markdown")
-    assert later == {"chunks_added": 0, "chunks_skipped": 1}  # stored once, held by both
+    assert (later["chunks_added"], later["chunks_skipped"]) == (0, 1)  # stored once, held by both
     conn.close()
 
     main(["--db", str(db), "--quiet", "remove", "content://laptop/early.md"])

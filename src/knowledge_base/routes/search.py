@@ -79,7 +79,7 @@ def search_index(
             when the server's is down; the error then says how. Never make one up.
         query_embedding_identity: The embedder that made query_embedding, as that error gives it.
         include_superseded: Also return the text a document held before it changed, marked
-            ``superseded: true``: to cite or compare an earlier version. Default false.
+            ``superseded: true``: to cite or compare what it said. Default false.
     """
     conn = _get_conn()
     if space_name:

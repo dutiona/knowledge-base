@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from knowledge_base.auto_relate import _get_paper_embeddings, auto_relate
@@ -423,13 +424,12 @@ def test_a_shared_passage_takes_one_slot_of_top_k(store, mode):
     assert {h.content for h in hits} == {SHARED, OWN + " No opening here."}
 
 
-@pytest.mark.usefixtures("query_vector")
+@pytest.mark.usefixtures("query_vector", "by_paragraph")
 def test_a_hit_names_every_document_that_holds_it(store):
     from knowledge_base.routes.search import search_index
 
-    for uri in (PAGE, NOTE, "content:///third"):
-        ingest_text(store, SHARED, source_uri=uri, source_type="markdown")
-    ingest_text(store, OWN, source_uri=NOTE, source_type="markdown")
+    for uri, texts in ((PAGE, [SHARED]), (NOTE, [SHARED, OWN]), ("content:///third", [SHARED])):
+        ingest_text(store, "\n\n".join(texts), source_uri=uri, source_type="markdown")
 
     with patch("knowledge_base.routes.search._get_conn", return_value=store):
         shared, own = sorted(json.loads(search_index("opening passage")), key=lambda hit: hit["content"] != SHARED)
@@ -642,6 +642,195 @@ def test_history_names_each_other_document_once(store):
     assert (hit.source_uri, hit.revision, hit.superseded, hit.also_in) == (PAGE, 2, True, [NOTE])
 
 
+# --- ingest publishes revisions ----------------------------------------------------
+
+
+def _say(conn: sqlite3.Connection, *passages: str, uri: str = PAGE) -> dict:
+    return ingest_text(conn, "\n\n".join(passages), source_uri=uri, source_type="web")
+
+
+def _answer(added: int, skipped: int, revision: int, superseded: int) -> dict:
+    return {"chunks_added": added, "chunks_skipped": skipped, "revision": revision, "chunks_superseded": superseded}
+
+
+def _now(conn: sqlite3.Connection, uri: str = PAGE) -> set[str]:
+    return set(_ids(conn, uri))
+
+
+@pytest.mark.usefixtures("by_paragraph")
+@pytest.mark.parametrize("fault", ["embedder", "head"])
+def test_a_failed_ingest_leaves_the_earlier_revision_current(store, stub_document_embedder, fault):
+    _say(store, SHARED, OWN)
+    before = list(store.iterdump())
+    if fault == "embedder":
+        stub_document_embedder.down = 503
+    else:
+        store.execute(
+            "CREATE TEMP TRIGGER boom BEFORE UPDATE OF head ON documents BEGIN SELECT RAISE(ABORT, 'boom'); END"
+        )
+
+    with pytest.raises((httpx.HTTPStatusError, KnowledgeBaseError)):
+        _say(store, SHARED, LATER)
+
+    assert not store.in_transaction
+    assert list(store.iterdump()) == before
+
+
+def test_a_failed_text_keeps_the_page_whose_figures_were_replaced(store, stub_document_embedder):
+    """A page's figures are stored before its text, in their own transaction: the promise is about text."""
+    _say(store, SHARED)
+    _replace_figures(store, PAGE, (0, None), [(9000, "a new figure", "{}", VECTOR, None)])
+    stub_document_embedder.down = 503
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _say(store, LATER)
+
+    assert _now(store) == {SHARED, "a new figure"}
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_the_same_text_again_is_no_revision_and_is_observed(store, stub_document_embedder):
+    _say(store, SHARED, OWN)
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-01-01 00:00:00'")
+    store.execute("UPDATE documents SET observed_at = '2026-01-01 00:00:00'")
+    store.commit()
+    stub_document_embedder.clear()
+
+    assert _say(store, OWN, SHARED) == _answer(0, 2, 1, 0)
+
+    assert stub_document_embedder == []
+    rows = store.execute("SELECT content, chunk_index, ingested_at, observed_at > '2026-06' FROM all_passages")
+    then = "2026-01-01 00:00:00"
+    assert {tuple(r) for r in rows} == {(OWN, 0, then, 1), (SHARED, 1, then, 1)}
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_text_that_comes_back_is_a_new_revision_and_embeds_nothing(store, stub_document_embedder):
+    _say(store, SHARED)
+    _say(store, OWN)
+    stub_document_embedder.clear()
+
+    assert _say(store, SHARED) == _answer(0, 1, 3, 1)
+
+    assert stub_document_embedder == []
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", OWN), (3, "web", SHARED)]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+@pytest.mark.parametrize(
+    ("again", "answer"),
+    [
+        ((SHARED,), _answer(0, 1, 2, 1)),  # the last passage of the text went, or one part is sent alone
+        ((LATER,), _answer(1, 0, 2, 2)),  # a name reused for another text
+        ((SHARED, OWN, LATER), _answer(1, 2, 2, 0)),
+    ],
+    ids=["less", "other", "more"],
+)
+def test_each_ingest_is_the_whole_document(store, stub_document_embedder, again, answer):
+    _say(store, SHARED, OWN)
+
+    assert _say(store, *again) == answer
+    assert _now(store) == set(again)
+
+    stub_document_embedder.clear()
+    assert _say(store, SHARED, OWN, uri=NOTE)["revision"] == 1  # under its own name, what was hidden is found again
+    assert stub_document_embedder == []
+    assert {h.content for h in search(store, "opening passage", mode="fts")} >= {SHARED, OWN}
+
+
+def test_text_that_extracts_to_nothing_publishes_nothing(store):
+    _say(store, SHARED)
+    assert ingest_text(store, " \n ", source_uri=PAGE, source_type="web") == {"chunks_added": 0, "chunks_skipped": 0}
+    assert ingest_text(store, " \n ", source_uri=NOTE, source_type="web") == {"chunks_added": 0, "chunks_skipped": 0}
+    assert _now(store) == {SHARED}
+    assert [r[0] for r in store.execute("SELECT source_uri FROM documents")] == [PAGE]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_document_that_held_two_texts_before_the_upgrade_keeps_the_one_ingested(store):
+    for index, text in enumerate((SHARED, OWN)):
+        insert_chunk_vec(store, add_chunk(store, text, source_uri=PAGE, source_type="web", chunk_index=index), VECTOR)
+    store.commit()
+
+    assert _say(store, OWN) == _answer(0, 1, 2, 1)
+    assert _now(store) == {OWN}
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_pages_figures_stay_current_when_its_text_changes(store):
+    figure = (9000, "a figure of the page", "{}", VECTOR, None)
+    _replace_figures(store, PAGE, (0, None), [figure, (9001, LATER, "{}", VECTOR, None)])
+    assert _say(store, SHARED) == _answer(1, 0, 1, 0)  # the first text joins the figures stored before it
+    store.execute("UPDATE chunk_occurrences SET ingested_at = '2026-01-01 00:00:00'")
+    store.commit()
+
+    assert _say(store, LATER) == _answer(0, 1, 2, 1)  # the words of a figure, now text
+
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", LATER), (2, "figure", "a figure of the page")]
+    (hit,) = search(store, "figure", mode="fts")
+    assert (hit.revision, hit.ingested_at) == (2, "2026-01-01 00:00:00")
+
+
+def _meanwhile(embedder: StubEmbedder, db: Path, act) -> None:
+    """Run *act* on another connection while the next call embeds."""
+
+    def answer(texts, **_kwargs) -> list:
+        embedder.answer = lambda texts, **_: [VECTOR for _ in texts]
+        other = get_connection(db)
+        act(other)
+        other.close()
+        return [VECTOR for _ in texts]
+
+    embedder.answer = answer
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_two_calls_that_publish_at_once_are_two_revisions(store, stub_document_embedder, tmp_path):
+    _say(store, SHARED)
+    _meanwhile(stub_document_embedder, tmp_path / "test.db", lambda other: _say(other, OWN))
+
+    assert _say(store, LATER) == _answer(1, 0, 3, 1)
+
+    assert _revisions(store, PAGE) == [(1, "web", SHARED), (2, "web", OWN), (3, "web", LATER)]
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_two_calls_that_bring_one_new_passage_store_one_and_refuse_the_other(store, stub_document_embedder, tmp_path):
+    _say(store, SHARED)
+    _meanwhile(stub_document_embedder, tmp_path / "test.db", lambda other: _say(other, OWN, LATER))
+
+    with pytest.raises(KnowledgeBaseError, match=RETRY):
+        _say(store, LATER, "A passage of the refused call.")
+
+    assert _now(store) == {OWN, LATER}
+    assert store.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 3
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_figure_stored_while_a_text_is_published_is_current(store, stub_document_embedder, tmp_path):
+    _say(store, SHARED)
+    figure = (9000, "a figure of the page", "{}", VECTOR, None)
+    _meanwhile(
+        stub_document_embedder, tmp_path / "test.db", lambda other: _replace_figures(other, PAGE, (0, None), [figure])
+    )
+
+    _say(store, LATER)
+
+    assert _now(store) == {LATER, "a figure of the page"}
+
+
+@pytest.mark.usefixtures("by_paragraph")
+def test_a_file_is_revised_by_ingest_and_replaced_by_reingest(store, tmp_path):
+    path, uri = _file(tmp_path, "a.md", SHARED)
+    assert ingest_file(store, path) == {"file": uri, **_answer(1, 0, 1, 0)}
+    path.write_text(OWN)
+    assert ingest_file(store, path) == {"file": uri, **_answer(1, 0, 2, 1)}
+
+    path.write_text(LATER)
+    assert reingest_file(store, path) == {"file": uri, "chunks_deleted": 2, "chunks_added": 1}
+    assert _revisions(store, uri) == [(3, "markdown", LATER)]
+
+
 # --- every other reader, and moves ------------------------------------------------
 
 
@@ -720,12 +909,13 @@ def test_a_shared_passage_counts_once(store, tmp_path, capsys):
         promote_space(store, strategy)
 
 
+@pytest.mark.usefixtures("by_paragraph")
 def test_papers_sharing_one_footer_are_still_compared(store):
     """Two papers are compared on the passages they do not share, and a pair with nothing else is skipped."""
     papers = []
     for uri, own in (("/a.pdf", "text of a"), ("/b.pdf", "text of b"), ("/copy.pdf", None)):
-        for text in ("the publisher's footer", *([own] if own else [])):
-            ingest_text(store, text, source_uri=uri, source_type="pdf")
+        text = "\n\n".join(["the publisher's footer", *([own] if own else [])])
+        ingest_text(store, text, source_uri=uri, source_type="pdf")
         papers.append(register_paper(store, uri, source_uri=uri)["paper_id"])
     store.execute("INSERT INTO config (key, value) VALUES ('auto_relate_enabled', 'true')")
 

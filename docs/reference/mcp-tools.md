@@ -64,13 +64,18 @@ Ingest a file or directory into the research index.
   "files_failed": 0,
   "chunks_added": 42,
   "chunks_skipped": 0,
+  "chunks_superseded": 0,
   "details": [
-    { "file": "/path/to/file.pdf", "chunks_added": 12, "chunks_skipped": 0, "passages": 12, "damaged_passages": 1 }
+    {
+      "file": "/path/to/file.pdf", "chunks_added": 12, "chunks_skipped": 0, "revision": 1, "chunks_superseded": 0,
+      "passages": 12, "damaged_passages": 1
+    }
   ]
 }
 ```
 
-Uses content-hash deduplication -- unchanged chunks are skipped. A file is stored in one transaction: one that fails
+Uses content-hash deduplication -- unchanged chunks are skipped. A file whose text changed becomes its document's current
+[revision](../usage/ingesting-documents.md#revisions), and the earlier one is kept as history. A file is stored in one transaction: one that fails
 stores nothing of itself, and a directory ingest stops at the first such file, keeping the files stored before it.
 A PDF the parser cannot read, or that breaks its memory or time limit, does not stop the directory, nor does a text
 file that holds NUL bytes (a binary file, or UTF-16): it is listed in `details` with an `error` and counted in
@@ -79,7 +84,7 @@ file that holds NUL bytes (a binary file, or UTF-16): it is listed in `details` 
 ### reingest
 
 Re-ingest a previously ingested file: replace the passages that changed. A passage the file still has keeps its id, so
-conclusions keep their evidence; one it lost is deleted, unless another document holds it. Figures extracted from a PDF
+conclusions keep their evidence; one it lost is deleted with the document's history, unless another document holds it. Figures extracted from a PDF
 stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-documents.md#re-ingestion).
 
 | Parameter     | Type          | Required | Default              | Description                                                                         |
@@ -113,8 +118,9 @@ one, the call fails with one of these texts and stores nothing:
 - `Failed to fetch <url>: not done within the <n> s deadline (KNOWLEDGE_BASE_FETCH_DEADLINE)`
 - `Failed to fetch <url>: unsupported Content-Encoding '<value>'`
 
-Uses content-hash dedup -- unchanged pages are skipped on re-ingest. Re-ingesting a changed page adds its new text
-passages beside the earlier ones; no tool replaces or removes a page's text. Failures are tool errors (see Surfaces).
+Ingest deletes no text. A page whose text is that of its current revision is skipped; any other text becomes its current
+[revision](../usage/ingesting-documents.md#revisions), a login or consent form included. Failures are tool errors (see
+Surfaces), and leave the current revision in place.
 Token-shaped secrets and URL passwords are stored as `[REDACTED:<rule>]`, and the page is stored under its URL without
 its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
 
@@ -135,6 +141,8 @@ its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
   "figures_failed": 0,
   "chunks_added": 5,
   "chunks_skipped": 0,
+  "revision": 2,
+  "chunks_superseded": 4,
   "title": "Example Page Title"
 }
 ```
@@ -158,9 +166,11 @@ The document is stored with `source_type` `markdown` and `source_uri` `content:/
 the caller's token's (`content:///<name>` over stdio). A `name` is stripped and must hold 1 to 255 characters, with no
 control, format or surrogate characters and no line or paragraph separators, and must not start with `/`.
 
-Ingest only adds. Identical text is skipped. Re-ingesting changed text under the same name stores it again from its
-first edit on (chunks are fixed 1000-character windows, so one edit shifts every later window), and the earlier
-version stays searchable beside it: give each revision its own name. No tool removes a content document yet.
+Ingest deletes no text. Text identical to the document's current revision is skipped. Any other text under the same name
+becomes the document's current [revision](../usage/ingesting-documents.md#revisions): searches then return only that one,
+and the earlier ones come back with `include_superseded=true`. Each ingest under a name is the whole document, so give a
+part or an unrelated text its own name. Chunks are fixed 1000-character windows, so one edit shifts every later window. No
+tool removes a content document yet.
 
 **Request** (MCP `tools/call`):
 
@@ -180,13 +190,17 @@ version stays searchable beside it: give each revision its own name. No tool rem
   "source_uri": "content://laptop/notes/attention.md",
   "source_type": "markdown",
   "chunks_added": 3,
-  "chunks_skipped": 0
+  "chunks_skipped": 0,
+  "revision": 1,
+  "chunks_superseded": 0
 }
 ```
 
+`revision` is the document's current one, and `chunks_superseded` how many passages of the one before it no longer has.
+
 Failures are tool errors (`isError: true`): a refused name or empty content, an embedder failure ("the embedding
 service failed (HTTP 503); nothing was stored, retry later"), or a lost race with a concurrent ingest of the same
-passages. A failed call stored nothing.
+passages. A failed call stored nothing and leaves the current revision in place.
 
 ### co_occurrence
 

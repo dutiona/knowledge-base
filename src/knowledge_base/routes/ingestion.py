@@ -28,6 +28,9 @@ def ingest(
 ) -> str:
     """Ingest a file or directory into the knowledge base.
 
+    A file whose text changed becomes its document's current revision; searches return the earlier one only
+    with include_superseded=true. ``reingest`` replaces the text instead, and keeps no history.
+
     Args:
         path: Absolute path to a file or directory, inside the corpus folder if one is declared.
         source_type: Override auto-detection. One of: pdf, markdown, code, web, note, figure.
@@ -45,12 +48,14 @@ def ingest(
         results = ingest_directory(conn, p)
         total_added = sum(r["chunks_added"] for r in results)
         total_skipped = sum(r["chunks_skipped"] for r in results)
+        total_superseded = sum(r.get("chunks_superseded", 0) for r in results)
         return json.dumps(
             {
                 "files_processed": len(results),
                 "files_failed": sum("error" in r for r in results),
                 "chunks_added": total_added,
                 "chunks_skipped": total_skipped,
+                "chunks_superseded": total_superseded,
                 "details": results,
             }
         )
@@ -65,7 +70,7 @@ def reingest(
     source_type: str | None = None,
     session_id: str | None = None,
 ) -> str:
-    """Re-ingest a previously ingested file: replace the passages that changed.
+    """Re-ingest a previously ingested file: replace the passages that changed, and drop the document's history.
 
     A passage the file still has keeps its id, so conclusions keep their evidence; one it lost leaves,
     unless another document holds it. Figures extracted from a PDF stay only while the file is unchanged.
@@ -111,9 +116,14 @@ def ingest_text(name: str, content: str) -> str:
     """Ingest a text or markdown document you pass in, under a name search results will cite.
 
     The document is stored as ``content://<machine>/<name>``, the machine being the caller's.
-    Ingest only adds: identical text is skipped, and re-ingesting changed text under the same
-    name keeps the earlier version searchable beside the new one, so give each revision its own
-    name. A failed ingest stored nothing. Token-shaped secrets and URL passwords are stored as
+    Ingest deletes no text. Text identical to the document's current revision is skipped. Any other
+    text under the same name becomes the document's current revision: searches then return only that
+    one, and the earlier ones come back with include_superseded=true. Each ingest under a name is the
+    whole document, so give a part or an unrelated text its own name. A failed ingest stored no text
+    and leaves the current revision in place.
+
+    The answer's ``revision`` is the document's current one, and ``chunks_superseded`` how many
+    passages of the one before it no longer has. Token-shaped secrets and URL passwords are stored as
     ``[REDACTED:<rule>]``: KB is no place to keep a credential.
 
     Args:
@@ -144,9 +154,14 @@ def ingest_text(name: str, content: str) -> str:
 def ingest_url(url: str, session_id: str | None = None) -> str:
     """Ingest a web page by URL. Fetches the page, extracts main content, and indexes it.
 
-    Uses content-hash dedup — unchanged pages are skipped on re-ingest.
-    Re-ingesting a changed page adds its new text passages beside the earlier ones; no tool replaces
-    or removes a page's text. Token-shaped secrets and URL passwords are stored as
+    Ingest deletes no text. Text identical to the page's current revision is skipped. Any other text at
+    the same URL becomes the page's current revision: searches then return only that one, and the
+    earlier ones come back with include_superseded=true. So a page that now answers with a login or
+    consent form takes the place of the good text until it is ingested again. A failed ingest stored no
+    text and leaves the current revision in place.
+
+    The answer's ``revision`` is the page's current one, and ``chunks_superseded`` how many passages of
+    the one before it no longer has. Token-shaped secrets and URL passwords are stored as
     ``[REDACTED:<rule>]``, and the page under its URL without its userinfo.
 
     Args:

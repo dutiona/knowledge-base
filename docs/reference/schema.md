@@ -329,6 +329,9 @@ Schema v8 (#677). One row per document that holds a passage: which of its revisi
 | `head`        | INTEGER | NOT NULL    | The current revision, a number that counts for this document only |
 | `observed_at` | TEXT    | NOT NULL    | The last time an ingest found the document's current text, in UTC |
 
+The number can be zero or negative after two names became one document (see
+[Revisions](../usage/ingesting-documents.md#revisions)).
+
 **Migration:** `migrate.add_v8_revisions()` makes everything a document holds its revision 1, and its head. The README
 gives the SQL that goes back to v7.
 
@@ -349,7 +352,7 @@ in which of their revisions, and where. A chunk leaves with its last row.
 | `chunk_index`    | INTEGER | NOT NULL                                       | --                | Position within the document (0-based; figures use 1,000,000+)        |
 | `chunk_strategy` | TEXT    | NOT NULL                                       | `'mechanical'`    | Chunking strategy: `mechanical` (8K) or `semantic` (32K)              |
 | `metadata`       | TEXT    | NOT NULL                                       | `'{}'`            | JSON metadata, redacted                                               |
-| `ingested_at`    | TEXT    | NOT NULL                                       | `datetime('now')` | The document's latest ingest that found the passage                   |
+| `ingested_at`    | TEXT    | NOT NULL                                       | `datetime('now')` | When the row was stored: its revision's publication, or a figure's extraction |
 
 **CHECK constraint:** `source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure')`
 
@@ -359,7 +362,9 @@ in which of their revisions, and where. A chunk leaves with its last row.
 **Triggers:** `chunk_occurrences_document_insert` and `chunk_occurrences_document_update` refuse a row whose document has no
 row in `documents`: it would leave both views, with no error.
 
-A revision holds a chunk once: finding it again rewrites the row, but a figure never replaces the document's own text.
+A revision holds a chunk once. The rows of an earlier revision are never rewritten: a passage that stays gets a second row
+in the next one. An ingest that finds the current revision unchanged refreshes the position and the labels of its rows, not
+their time. A figure never replaces the document's own text, and moves to each new revision.
 
 **View `all_passages`:** each occurrence with its chunk (`id`, `content_hash`, `content`, `occurrence_id` and the columns
 above), `is_head` (whether its revision is its document's current one) and the document's `observed_at`. **View
