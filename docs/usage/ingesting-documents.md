@@ -396,7 +396,7 @@ Two chunking strategies are available for PDFs, selectable via the `configure_ch
 
 **Why two strategies?** Models like Qwen3-Embedding-0.6B have 32K context windows, making 1000-char chunks unnecessarily granular. Semantic chunking produces complete sections (Abstract, Methods, Results, etc.) as individual chunks, eliminating boundary artifacts and overlap waste. See [#100](https://github.com/dutiona/knowledge-base/issues/100) for the design rationale.
 
-**How it works:** When `chunk_strategy` is set to `'semantic'`, PDF ingestion splits at `#`/`##` heading boundaries. Oversized sections fall back to `###` sub-headings, then paragraph boundaries. Abstract always gets its own chunk. References always get their own chunk. Tables are never split. Non-PDF content (markdown, code, web) always uses mechanical chunking regardless of this setting.
+**How it works:** When `chunk_strategy` is set to `'semantic'`, PDF ingestion splits at `#`/`##` heading boundaries. Oversized sections fall back to `###` sub-headings, then paragraph boundaries. A heading with no text of its own opens the chunk that follows it, and a table is not parted from its title. Abstract always gets its own chunk. References always get their own chunk. Tables are never split. Non-PDF content (markdown, code, web) always uses mechanical chunking regardless of this setting.
 
 ```json
 { "name": "configure_chunking", "arguments": { "strategy": "semantic" } }

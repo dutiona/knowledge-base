@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from knowledge_base.chunking import chunk_by_section as _chunk_by_section
 
 
@@ -154,3 +156,51 @@ def test_image_refs_sanitized():
     assert len(result) == 1
     assert "(image.png)" in result[0][0]
     assert "/absolute/path/to/" not in result[0][0]
+
+
+@pytest.mark.parametrize("words", [5, 300, 2000], ids=["short", "a paragraph", "longer than a passage"])
+def test_a_heading_without_text_is_kept(words):
+    """No heading is dropped, a paragraph set as one included: it opens the passage after it (#767)."""
+    heading = "## " + " ".join(f"word{i}" for i in range(words))
+    chunks = [chunk for chunk, _ in _chunk_by_section(f"{heading}\n\n## B\nText.\n")]
+    assert "\n\n".join(chunks) == f"{heading}\n\n## B\nText."
+    assert len(chunks) == (2 if words == 2000 else 1)
+
+
+def test_a_subheading_without_text_opens_the_next_passage():
+    """In a section cut at its ### headings: before the first one, between two, and at the section's end."""
+    body = "Some text. " * 60
+    text = f"## A\n\n### A.1\n{body}\n\n### A.2\n\n### A.3\n{body}\n\n### A.4\n\n## B\nText.\n"
+    chunks = [chunk for chunk, _ in _chunk_by_section(text, max_section_size=1000)]
+    assert [[line for line in chunk.splitlines() if line.startswith("#")] for chunk in chunks] == [
+        ["## A", "### A.1"],
+        ["### A.2", "### A.3"],
+        ["### A.4", "## B"],
+    ]
+
+
+def test_a_heading_without_text_gives_its_page():
+    page_map = {0: 0, 6: 1}
+    assert _chunk_by_section("## A\n\n## B\nText.\n", page_map=page_map) == [("## A\n\n## B\nText.", [0, 1])]
+
+
+def test_a_last_heading_is_kept():
+    assert [chunk for chunk, _ in _chunk_by_section("## A\nText.\n\n## Last\n")] == ["## A\nText.", "## Last"]
+
+
+@pytest.mark.parametrize("above", [True, False], ids=["above", "below"])
+def test_a_table_keeps_its_title(above):
+    """A long section is cut between paragraphs, but never between a table and its title (#767)."""
+    prose, title = "Some text. " * 80, "Table 1: Results"
+    table = "|A|B|\n|---|---|\n" + "|x|1|\n" * 20 + "|x|2|"
+    pair = f"{title} \n\n\n{table}" if above else f"{table}\n\n\n{title}"
+    offset = len(f"## A\n{prose}\n\n")
+    text = f"## A\n{prose}\n\n{pair}\n\n{prose}"
+    size = len(f"## A\n{prose}") + (
+        30 if above else len(table) + 10
+    )  # what fits is the title above, or the table below
+    chunks = _chunk_by_section(text, max_section_size=size, page_map={0: 0, offset: 1, offset + 5: 2})
+    assert "".join("".join(chunk for chunk, _ in chunks).split()) == "".join(text.split())
+    ((chunk, pages),) = [(chunk, pages) for chunk, pages in chunks if "|x|" in chunk]
+    assert chunk.startswith(pair)
+    assert pages[0] == 1
