@@ -101,7 +101,7 @@ def carry(args: argparse.Namespace) -> None:
         pools,
         GOLDEN / sha256,
         renamed=dict(pair.split("=", 1) for pair in args.renamed),
-        answers=[Path(path) for path in args.grades],
+        answers=[[Path(path) for path in files] for files in args.grades],
         parts=json.loads(parts.read_text()) if parts.exists() else {},
     )
     print("\n".join(said))
@@ -125,7 +125,9 @@ def main() -> None:
     carried = commands.add_parser("carry", help="carry the judgments to another snapshot")
     carried.add_argument("--snapshot", metavar="SHA256", required=True, help="the new snapshot")
     carried.add_argument("--renamed", metavar="OLD=NEW", action="append", default=[], help="a renamed document's keys")
-    carried.add_argument("--grades", metavar="FILE", action="append", default=[], help="a reader's answers")
+    carried.add_argument(
+        "--grades", metavar="FILE", nargs="+", action="append", default=[], help="one reader's answers, a file a batch"
+    )
     carried.set_defaults(run=carry)
     pooled = commands.add_parser("pool", help="print the passages to grade for each question")
     pooled.add_argument("ids", nargs="+", metavar="ID")

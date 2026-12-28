@@ -201,7 +201,7 @@ def test_the_lower_grade_stands_and_a_pair_two_grades_apart_is_listed(tmp_path):
     first = _answers(tmp_path, "first", f"q1 {again} 2", f"q1 {fresh} 1")
     second = _answers(tmp_path, "second", f"q1 {again} 0", f"`q1 {fresh} 1`")
 
-    taken = carry.take(followed, wanted, [first, second])
+    taken = carry.take(followed, wanted, [[first], [second]])
 
     written = {(j.doc, j.content_hash, j.relevance, j.part, j.span) for j in taken.questions[0].judgments}
     assert written == {(DOC, again, 0, 1, None), (DOC, fresh, 1, 1, None)}
@@ -217,7 +217,7 @@ def test_a_carried_judgment_is_never_overwritten_by_a_grade(tmp_path):
     followed = carry.follow(old, new, [_question(_full(), parts=2)])
     answers = _answers(tmp_path, "one", f"q1 {hash_of(half)} 0 1")
 
-    taken = carry.take(followed, {"q1": {hash_of(half): DOC}}, [answers])
+    taken = carry.take(followed, {"q1": {hash_of(half): DOC}}, [[answers]])
 
     assert [(j.relevance, j.part, j.span) for j in taken.questions[0].judgments] == [
         (2, 1, (0, len(ANSWER))),
@@ -227,7 +227,7 @@ def test_a_carried_judgment_is_never_overwritten_by_a_grade(tmp_path):
 
 def test_a_missing_answer_is_counted(tmp_path):
     followed, wanted, read_again = _wanted(tmp_path, _full())
-    taken = carry.take(followed, wanted, [_answers(tmp_path, "first", f"q1 {hash_of(read_again)} 1")])
+    taken = carry.take(followed, wanted, [[_answers(tmp_path, "first", f"q1 {hash_of(read_again)} 1")]])
     assert taken.missing == 1
 
 
@@ -273,11 +273,13 @@ def test_what_is_to_grade_is_batched_first_and_written_once_every_answer_is_in(t
     assert read_again in (folder / "one" / "pools.md").read_text()
 
     first = _answers(tmp_path, "first", f"q1 {hash_of(read_again)} 2")
-    text, said = carry.run(old, new, questions, NO_POOL, folder, answers=[first, _answers(tmp_path, "second")])
+    text, said = carry.run(old, new, questions, NO_POOL, folder, answers=[[first], [_answers(tmp_path, "second")]])
     assert text is None and "lack a grade" in said[-1]
 
     second = _answers(tmp_path, "second", f"q1 {hash_of(read_again)} 0")
-    text, said = carry.run(old, new, questions, NO_POOL, folder, answers=[first, second])
+    text, said = carry.run(
+        old, new, questions, NO_POOL, folder, answers=[[first, _answers(tmp_path, "other-batch")], [second]]
+    )
     (question,) = golden.load_questions(_written(tmp_path, text))
     assert [(j.content_hash, j.relevance) for j in question.judgments] == [(hash_of(read_again), 0)]
     assert (folder / "for-owner.md").read_text() == f"q1 {hash_of(read_again)} part 1: the readers say 0 and 2\n"

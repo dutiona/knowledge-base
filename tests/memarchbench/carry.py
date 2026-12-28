@@ -201,17 +201,19 @@ class Taken:
 _GRADE_LINE = re.compile(r"^`?(q\d+) ([0-9a-f]{16}) ([012])(?: ([012]))?`?\s*$", re.MULTILINE)
 
 
-def take(followed: Followed, asked: Wanted, answers: list[Path]) -> Taken:
+def take(followed: Followed, asked: Wanted, answers: list[list[Path]]) -> Taken:
     """The questions of *followed* with the readers' grades for what was *asked*: the lower grade stands for each part.
+    *answers* holds, for each reader, the files of that reader's answers, one for each batch.
 
     A grade is taken only for a part the passage has no carried judgment for, and a 0 is written as a judgment, so
     that the next carry knows the passage was graded.
     """
     readers = []
-    for path in answers:
+    for files in answers:
         grades = {}
-        for name, content_hash, first, second in _GRADE_LINE.findall(path.read_text()):
-            grades[name, content_hash] = [int(first)] + ([int(second)] if second else [])
+        for path in files:
+            for name, content_hash, first, second in _GRADE_LINE.findall(path.read_text()):
+                grades[name, content_hash] = [int(first)] + ([int(second)] if second else [])
         readers.append(grades)
     questions, for_owner, missing = [], [], 0
     for question in followed.questions:
@@ -258,7 +260,7 @@ def run(
     folder: Path,
     *,
     renamed: dict[str, str] | None = None,
-    answers: list[Path] | None = None,
+    answers: list[list[Path]] | None = None,
     parts: dict[str, list[str]] | None = None,
 ) -> tuple[str | None, list[str]]:
     """Carry *questions* from *old* to *new*: the new set's text, or None while something is left to do, and what to
