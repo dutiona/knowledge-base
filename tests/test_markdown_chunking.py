@@ -265,6 +265,7 @@ PROSE = " ".join(f"word{i}" for i in range(300))  # 2,600 characters: its sectio
         "Table 5 | Results",
         "Tableau 2 – Résultats",
         "Table 2 – continued",
+        "Table 1. results",
     ],
 )
 def test_a_table_keeps_its_title(title):
@@ -293,6 +294,7 @@ def test_tables_in_a_row_keep_their_own_titles(above):
     "line",
     [
         "Table 3 shows the results.",
+        "**Table 3** shows the results.",
         "Table 2.24 lists the types.",
         "Table 30, Requirements",
         "TABLE I",

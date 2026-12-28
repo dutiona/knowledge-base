@@ -37,7 +37,8 @@ _HEADING_RE = re.compile(r"^(#{1,6}) ", re.MULTILINE)
 _TABLE_LINE_RE = re.compile(r"^\|.*\|", re.MULTILINE)
 # "Table 3: ...", "**TABLE IV**", "_Tableau 2._ ..."; "Table 3 shows ..." is a sentence.
 _TABLE_TITLE_RE = re.compile(
-    r"[*_~`]*(?i:table|tableau)\s+[*_~`]*(?>[A-Z]{0,2}[.-]?\d[\d.-]*[a-z]?|[A-Z]+)(?![A-Za-z\d,]|\s+[a-z])(?=\W*\w)"
+    r"[*_~`]*(?i:table|tableau)\s+[*_~`]*(?>[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?|[A-Z]+)"
+    r"(?![A-Za-z\d,]|[*_~`]*\s+[a-z])(?=\W*\w)"
 )
 IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 
