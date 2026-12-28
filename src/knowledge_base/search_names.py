@@ -10,7 +10,10 @@ import re
 import sqlite3
 from functools import lru_cache
 
-__all__ = ["NAMES_SQL", "register", "spelled"]
+__all__ = ["FIRST_NAMES", "NAMES_SQL", "register", "spell", "spelled"]
+
+#: What a store's list starts with.
+FIRST_NAMES = ("c++", "c#", "f#")
 
 #: The list as SQL gives it to ``spelled``, read at each write: no trigger holds the names of the moment it was made.
 NAMES_SQL = "(SELECT group_concat(name, ' ') FROM search_names)"
@@ -38,3 +41,8 @@ def spelled(text: str, names: str | None) -> str:
 def register(conn: sqlite3.Connection) -> None:
     """Let the SQL of *conn* call ``spelled``, as the triggers of ``chunks`` and the view ``chunks_named`` do."""
     conn.create_function("spelled", 2, spelled, deterministic=True)
+
+
+def spell(conn: sqlite3.Connection, query: str) -> str:
+    """*query* as the keyword index of *conn*'s store writes it."""
+    return spelled(query, conn.execute(f"SELECT {NAMES_SQL}").fetchone()[0])

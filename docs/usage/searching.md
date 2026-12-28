@@ -27,9 +27,15 @@ Keyword search only. Uses FTS5 BM25 scoring. Useful when you want term matching 
 }
 ```
 
-The query is matched as plain terms: each distinct whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for any chunk holding at least one of the three words (a phrase can no longer be required), and an unbalanced quote or a `?` cannot break the query. The tokenizer still drops punctuation inside a term, so `C++` also matches a chunk that only contains `C`.
+The query is matched as plain terms: each distinct whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for any chunk holding at least one of the three words (a phrase can no longer be required), and an unbalanced quote or a `?` cannot break the query. The tokenizer drops the punctuation inside a term too, so `ResNet-50` is searched as the phrase `resnet 50`, but the signs of a [listed name](#names-with-signs) count: `C++` does not match a chunk that only contains `C`.
 
 When the FTS leg runs, a broken full-text index (for example a missing `chunks_fts` table) is an error, not an empty result. A blank query, or one whose every keyword `keyword_prefilter` strips, never runs it.
+
+### Names with signs
+
+The store keeps a list of names whose signs count. It starts with `C++`, `C#` and `F#`. In the keyword search such a name is a
+word of its own: `C++` finds `C++` and `C++20`, not `C`, and `C` does not find `C++`. A name inside a longer word, as in
+`libstdc++`, is left alone. `C++` also finds the word `cplusplus`.
 
 ## Vec-Only Mode
 

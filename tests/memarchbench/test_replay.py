@@ -158,12 +158,16 @@ def test_quotes_finds_a_run_of_eight_words_and_not_of_seven(tmp_path):
     conn = get_connection(path)
     init_schema(conn)
     add_chunk(conn, "the quick brown fox jumps over the lazy dog near the river bank", source_uri="/corpus/x/a.pdf")
+    add_chunk(conn, "how a C++20 library stays generic without losing its speed", source_uri="/corpus/x/b.pdf")
     conn.commit()
 
     assert replay.quotes(conn, "He said: the quick brown fox jumps over the lazy, then left.") == [
         "the quick brown fox jumps over the lazy"
     ]
     assert replay.quotes(conn, "quick brown fox jumps over the lazy cat") == []
+    assert replay.quotes(conn, "a C++20 library stays generic without losing") == [
+        "a Cplusplus 20 library stays generic without losing"
+    ]
     assert replay.quotes(conn, '"C++" -x* NEAR(a b) OR "unterminated one two three four five six') == []
 
 

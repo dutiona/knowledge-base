@@ -29,7 +29,7 @@ from pathlib import Path
 
 from .exceptions import KnowledgeBaseError
 from .redact import scrub
-from .search_names import NAMES_SQL
+from .search_names import FIRST_NAMES, NAMES_SQL
 
 __all__ = [
     "CURRENT_SCHEMA_VERSION",
@@ -273,6 +273,7 @@ def add_v9_search_names(conn: sqlite3.Connection) -> None:
         conn.execute(f"DROP TRIGGER {name}")
     conn.execute("DROP TABLE chunks_fts")
     conn.execute("CREATE TABLE search_names (name TEXT PRIMARY KEY) WITHOUT ROWID")
+    conn.executemany("INSERT INTO search_names (name) VALUES (?)", [(name,) for name in FIRST_NAMES])
     conn.execute(f"CREATE VIEW chunks_named AS SELECT id, spelled(content, {NAMES_SQL}) AS content FROM chunks")  # noqa: S608  # our own SQL
     conn.execute(
         "CREATE VIRTUAL TABLE chunks_fts USING fts5("
