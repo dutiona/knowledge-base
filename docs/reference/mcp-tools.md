@@ -402,7 +402,7 @@ Add a typed relationship between two papers. Upserts on conflict (same source, t
 **Returns:**
 
 ```json
-{ "relationship_id": 1 }
+{ "source_paper_id": 1, "target_paper_id": 2, "relation_type": "extends", "confidence": 0.9 }
 ```
 
 ### get_relationships_tool
@@ -504,7 +504,7 @@ Suggest citation relationships by matching DOIs, title words, and author+year in
 | ---------- | ----- | -------- | ------- | ------------------------------------------- |
 | `paper_id` | `int` | yes      | --      | Paper ID to analyze for citation references |
 
-**Returns:** Object with `suggestions` (candidate relationships with confidence scores) and `unmatched_dois` (DOIs found in text that don't match any registered paper).
+**Returns:** Object with `suggestions` (candidate relationships with confidence scores) and `unmatched` (DOIs found in text that don't match any registered paper).
 
 ### scan_relationships
 

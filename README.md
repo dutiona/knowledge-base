@@ -515,7 +515,7 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | `related_papers`             | The papers one paper cites, those that cite it, and its closest  |
 | `export_bibtex_tool`         | Export BibTeX for one or all papers                              |
 | `sync_bibtex_tool`           | Sync paper metadata from a .bib file                             |
-| `suggest_relationships_tool` | Suggest relationships based on vector similarity                 |
+| `suggest_relationships_tool` | Suggest citations from DOIs, title words, authors with years     |
 | `relocate_paper_tool`        | Move a paper's associated file to a new path                     |
 | `get_paper_paths_tool`       | List file paths associated with papers                           |
 
