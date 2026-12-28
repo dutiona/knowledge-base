@@ -105,7 +105,10 @@ a passage that holds its text may hold an answer beside it. One run asks once: w
 `carry` again on the same snapshot, until it asks nothing, so that the answer's neighbours are graded too.
 
 **What it costs.** On a re-cut of 45 of the 260 papers, 281 of the 288 judgments were carried, 7 went to grading, and
-the readers were given 95 passages in all, and no pair of their grades was two apart.
+the readers were given 95 passages in all, and no pair of their grades was two apart. That was measured when `carry`
+still took the recorded pool as graded. Since it reads the written grades alone, it also asks for the passages of a
+pool that nobody graded: 344 on the recorded snapshot, for the first 48 questions. The count on a re-cut was not
+made again.
 
 A new store's baseline is a new baseline: it is not compared with the old one. Two overlapping passages that both
 hold an answer both take its grade, so the best possible order of nDCG can change with the cut alone.
