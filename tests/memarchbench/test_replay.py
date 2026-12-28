@@ -107,6 +107,21 @@ def test_a_judgment_its_document_does_not_hold_stops_the_run(tmp_path):
         replay.run(conn, [_question("agent-memory/a.pdf", second)], _vectors(conn, QUERY))
 
 
+def test_a_span_must_lie_inside_its_passage(tmp_path):
+    (content_hash,) = _store(tmp_path / "s.db", [f"{FOLDER}/a.pdf"])
+    conn = _open(tmp_path / "s.db")
+    (length,) = conn.execute("SELECT length(content) FROM chunks").fetchone()
+
+    def spanned(end: int) -> golden.Question:
+        judgment = golden.Judgment("agent-memory/a.pdf", content_hash, 2, span=(0, end))
+        return _question("agent-memory/a.pdf", content_hash, judgments=(judgment,))
+
+    assert replay.span_faults(conn, [spanned(length), _question("agent-memory/a.pdf", content_hash)]) == []
+    assert replay.span_faults(conn, [spanned(length + 1)]) == [
+        f"q1: the span of {content_hash} ends at {length + 1}, beyond its passage of {length} characters"
+    ]
+
+
 def test_vectors_of_another_embedder_are_refused_by_search(tmp_path):
     path = tmp_path / "store.db"
     (first,) = _store(path, [f"{FOLDER}/a.pdf"])

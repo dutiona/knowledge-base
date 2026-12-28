@@ -43,6 +43,11 @@ def test_no_question_quotes_a_stored_passage(corpus):
     assert not faults, "\n".join(faults)
 
 
+def test_every_span_lies_inside_its_passage(corpus):
+    faults = replay.span_faults(corpus, golden.load_questions())
+    assert not faults, "\n".join(faults)
+
+
 def _ranks(runs: dict) -> dict[tuple[str, str, str], int]:
     return {(name, i, h): rank for name, per in runs.items() for i, ranks in per.items() for h, rank in ranks.items()}
 
