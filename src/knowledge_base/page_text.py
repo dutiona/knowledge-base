@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,6 +34,19 @@ _LOST_BELOW = 0.25
 class PageFile(NamedTuple):
     reader: str
     pages: dict[int, str]
+
+
+class Chosen(NamedTuple):
+    """What became of a page file's pages: those used, those refused with the reason, and those not needed."""
+
+    reader: str
+    used: list[int]
+    refused: dict[int, str]
+    unneeded: list[int]
+
+    def answer(self) -> dict:
+        refused = {str(page): reason for page, reason in self.refused.items()}
+        return {"reader": self.reader, "used": self.used, "refused": refused, "unneeded": len(self.unneeded)}
 
 
 def page_file_of(pdf: Path) -> Path:
@@ -103,3 +116,37 @@ def keeps_prose(parser_page: str, supplied: str) -> bool:
     have = set(_triples(_words(_clean(supplied))))
     units = _units(_clean(parser_page))
     return all(sum(triple in have for triple in unit) / len(unit) >= _LOST_BELOW for unit in units)
+
+
+def choose(
+    pages: list[tuple[int | None, str]], file: PageFile, is_damaged: Callable[[str], bool], where: Path
+) -> tuple[list[tuple[int | None, str]], Chosen]:
+    """The parser's *pages* with those of *file* that repair a damaged one put in their place, and what became of each.
+
+    A supplied page is used when the parser's page is damaged, the supplied text is not, and it keeps the parser's
+    prose. It then carries the image references the parser wrote for the page, in place of the reader's own. Pages are
+    matched by their order in the PDF. ``PageTextError`` names *where* when *file* holds a page beyond the PDF.
+    """
+    beyond = sorted(number for number in file.pages if number > len(pages))
+    if beyond:
+        raise PageTextError(
+            f"{page_file_of(where)} holds page {beyond[0]}, and {where.name} has {len(pages)} pages: "
+            "it was written for another file"
+        )
+    chosen = Chosen(file.reader, [], {}, [])
+    out = list(pages)
+    for number, supplied in sorted(file.pages.items()):
+        parser_number, parser_page = pages[number - 1]
+        if not is_damaged(parser_page):
+            chosen.unneeded.append(number)
+        elif parser_number is None:
+            chosen.refused[number] = "flat text"
+        elif is_damaged(supplied):
+            chosen.refused[number] = "damaged"
+        elif not keeps_prose(parser_page, supplied):
+            chosen.refused[number] = "dropped text"
+        else:
+            references = [match.group(0) for match in IMAGE_REF_RE.finditer(parser_page)]
+            out[number - 1] = (parser_number, "\n\n".join([IMAGE_REF_RE.sub("", supplied).strip(), *references]))
+            chosen.used.append(parser_number)
+    return out, chosen

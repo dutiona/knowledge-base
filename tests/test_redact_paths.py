@@ -124,7 +124,7 @@ def test_file_ingest_redacts_markdown_code_and_pdf(kb_conn, stub_document_embedd
 
 def test_flat_pdf_fallback_is_redacted(tmp_path):
     with patch.object(ingest, "parse_pdf", return_value=[(None, f"The key is {AWS_KEY} here")]):
-        text, page_map = ingest._extract_pdf_markdown(tmp_path / "flat.pdf")
+        text, page_map, _ = ingest._extract_pdf_markdown(tmp_path / "flat.pdf")
     assert page_map == {}
     assert "[REDACTED:aws-access-key]" in text
     assert not _leaks(AWS_KEY, text)
@@ -136,7 +136,7 @@ def test_pdf_page_map_counts_redacted_text(tmp_path):
     page1 = f"## Setup\nThe key is {AWS_KEY}.\n"
     pages = [(1, page1), (2, "## Results\nGood.\n")]
     with patch.object(ingest, "parse_pdf", return_value=pages):
-        text, page_map = ingest._extract_pdf_markdown(pdf)
+        text, page_map, _ = ingest._extract_pdf_markdown(pdf)
     assert page_map == {0: 1, len(scrub(page1)) + 2: 2}
     assert text[len(scrub(page1)) + 2 :].startswith("## Results")
     assert not _leaks(AWS_KEY, text)
