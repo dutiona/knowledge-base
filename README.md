@@ -269,8 +269,9 @@ its bytes from the file. Some results lose a key: `status` its `folder_summaries
 
 A PDF is also cut the same on every machine from this release on (#728). Before, the cut of one with images followed the
 length of the data folder's path, and a passage could keep a piece of that path. Nothing changes for a stored PDF until it
-is ingested again. Then some of its passages can be cut anew, once: `ingest` keeps the old ones as history, `reingest`
-drops them, with the conclusions that rest on them.
+is ingested again. Then it is cut anew, once: most PDFs are, because a heading now stays with the text under it, and a
+table's title with its table (#745, #764). `ingest` keeps the old passages as history, `reingest` drops them, with the
+conclusions that rest on them. Every new passage is embedded.
 
 A build on schema v7 refuses the store from then on. To roll back, stop the unit, run this on the database with
 `sqlite3 -bail <knowledge.db>`, then start the previous build on the same file:

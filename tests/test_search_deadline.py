@@ -89,6 +89,8 @@ class Embedder:
             request.close_connection = True
             return
         raw = json.dumps(answer).encode()
+        if mode == "drip":
+            raw = raw.ljust(_HOLD * 20)  # else a short answer ends in time and its connection closes under a call
         request.send_response(200)
         request.send_header("Content-Length", str(len(raw)))
         request.end_headers()
