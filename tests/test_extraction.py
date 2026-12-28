@@ -460,6 +460,28 @@ def test_an_extraction_run_again_keeps_what_the_user_recorded(tmp_path, extract)
     assert {e["canonical_name"] for e in get_entities(conn, p)} == {"Edited", "Again", "WMT"}
 
 
+@pytest.mark.parametrize("kind", ["methods", "datasets"])
+@pytest.mark.parametrize(("second", "kept"), [(None, "first"), ("second", "second")])
+def test_a_name_the_single_pass_finds_twice_is_one_finding(tmp_path, kind, second, kept):
+    """It is counted once, and its two rows say the same: the last description the model gave (#213)."""
+    conn = _setup(tmp_path)
+    p = register_paper(conn, "Test")["paper_id"]
+    answer = json.dumps({kind: [{"name": "GLUE", "description": "first"}, {"name": "GLUE", "description": second}]})
+    with patch("knowledge_base.extraction._llm_call", return_value=answer):
+        result = _extract_single_pass(conn, p, [{"id": None, "content": "GLUE"}])
+
+    assert result == {
+        "paper_id": p,
+        "methods_added": int(kind == "methods"),
+        "datasets_added": int(kind == "datasets"),
+        "metrics_added": 0,
+        "ungrounded_dropped": 0,
+    }
+    (row,) = (get_methods if kind == "methods" else get_datasets)(conn, p)
+    (entity,) = get_entities(conn, p)
+    assert (row["description"], entity["description"]) == (kept, kept)
+
+
 def test_a_metric_the_user_recorded_keeps_its_extracted_method_and_dataset(tmp_path):
     """The metric refers to rows of an earlier extraction, which the next one may not find again (#321)."""
     conn = _setup(tmp_path)
