@@ -546,15 +546,6 @@ class TestJobDispatch:
         assert result["relationships_created"] == 0
         assert "skipped" in result
 
-    def test_auto_relate_job_dedup(self, conn):
-        """Submitting twice for same paper → only one job."""
-        from knowledge_base.jobs import submit_job
-
-        pa = _make_paper(conn, "A")
-        j1 = submit_job(conn, pa, "auto_relate", {"paper_id": pa})
-        j2 = submit_job(conn, pa, "auto_relate", {"paper_id": pa})
-        assert j1 == j2  # dedup returns same job_id
-
 
 # ---------------------------------------------------------------------------
 # 5e. Stale relationship cleanup tests

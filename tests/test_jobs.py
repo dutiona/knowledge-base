@@ -473,7 +473,7 @@ def test_one_pass_answers_the_links_jobs_that_waited_when_it_began(tmp_path):
 
     def ask_again_meanwhile(conn):
         found = find(conn)
-        later.append(submit_job(conn, papers[3], "auto_relate", {"paper_id": papers[3]}))
+        later.extend(submit_job(conn, paper, "auto_relate", {"paper_id": paper}) for paper in papers[2:])
         return found
 
     with patch("knowledge_base.links._find_citations", side_effect=ask_again_meanwhile):
@@ -481,7 +481,8 @@ def test_one_pass_answers_the_links_jobs_that_waited_when_it_began(tmp_path):
 
     assert [get_job(conn, job)["status"] for job in jobs] == ["completed"] * 3
     assert json.loads(get_job(conn, jobs[2])["result"]) == {"done_by_job": jobs[0]}
-    assert get_job(conn, later[0])["status"] == "pending"  # the pass may have read before it was asked
+    # The pass may have read before these were asked, the one for a paper whose job it answers included.
+    assert [get_job(conn, job)["status"] for job in later] == ["pending"] * 2
     assert _links(conn) == 3
 
 
@@ -497,14 +498,13 @@ def test_a_failed_pass_answers_no_other_job(tmp_path):
     assert _links(conn) == 1
 
 
-def test_a_running_links_job_does_not_stand_for_a_later_request(tmp_path):
-    """It may have read the paper before the change; a running job of another type still does."""
+@pytest.mark.parametrize("status", ["pending", "running"])
+def test_a_links_job_does_not_stand_for_a_later_request(tmp_path, status):
+    """The pass under way may answer it, and have read the paper before the change. A job of another type does."""
     conn, _ = _setup(tmp_path)
     (paper,) = _papers_that_cite(conn, 1)
     for job_type, same in (("auto_relate", False), ("extract_structure", True)):
         first = submit_job(conn, paper, job_type)
-        conn.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (first,))
+        conn.execute("UPDATE jobs SET status = ? WHERE id = ?", (status, first))
         conn.commit()
-        second = submit_job(conn, paper, job_type)
-        assert (second == first) is same
-        assert submit_job(conn, paper, job_type) == second
+        assert (submit_job(conn, paper, job_type) == first) is same

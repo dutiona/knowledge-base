@@ -73,7 +73,7 @@ To skip the automatic scan (useful for bulk imports), set `skip_auto_relate: tru
 }
 ```
 
-Full scan submits one background job per paper. Direction normalization (source < target for `"similar"`) prevents duplicate edges. Job deduplication prevents re-queuing papers that already have a pending scan.
+Full scan submits one background job per paper. Direction normalization (source < target for `"similar"`) prevents duplicate edges.
 
 ## Configuration
 

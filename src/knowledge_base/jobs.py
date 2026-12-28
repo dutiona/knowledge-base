@@ -37,8 +37,8 @@ def submit_job(
     """Insert a pending job row, wake the worker, return job_id.
 
     If a pending/running job already exists for the same (paper_id, job_type),
-    returns the existing job_id instead of creating a duplicate. A running links job does not count:
-    it may have read the paper before the change that asks for this one.
+    returns the existing job_id instead of creating a duplicate. A links job is always a new one: the pass
+    under way may have read the paper before the change that asks for it, and one pass answers all that wait.
     """
     params_json = json.dumps(redact_json(params or {}), sort_keys=True)
 
@@ -46,8 +46,9 @@ def submit_job(
     db_path = _get_db_path(conn)
 
     existing = conn.execute(
-        "SELECT id FROM jobs WHERE paper_id = ? AND job_type = ? AND params = ? AND status IN ('pending', ?)",
-        (paper_id, job_type, params_json, "pending" if job_type == LINKS_JOB else "running"),
+        "SELECT id FROM jobs WHERE paper_id = ? AND job_type = ? AND params = ? AND status IN ('pending', 'running')"
+        " AND job_type <> ?",
+        (paper_id, job_type, params_json, LINKS_JOB),
     ).fetchone()
     if existing:
         _ensure_worker_running(db_path)
