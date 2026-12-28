@@ -41,8 +41,9 @@ git diff --quiet origin/master...HEAD -- Containerfile .containerignore pyprojec
 
 This list is the merge gate: run every command, in this order, at the PR's final head with a
 clean tree (an earlier `uv sync` may already have rewritten a drifted `uv.lock`), and quote the
-results in the PR. `.github/workflows/ci.yml` no longer runs, so CI is not relied on and a CI
-status is never evidence.
+results in the PR. GitHub also runs `.github/workflows/ci.yml` on every push and pull request: lint, format, the
+fast tests and the types. A red run counts: find its cause and settle it before the merge. A green one does not
+replace this list, which checks more.
 
 The golden gate replays the judged questions on a pinned snapshot of the corpus store, offline: no model, no network,
 a few seconds. A rank that moves is recorded again and explained in the PR, question by question
