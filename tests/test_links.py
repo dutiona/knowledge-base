@@ -330,6 +330,18 @@ def test_only_the_current_text_counts_and_no_figure(plane, monkeypatch):
     assert _ids(_closest(plane, paper)) == [far, near]
 
 
+def test_links_are_stored_nearest_first(plane):
+    """Their ids keep the order of the papers stored as 0, which related_papers reads (#790)."""
+    paper = _placed(plane, "/a/0.pdf", _at(0))
+    farthest, far, near = (_placed(plane, f"/a/{n}.pdf", _at(angle)) for n, angle in enumerate((170, 100, 10), 1))
+    link_closest(plane)
+    stored = plane.execute(
+        "SELECT target_paper_id, confidence FROM relationships WHERE source_paper_id = ? ORDER BY id", (paper,)
+    ).fetchall()
+    assert [row["target_paper_id"] for row in stored] == [near, far, farthest]
+    assert [row["confidence"] for row in stored][1:] == [0.0, 0.0]
+
+
 def test_a_passage_counts_by_its_direction_and_once(plane):
     """Neither its vector's length nor a second file of the paper that holds it gives it more weight."""
     paper = _placed(plane, "/a/0.pdf", _at(0, 100), _at(90))

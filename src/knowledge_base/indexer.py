@@ -162,35 +162,16 @@ def cmd_ingest(args: argparse.Namespace) -> None:
 
 def cmd_reingest(args: argparse.Namespace) -> None:
     from .ingest import reingest_file
-    from .jobs import submit_job
 
     _require_current_store(args.db)
     conn = _get_conn(args.db)
     p = Path(args.path).expanduser().resolve()
     result = reingest_file(conn, p, args.source_type, session_id=args.session_id)  # refuses a missing file
 
-    # Post-reingest: invalidate stale "similar" relationships and submit
-    # auto_relate jobs for affected papers (as the reingest tool does).
-    source_uri = result["file"]  # the document's name, which the paper has too
-    affected = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchall()
-    submitted_job_ids: list[int] = []
-    failures: list[dict] = []
-    if affected:
-        for row in affected:
-            pid = row["paper_id"]
-            conn.execute(
-                "DELETE FROM relationships WHERE relation_type = 'similar' "
-                "AND (source_paper_id = ? OR target_paper_id = ?)",
-                (pid, pid),
-            )
-            jid = submit_job(conn, pid, "auto_relate", {"paper_id": pid})
-            submitted_job_ids.append(jid)
-        conn.commit()
-        failures = _drain_jobs(conn, submitted_job_ids)
-
     _print(result, quiet=args.quiet)
-    if failures:
-        _print_error({"error": f"the file is stored, but {len(failures)} background jobs failed", "details": failures})
+    unlinked = _link_papers_of(conn, [result])
+    if unlinked:
+        _print_error({"error": "the file is stored, but the links between papers were not made", "details": unlinked})
         sys.exit(1)
 
 
@@ -266,13 +247,13 @@ def cmd_correct_papers(args: argparse.Namespace) -> None:
 
 
 def cmd_link_papers(args: argparse.Namespace) -> None:
-    """Find the citations between stored papers (#557); the store lock keeps the server stopped."""
-    from .links import link_citations
+    """Make the links between stored papers (#557, #181); the store lock keeps the server stopped."""
+    from .links import link_papers
 
     _require_current_store(args.db)
     conn = get_connection(args.db)  # it embeds nothing: no declaration needed
     try:
-        result = link_citations(conn)
+        result = link_papers(conn)
     finally:
         conn.close()
     _print(result, quiet=args.quiet)

@@ -26,7 +26,7 @@ from .db import get_active_space, get_vec_table_name
 from .exceptions import KnowledgeBaseError
 from .jobs import LINKS_JOB, submit_job
 
-__all__ = ["link_citations", "link_closest", "request_links"]
+__all__ = ["link_citations", "link_closest", "link_papers", "request_links"]
 
 #: Folded length from which a title is enough alone, and below which it says nothing even beside its author.
 _TITLE_ALONE = 30
@@ -268,6 +268,11 @@ def link_closest(conn: sqlite3.Connection) -> dict[str, int]:
         conn.rollback()
         raise
     return {"closest_links": stored}
+
+
+def link_papers(conn: sqlite3.Connection) -> dict[str, int]:
+    """One pass over all papers: their citations, then their closest papers."""
+    return link_citations(conn) | link_closest(conn)
 
 
 def request_links(conn: sqlite3.Connection, documents: Iterable[str]) -> int | None:

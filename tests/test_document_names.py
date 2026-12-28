@@ -283,7 +283,7 @@ def test_both_reingest_surfaces_find_the_paper_by_its_name(kb_conn, moved, tmp_p
     file = str(moved / "memory" / "paper.pdf")
     with (
         patch.object(ingestion, "_get_conn", return_value=kb_conn),
-        patch("knowledge_base.jobs.submit_job", return_value=1) as submit,
+        patch("knowledge_base.links.submit_job", return_value=1) as submit,
     ):
         assert json.loads(ingestion.reingest(file))["file"] == PAPER
         assert [call.args[1:3] for call in submit.call_args_list] == [(1, "auto_relate")]
