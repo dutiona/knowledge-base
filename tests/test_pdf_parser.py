@@ -10,6 +10,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from unittest.mock import patch
 
 import fitz
 import pytest
@@ -53,8 +54,6 @@ HEAVIEST = 0
 HANGS = """
 import time
 def to_markdown(path, pages, **kwargs):
-    with open(path + ".calls", "a") as calls:
-        calls.write("x")
     time.sleep(30)
     return [{"metadata": {"page_number": p + 1}, "text": "late"} for p in pages]
 """
@@ -119,11 +118,15 @@ def test_a_pdf_over_the_time_limit_is_refused(kb_conn, stub_document_embedder, f
     pdf = make_pdf(tmp_path / "slow.pdf", 4)
 
     start = time.monotonic()
-    with pytest.raises(PdfParseError, match=r"slow\.pdf.* time limit of 1 s"):
+    with (
+        # Counted here and not by the child, which a loaded host may not start within the second.
+        patch.object(pdf_parser.subprocess, "Popen", side_effect=subprocess.Popen) as launched,
+        pytest.raises(PdfParseError, match=r"slow\.pdf.* time limit of 1 s"),
+    ):
         ingest_file(kb_conn, pdf)
 
     assert time.monotonic() - start < 15
-    assert len((tmp_path / "slow.pdf.calls").read_text()) == 1  # smaller slices would only hang again
+    assert launched.call_count == 1  # smaller slices would only hang again
     assert _stored(kb_conn) == []
 
 
