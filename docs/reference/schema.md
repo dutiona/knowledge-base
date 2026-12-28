@@ -416,11 +416,22 @@ Schema v9 (#684). The names whose signs count in the keyword search, one lower-c
 | ------ | ---- | ----------- | ----------- |
 | `name` | TEXT | PRIMARY KEY | The name    |
 
-The view `chunks_named (id, content)` gives each chunk's text with these names written as words (`C++` as `Cplusplus-`),
-by the SQL function `spelled` that every connection of knowledge-base registers. `rebuild` and `integrity-check` read it;
-the triggers call the same function on the text they index.
-
 **Migration:** `migrate.add_v9_search_names()`. The README has the way back.
+
+---
+
+### chunks_named
+
+Schema v9 (#684). A view: each chunk's text as the keyword index reads it, with the names of `search_names` written as words
+(`C++` as `Cplusplus-`).
+
+| Column    | Type    | Description                                                                             |
+| --------- | ------- | --------------------------------------------------------------------------------------- |
+| `id`      | INTEGER | `chunks.id`                                                                             |
+| `content` | TEXT    | `chunks.content` through `spelled`, an SQL function that every knowledge-base connection registers |
+
+FTS5's `rebuild` reads it, and so does its `integrity-check` with rank 1. The triggers call the same function on the text
+they index. A connection without the function, such as the `sqlite3` shell, cannot read the view.
 
 ---
 

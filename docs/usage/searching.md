@@ -44,7 +44,7 @@ knowledge-base-ingest names add Blitz++             # server stopped; rebuilds t
 knowledge-base-ingest names remove Blitz++
 ```
 
-A name is letters and digits that end with `+` or `#`. Any other word is refused, and so is a common word with a sign (`the+`):
+A name is letters and digits, at least one letter, that end with `+` or `#`. Any other word is refused, and so is a common word with a sign (`the+`):
 the signs inside a word, as in `ResNet-50` or `std::enable_if`, already keep its parts together. `passages` counts the stored
 passages that hold the name, those of superseded revisions included.
 

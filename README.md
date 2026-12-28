@@ -323,8 +323,7 @@ table's title with its table (#745, #764). `ingest` keeps the old passages as hi
 conclusions that rest on them. Every new passage is embedded.
 
 A build on schema v7 refuses the store from then on. To roll back, stop the unit, run this on the database with
-`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file (from a later
-schema, run the statements of each later version first, newest first):
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file:
 
 ```sql
 BEGIN IMMEDIATE;

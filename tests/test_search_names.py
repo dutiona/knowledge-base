@@ -180,7 +180,7 @@ def test_without_a_name_the_search_is_as_before_the_list(cli, named, tmp_path, s
     ("argv", "reason"),
     [
         *[
-            (("add", name), "a name is letters and digits that end with")
+            (("add", name), "a name is letters and digits, at least one letter, that end with")
             for name in ("model", "std::enable_if", "ResNet-50", ".NET", "Objective-C++", "A*", "10+", "++", "", "C ++")
         ],
         (("add", "the+"), "'the' is a common word"),

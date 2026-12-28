@@ -13,14 +13,7 @@ from functools import lru_cache
 from .exceptions import NotFoundError, ValidationError
 from .utils import STOPWORDS
 
-__all__ = ["FIRST_NAMES", "NAMES_SQL", "change", "listed", "register", "spell", "spelled"]
-
-#: What a store's list starts with.
-FIRST_NAMES = ("c++", "c#", "f#")
-
-#: The list as SQL gives it to ``spelled``, read at each write: no trigger holds the names of the moment it was made.
-NAMES_SQL = "(SELECT group_concat(name, ' ') FROM search_names)"
-
+__all__ = ["change", "listed", "spell", "spelled"]
 
 #: A name: letters and digits, at least one letter, then its signs. A sign inside a word already counts, as a phrase.
 _NAME = re.compile(r"(?=[0-9]*[a-z])([a-z0-9]+)[+#]+")
@@ -45,14 +38,9 @@ def spelled(text: str, names: str | None) -> str:
     return _pattern(names).sub(lambda name: name[0].replace("+", "plus").replace("#", "sharp") + "-", text)
 
 
-def register(conn: sqlite3.Connection) -> None:
-    """Let the SQL of *conn* call ``spelled``, as the triggers of ``chunks`` and the view ``chunks_named`` do."""
-    conn.create_function("spelled", 2, spelled, deterministic=True)
-
-
 def spell(conn: sqlite3.Connection, query: str) -> str:
     """*query* as the keyword index of *conn*'s store writes it."""
-    return spelled(query, conn.execute(f"SELECT {NAMES_SQL}").fetchone()[0])
+    return spelled(query, " ".join(listed(conn)))
 
 
 def listed(conn: sqlite3.Connection) -> list[str]:
@@ -64,8 +52,8 @@ def _checked(name: str) -> str:
     lower = name.strip().lower()
     if not (match := _NAME.fullmatch(lower)):
         raise ValidationError(
-            f"{name!r} cannot be listed: a name is letters and digits that end with + or #, such as C++ or F#. "
-            "Any other word is searched as it is written, and signs inside one (ResNet-50, std::enable_if) already "
+            f"{name!r} cannot be listed: a name is letters and digits, at least one letter, that end with + or #, "
+            "such as C++ or F#. Any other word needs no entry: signs inside one (ResNet-50, std::enable_if) already "
             "keep its parts together."
         )
     if match[1] in STOPWORDS:

@@ -490,7 +490,7 @@ def build_parser() -> argparse.ArgumentParser:
         "new", metavar="NEW", help="what replaces it: an absolute path, or corpus:/ for portable names"
     )
 
-    # -- correct-papers -------------------------------------------------------
+    # -- names ----------------------------------------------------------------
     p_names = sub.add_parser(
         "names", help="The names whose signs count in the keyword search, such as C++: list, add or remove."
     )
@@ -501,6 +501,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_change.add_argument("name", help="Letters and digits that end with + or #, such as C++ or F#.")
         p_change.add_argument("--dry-run", action="store_true", help="Only say how many passages it touches.")
 
+    # -- correct-papers -------------------------------------------------------
     p_correct = sub.add_parser(
         "correct-papers",
         help="Correct the title, authors, year, venue, DOI or BibTeX of papers from a list (server stopped).",

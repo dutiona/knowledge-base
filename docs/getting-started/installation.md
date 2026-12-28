@@ -176,7 +176,7 @@ Maintenance commands run through the same image as the unit, with the same user 
 stopped. The [store lock](https://github.com/dutiona/knowledge-base/blob/master/README.md#the-store-lock) enforces the stop: a writing command run while the unit
 serves, through `podman run` or `podman exec`, exits 1 naming the lock file, and a unit started while a command runs
 exits 78 (set `RestartPreventExitStatus=78` so it stays down; start it once the command has finished). Read-only
-commands (`status`, `schema`, `migrate --check`, `redact`, `names list`) run against the live unit. The lock file,
+commands (`status`, `schema`, `migrate --check`, `redact`, `names list`, `names … --dry-run`) run against the live unit. The lock file,
 `knowledge.db.store-lock`, stays on the `db` volume: never delete it; after a crash or `podman kill` there is nothing
 to clean.
 

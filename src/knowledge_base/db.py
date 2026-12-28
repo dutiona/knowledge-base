@@ -15,11 +15,11 @@ from typing import Literal, TypedDict, cast
 import sqlite_vec
 
 from . import migrate as _migrate  # schema-version framework (#450); read attrs live
-from . import search_names
 from .documents import NAME_COLUMNS
 from .migrate import SOURCE_TYPE_CHECK
 from .embeddings import default_query_instruction
 from .exceptions import KnowledgeBaseError, ValidationError
+from .search_names import spelled
 from .settings import (
     VARIABLES,
     EmbedSettings,
@@ -393,7 +393,7 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
-    search_names.register(conn)
+    conn.create_function("spelled", 2, spelled, deterministic=True)  # the triggers of chunks call it (#684)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
