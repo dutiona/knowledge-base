@@ -68,7 +68,7 @@ def read_page_file(pdf: Path) -> PageFile | None:
         or not isinstance(held.get("reader"), str)
         or not held["reader"]
         or not isinstance(pages, dict)
-        or not all(number.isascii() and number.isdigit() and int(number) >= 1 for number in pages)
+        or not all(number.isascii() and number.isdigit() and len(number) < 10 and int(number) >= 1 for number in pages)
         or not all(isinstance(text, str) for text in pages.values())
     ):
         raise PageTextError(
@@ -143,10 +143,10 @@ def choose(
             chosen.refused[number] = "flat text"
         elif is_damaged(supplied):
             chosen.refused[number] = "damaged"
-        elif not keeps_prose(parser_page, supplied):
-            chosen.refused[number] = "dropped text"
+        elif not (text := IMAGE_REF_RE.sub("", supplied).strip()) or not keeps_prose(parser_page, supplied):
+            chosen.refused[number] = "dropped text"  # a page without text drops all of it, and no passage could name it
         else:
             references = [match.group(0) for match in IMAGE_REF_RE.finditer(parser_page)]
-            out[number - 1] = (parser_number, "\n\n".join([IMAGE_REF_RE.sub("", supplied).strip(), *references]))
+            out[number - 1] = (parser_number, "\n\n".join([text, *references]))
             chosen.used.append(parser_number)
     return out, chosen

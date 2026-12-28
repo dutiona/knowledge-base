@@ -486,14 +486,20 @@ def _keep_repairs(conn: sqlite3.Connection, source_uri: str, path: Path, chosen:
 
     def why(page: int) -> str:
         if chosen is None:
-            return "its page file is gone"
+            return "no page file is read for it"  # the file is gone, or the PDF is ingested as another type
         if page in chosen.refused:
             return f"its supplied text is refused ({chosen.refused[page]})"
         return (
             "the parser's page is no longer damaged" if page in chosen.unneeded else "the page file no longer holds it"
         )
 
-    pages = "; ".join(f"page {page}: {why(page)}" for page in undone)
+    by_reason: dict[str, list[int]] = {}
+    for page in undone:
+        by_reason.setdefault(why(page), []).append(page)
+    pages = "; ".join(
+        f"page{'s' if len(held) > 1 else ''} {', '.join(map(str, held))}: {reason}"
+        for reason, held in by_reason.items()
+    )
     raise PageTextError(
         f"{path} is stored with pages read by another reader, and ingesting it now would put the parser's text back "
         f"({pages}). Nothing was stored. Put {page_file_of(path).name} back as it was; or, to go back to the parser's "
@@ -662,6 +668,8 @@ def _insert_chunks(
             continue
         new_items.append(item)
     if not items:
+        if keep_repairs is not None:
+            keep_repairs()
         return _Stored(0, 0, {})
     embeddings, cuts = _embed_with_config(conn, [item[1] for item in new_items]) if new_items else ([], {})
 
@@ -826,7 +834,7 @@ def ingest_file(
         source_type=source_type,
         chunk_strategy=strategy,
         session_id=session_id,
-        keep_repairs=partial(_keep_repairs, conn, name, path, chosen) if source_type == "pdf" else None,
+        keep_repairs=partial(_keep_repairs, conn, name, path, chosen),  # whatever type is asked for now
     )
 
     result: dict = {"file": name, **stored.answer()}
@@ -934,7 +942,7 @@ def reingest_file(
             source_type=source_type,
             chunk_strategy=strategy,
             session_id=session_id,
-            keep_repairs=partial(_keep_repairs, conn, source_uri, path, chosen) if source_type == "pdf" else None,
+            keep_repairs=partial(_keep_repairs, conn, source_uri, path, chosen),  # whatever type is asked for now
         )
         rows = conn.execute("SELECT id, source_type FROM all_passages WHERE source_uri = ?", (source_uri,)).fetchall()
         kept = {r["id"] for r in rows if keep_figures and r["source_type"] == "figure"} | document.keys()

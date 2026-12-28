@@ -87,6 +87,7 @@ def test_a_page_file_gives_its_reader_and_its_pages_by_number(tmp_path):
         ({"1": 7}, {}),
         ({"0": "text"}, {}),
         ({"one": "text"}, {}),
+        ({"9" * 5000: "text"}, {}),
         (["text"], {}),
     ],
 )
@@ -151,7 +152,10 @@ def test_a_damaged_page_takes_the_supplied_text_and_an_undamaged_page_does_not(k
 @pytest.mark.usefixtures("stub_document_embedder")
 @pytest.mark.parametrize(
     ("supplied", "reason"),
-    [("## Methods\n\nThe opening $f(x)$ keeps the large grains.\n", "dropped text"), (_REPAIRED + "\x01", "damaged")],
+    [
+        ("## Methods\n\nThe opening $f(x)$ keeps the large grains.\n", "dropped text"),
+        (_REPAIRED + "\x01", "damaged"),
+    ],
 )
 def test_a_supplied_text_that_fails_a_condition_leaves_the_parsers_page(kb_conn, tmp_path, supplied, reason):
     pdf = _pdf(tmp_path, {"2": supplied})
@@ -160,6 +164,16 @@ def test_a_supplied_text_that_fails_a_condition_leaves_the_parsers_page(kb_conn,
 
     assert "f\ufffdx\ufffd" in _texts(kb_conn)
     assert result["page_text"] == {"reader": "some-reader", "used": [], "refused": {"2": reason}, "unneeded": 0}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_supplied_page_without_text_is_refused(kb_conn, tmp_path):
+    """The parser's page has no stretch of prose to miss, and no passage could name a page that gives no text."""
+    pdf = _pdf(tmp_path, {"2": "\n![img-0.jpeg](img-0.jpeg)\n"})
+    with _parsed([(1, _CLEAN_PAGE), (2, "f\ufffdx\ufffd\n")]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == {"2": "dropped text"} and "f\ufffdx\ufffd" in _texts(kb_conn)
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -280,7 +294,7 @@ def _page_file(tmp_path, pages):
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        (lambda tmp_path: (tmp_path / "paper.pdf.pages.json").unlink(), "its page file is gone"),
+        (lambda tmp_path: (tmp_path / "paper.pdf.pages.json").unlink(), "no page file is read for it"),
         (lambda tmp_path: _page_file(tmp_path, {"1": "Other."}), "the page file no longer holds it"),
         (lambda tmp_path: _page_file(tmp_path, {"2": "## Methods\n\nShort.\n"}), "dropped text"),
     ],
@@ -295,6 +309,8 @@ def test_an_ingest_that_would_undo_a_repair_is_refused(kb_conn, tmp_path, again,
 
     with _parsed(_PAGES), pytest.raises(PageTextError, match=f"page 2: .*{reason}"):
         again(kb_conn, pdf)
+    with _parsed(_PAGES), pytest.raises(PageTextError, match="page 2"):
+        again(kb_conn, pdf, source_type="markdown")  # the stored document decides, not the type asked for
 
     assert _hashes(kb_conn) == before and _used_pages(kb_conn) == {2}
     assert [file.name for file in figures.iterdir()] == ["earlier.png"]
@@ -316,6 +332,18 @@ def test_a_used_page_whose_passage_repeats_an_earlier_one_is_still_protected(kb_
     _page_file(tmp_path, {"2": _REPAIRED})
 
     with _parsed(pages), pytest.raises(PageTextError, match="page 3"):
+        reingest_file(kb_conn, pdf)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_the_refusal_names_the_pages_by_reason(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"2": _REPAIRED, "3": _REPAIRED.replace("Methods", "Appendix")})
+    pages = [(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE), (3, _DAMAGED_PAGE.replace("Methods", "Appendix"))]
+    with _parsed(pages):
+        ingest_file(kb_conn, pdf)
+    (tmp_path / "paper.pdf.pages.json").unlink()
+
+    with _parsed(pages), pytest.raises(PageTextError, match=r"pages 2, 3: no page file is read for it"):
         reingest_file(kb_conn, pdf)
 
 
