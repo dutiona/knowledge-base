@@ -13,9 +13,9 @@ the recorded run.
 <!-- golden:begin -->
 Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.9.
 
-**0 of 112 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
+**0 of 120 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
-Questions the corpus cannot answer, kept unscored: 4.
+Questions the corpus cannot answer, kept unscored: 12.
 
 ### Questions that name their paper's own terms
 

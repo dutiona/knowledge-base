@@ -284,3 +284,20 @@ def test_every_question_has_its_vector_and_no_vector_is_orphan():
     identity, vectors = golden.load_vectors()
     instruction = default_query_instruction(identity["model"])  # the snapshot's space records none of its own
     assert set(vectors) == {golden.vector_key(instruction, question.query) for question in golden.load_questions()}
+
+
+def test_the_set_meets_its_floors():
+    """The floors of #716 are minimums, so that real queries can join: enough of every kind to say something of it."""
+    from collections import Counter
+
+    from tests.memarchbench import scores
+
+    questions = golden.load_questions()
+    kinds = Counter(question.category for question in questions)
+    types = Counter(question.type for question in questions)
+
+    assert sum(question.scored and not scores.missed(question) for question in questions) >= 100
+    assert kinds["unanswerable"] >= 10
+    assert {name: types[name] for name in golden.TYPES if types[name] < 10} == {}
+    assert types["single_hop"] <= 0.6 * len(questions)
+    assert {name: kinds[name] for name in golden.CATEGORIES if name != "named_terms" and kinds[name] < 12} == {}
