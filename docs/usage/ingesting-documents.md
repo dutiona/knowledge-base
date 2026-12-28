@@ -40,9 +40,68 @@ The list counts the current [revision](#revisions) of each PDF, not its history.
 
 The count is a floor, not a score of quality. It does not see table rows fused into one cell, a wrong reading order, a
 formula read as loose letters, or a scan with no text layer. Reading the text layer again does not repair a damaged PDF:
-its pages have to be read as images, which KB does not do for text yet
+its pages have to be read as images. KB does not read them itself
 ([#108](https://github.com/dutiona/knowledge-base/issues/108),
-[#534](https://github.com/dutiona/knowledge-base/issues/534)).
+[#534](https://github.com/dutiona/knowledge-base/issues/534)); it takes their text from a page file.
+
+### A Page File for Damaged Pages
+
+Whatever reads the pages of a PDF as images, an OCR model for instance, can hand KB its text in a page file beside the
+PDF: `old-journal.pdf.pages.json` for `old-journal.pdf`.
+
+```json
+{
+  "pdf_sha256": "9f2c…",
+  "reader": "some-ocr-model",
+  "pages": { "3": "## 2 Method\n\nLet $x_{(1)}$ denote …", "12": "…" }
+}
+```
+
+`pdf_sha256` is the SHA-256 of the PDF, `reader` a name of your choice for what read the pages, and `pages` the Markdown
+of each page that was read, by its number from 1. It need not hold every page.
+
+`ingest` and `reingest` use a supplied page in place of the parser's when all three hold:
+
+1. the parser's page holds a damaged character;
+2. the supplied text holds none;
+3. the supplied text kept the parser's prose.
+
+Every other page keeps the parser's text, so a page file changes nothing for a PDF whose text layer is sound. A used
+page keeps the figures the parser found on it; image references of the reader's own are dropped. A PDF that the parser
+could only read as flat text uses no supplied page.
+
+The third condition exists because a reader of images can drop text: a model was seen to stop after the first column of
+a page. KB compares each stretch of prose of the parser's page (a paragraph of 25 words or more, in windows of 60 words
+when it is longer) with the supplied page, and refuses the page when under a quarter of a stretch's three-word sequences
+are found there. It sees dropped prose only. It does not see an invented word, a wrong symbol in a formula, a dropped
+item of under 25 words, or text the parser itself did not read as prose. How often it refuses a sound page is not
+known for undamaged pages, which are never replaced; it refused none of 383 damaged pages it was measured on.
+
+The result says what became of the page file:
+
+```json
+{
+  "file": "/home/user/papers/old-journal.pdf", "chunks_deleted": 77, "chunks_added": 80,
+  "passages": 91, "damaged_passages": 2,
+  "page_text": { "reader": "some-ocr-model", "used": [3, 12], "refused": { "7": "dropped text" }, "unneeded": 20 }
+}
+```
+
+`used` lists the pages taken from the file, `refused` those that were needed and failed a condition, with the reason
+(`dropped text`, `damaged`, or `flat text`), and `unneeded` counts the supplied pages whose parser page is not damaged.
+A passage that came from a used page names the reader and the pages in its metadata, under `page_text`.
+
+A page file of another shape, written for another file (its `pdf_sha256` is not the PDF's), or holding a page beyond the
+PDF is refused with an error that names it: nothing is stored, and an earlier ingest stays as it was. KB does not read
+on with the parser, which would quietly bring the damage back. In a directory the PDF fails alone, and a page file is
+never ingested as a document.
+
+**A repair is not undone quietly.** Once a page is stored from a page file, `ingest` and `reingest` refuse the PDF when
+reading it now would put the parser's text back: the page file is gone, no longer holds the page, or the page now
+fails a condition. The error names the pages. Put the page file back as it was; or, to go back to the parser's text on
+purpose, move the PDF away, `knowledge-base-ingest remove` its document, put the PDF back and ingest it. That second
+way drops every revision of the document, its figures, its links to its paper and entities, and what rests on a passage
+that no other document holds.
 
 ## Markdown and Text Files
 

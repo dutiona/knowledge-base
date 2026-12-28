@@ -91,6 +91,7 @@ Read these when the task touches the corresponding area:
 | Thread-local DB connections                                     | `src/knowledge_base/_conn.py`             | `docs/design/architecture-overview.md`    |
 | Chunking (text, markdown, Python AST)                           | `src/knowledge_base/chunking.py`          | `docs/usage/ingesting-documents.md`       |
 | Ingestion (PDF, code, markdown)                                 | `src/knowledge_base/ingest.py`            | `docs/usage/ingesting-documents.md`       |
+| Page file (another reader's text for a PDF's damaged pages)     | `src/knowledge_base/page_text.py`         | `docs/usage/ingesting-documents.md`       |
 | Document names (place in the corpus folder, or path)            | `src/knowledge_base/documents.py`         | `docs/usage/ingesting-documents.md`       |
 | Redaction (secrets before storage and embedding)                | `src/knowledge_base/redact.py`            | `docs/usage/ingesting-documents.md`       |
 | Web ingestion (URL, SSRF, browser)                              | `src/knowledge_base/web.py`               | `docs/usage/ingesting-documents.md`       |

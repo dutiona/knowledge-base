@@ -9,7 +9,8 @@ import os
 import re
 import shutil
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import partial
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from itertools import groupby
@@ -44,9 +45,11 @@ from .exceptions import (
     NotFoundError,
     NotTextError,
     OutsideCorpusError,
+    PageTextError,
     PdfParseError,
     ValidationError,
 )
+from .page_text import PAGE_FILE_SUFFIX, Chosen, choose, page_file_of, read_page_file
 from .pdf_parser import parse_pdf
 from .utils import content_hash as _content_hash
 from .utils import without_userinfo
@@ -389,25 +392,42 @@ def pdf_image_dir(path: Path, conn: sqlite3.Connection | None = None) -> Path:
     return kb_data_dir(conn) / "figures" / f"{sanitized}_{file_hash}" / "extracted"
 
 
-def _extract_pdf_markdown(path: Path, image_dir: Path | None = None) -> tuple[str, dict[int, int]]:
-    """The redacted markdown of a PDF and its page map: the offset at which each page starts, to its number.
+#: Called with what became of a PDF's page file, None without one: it raises to refuse the PDF.
+_RepairCheck = Callable[[Chosen | None], None]
 
-    The map is empty when the parser fell back to flat text, whose pages carry no number.
+
+def _extract_pdf_markdown(
+    path: Path, image_dir: Path | None = None, check: _RepairCheck | None = None
+) -> tuple[str, dict[int, int], Chosen | None]:
+    """The redacted markdown of a PDF, its page map (the offset at which each page starts, to its number), and what
+    became of its page file (#776), None without one.
+
+    The map is empty when the parser fell back to flat text, whose pages carry no number. A page file is checked
+    before the parser runs, and *check* is called before any text is returned.
     """
+    page_file = read_page_file(path)
+    pages = parse_pdf(path, image_dir)
+    chosen = None
+    if page_file is not None:
+        pages, chosen = choose(pages, page_file, lambda text: _DAMAGED_CHARACTER.search(text) is not None, path)
+    if check is not None:
+        check(chosen)
     page_map: dict[int, int] = {}
     offset = 0
     texts = []
-    for number, raw in parse_pdf(path, image_dir):
+    for number, raw in pages:
         # Redact each page before its length moves the next offset, so page_map stays exact.
         page_text = scrub(raw)
         if number is not None:
             page_map[offset] = number
         texts.append(page_text)
         offset += len(page_text) + len(_PAGE_SEPARATOR)
-    return _PAGE_SEPARATOR.join(texts), page_map
+    return _PAGE_SEPARATOR.join(texts), page_map, chosen
 
 
-def _extract_pdf(path: Path, image_dir: Path) -> tuple[str, dict[int, int]]:
+def _extract_pdf(
+    path: Path, image_dir: Path, check: _RepairCheck | None = None
+) -> tuple[str, dict[int, int], Chosen | None]:
     """:func:`_extract_pdf_markdown` into a fresh *image_dir*; a failure leaves the figures of an earlier ingest."""
     earlier = image_dir.with_name(f"{image_dir.name}.earlier")
     if earlier.exists():  # an ingest killed here left them, and a partial image_dir
@@ -415,7 +435,7 @@ def _extract_pdf(path: Path, image_dir: Path) -> tuple[str, dict[int, int]]:
     elif image_dir.exists():
         image_dir.rename(earlier)
     try:
-        extracted = _extract_pdf_markdown(path, image_dir=image_dir)
+        extracted = _extract_pdf_markdown(path, image_dir=image_dir, check=check)
     except BaseException:
         shutil.rmtree(image_dir, ignore_errors=True)
         if earlier.exists():
@@ -452,24 +472,85 @@ def _text_chunks(conn: sqlite3.Connection, clean: str, resplit: bool = False) ->
     return [scrub(piece) for pieces in _bounded_chunks(conn, windows, resplit) for piece in pieces]
 
 
+def _stored_repairs(conn: sqlite3.Connection, source_uri: str) -> set[int]:
+    """The pages that the current passages of *source_uri* name as taken from a page file (#776)."""
+    rows = conn.execute("SELECT metadata FROM passages WHERE source_uri = ? AND source_type = 'pdf'", (source_uri,))
+    return {page for (metadata,) in rows for page in json.loads(metadata or "{}").get("page_text", {}).get("pages", [])}
+
+
+def _keep_repairs(conn: sqlite3.Connection, source_uri: str, path: Path, chosen: Chosen | None) -> None:
+    """Refuse to store *path* when a page stored from a page file would go back to the parser's text (#776)."""
+    undone = sorted(_stored_repairs(conn, source_uri) - set(chosen.used if chosen else ()))
+    if not undone:
+        return
+
+    def why(page: int) -> str:
+        if chosen is None:
+            return "no page file is read for it"  # the file is gone, or the PDF is ingested as another type
+        if page in chosen.refused:
+            return f"its supplied text is refused ({chosen.refused[page]})"
+        return (
+            "the parser's page is no longer damaged" if page in chosen.unneeded else "the page file no longer holds it"
+        )
+
+    by_reason: dict[str, list[int]] = {}
+    for page in undone:
+        by_reason.setdefault(why(page), []).append(page)
+    pages = "; ".join(
+        f"page{'s' if len(held) > 1 else ''} {', '.join(map(str, held))}: {reason}"
+        for reason, held in by_reason.items()
+    )
+    raise PageTextError(
+        f"{path} is stored with pages read by another reader, and ingesting it now would put the parser's text back "
+        f"({pages}). Nothing was stored. Put {page_file_of(path).name} back as it was; or, to go back to the parser's "
+        "text, move the PDF away, remove its document, put the PDF back and ingest it: that drops every revision of "
+        "the document, its figures, its links to its paper and entities, and what rests on a passage that no other "
+        "document holds."
+    )
+
+
+def _name_repairs(items: list[_Item], chosen: Chosen | None) -> list[_Item]:
+    """*items* with the pages each took from a page file named in its metadata (#776).
+
+    A passage names the used pages among those the cut lists for it, and one held more than once those of all its
+    places: the document keeps one copy, and every used page must stay named for ``_keep_repairs``.
+    """
+    if chosen is None or not chosen.used:
+        return items
+    used: dict[str, set[int]] = {}
+    for _index, _text, text_hash, metadata in items:
+        used.setdefault(text_hash, set()).update(set(json.loads(metadata).get("pages", [])) & set(chosen.used))
+    named = []
+    for index, text, text_hash, metadata in items:
+        if used[text_hash]:
+            source = {"reader": chosen.reader, "pages": sorted(used[text_hash])}
+            metadata = json.dumps(json.loads(metadata) | {"page_text": source})
+        named.append((index, text, text_hash, metadata))
+    return named
+
+
 def _file_chunks(
-    conn: sqlite3.Connection, path: Path, source_type: str, resplit: bool = False
-) -> tuple[list[_Item], str]:
-    """The chunks of the file at *path*, in document order, and the chunk strategy they were cut with.
+    conn: sqlite3.Connection, path: Path, source_type: str, resplit: bool = False, source_uri: str | None = None
+) -> tuple[list[_Item], str, Chosen | None]:
+    """The chunks of the file at *path*, in document order, the chunk strategy they were cut with, and what became of
+    a PDF's page file.
 
     A PDF is cut by its pages and sections and a Python file by its AST, each chunk keeping its own metadata; every
-    other file is cut as ``ingest_text`` cuts text. *resplit* is ``_bounded_chunks``'s.
+    other file is cut as ``ingest_text`` cuts text. *resplit* is ``_bounded_chunks``'s. A PDF stored under
+    *source_uri* is refused when reading it now would undo a repair (``_keep_repairs``).
     """
     strategy = _get_chunk_strategy(conn)
     effective_strategy = "semantic" if source_type == "pdf" and strategy == "semantic" else "mechanical"
 
     if source_type == "pdf":
         image_dir = pdf_image_dir(path, conn)
-        text, page_map = _extract_pdf(path, image_dir)
+        check = None if source_uri is None else partial(_keep_repairs, conn, source_uri, path)
+        text, page_map, chosen = _extract_pdf(path, image_dir, check)
     else:
         text = _extract_markdown_text(path)
         page_map: dict[int, int] = {}
         image_dir = None
+        chosen = None
 
     ast_chunks = None
     if source_type == "code" and path.suffix.lower() == ".py":
@@ -501,7 +582,7 @@ def _file_chunks(
         else:
             md_chunks = _chunk_markdown(text, page_map=page_map, image_dir=image_dir if page_map else None)
         if not md_chunks:
-            return [], effective_strategy
+            return [], effective_strategy, chosen
         # The split counts, and looks up, the text that is stored (#592).
         md_chunks = [(scrub(chunk_text), pages) for chunk_text, pages in md_chunks]
         # A piece keeps its parent's pages and lists the images whose reference starts in it. They are read from
@@ -529,9 +610,8 @@ def _file_chunks(
         items = [(i, c, _content_hash(c), "{}") for i, c in enumerate(_text_chunks(conn, text, resplit))]
 
     # A cut can start a chunk mid-word, which a rule reads as a boundary: every stored chunk is a fixpoint (#592).
-    return [
-        (i, (clean := scrub(t)), h if clean == t else _content_hash(clean), m) for i, t, h, m in items
-    ], effective_strategy
+    items = [(i, (clean := scrub(t)), h if clean == t else _content_hash(clean), m) for i, t, h, m in items]
+    return _name_repairs(items, chosen), effective_strategy, chosen
 
 
 class _Stored(NamedTuple):
@@ -559,6 +639,7 @@ def _insert_chunks(
     source_type: str,
     chunk_strategy: str,
     session_id: str | None = None,
+    keep_repairs: Callable[[], None] | None = None,
 ) -> _Stored:
     """Make the *items* the current text of *source_uri*, each new one embedded before the first write; commits nothing.
 
@@ -587,6 +668,8 @@ def _insert_chunks(
             continue
         new_items.append(item)
     if not items:
+        if keep_repairs is not None:
+            keep_repairs()
         return _Stored(0, 0, {})
     embeddings, cuts = _embed_with_config(conn, [item[1] for item in new_items]) if new_items else ([], {})
 
@@ -596,6 +679,8 @@ def _insert_chunks(
         "INSERT INTO documents (source_uri, head, observed_at) VALUES (?, 1, ?) ON CONFLICT DO NOTHING",
         (source_uri, ingested_at),
     )
+    if keep_repairs is not None:
+        keep_repairs()  # again, now that no other call can store a repair in between (#776)
     (head,) = conn.execute("SELECT head FROM documents WHERE source_uri = ?", (source_uri,)).fetchone()
     text_now = "SELECT id FROM passages WHERE source_uri = ? AND source_type <> 'figure'"
     before = {row["id"] for row in conn.execute(text_now, (source_uri,))}
@@ -690,6 +775,7 @@ def _store_document(
     source_type: str,
     chunk_strategy: str,
     session_id: str | None = None,
+    keep_repairs: Callable[[], None] | None = None,
 ) -> _Stored:
     """``_insert_chunks`` in one transaction: the one owner of every ingest that keeps history (#597).
 
@@ -703,6 +789,7 @@ def _store_document(
             source_type=source_type,
             chunk_strategy=chunk_strategy,
             session_id=session_id,
+            keep_repairs=keep_repairs,
         )
         conn.commit()
     except sqlite3.IntegrityError as e:
@@ -729,21 +816,32 @@ def ingest_file(
 
     Returns ``file``, the document's name (``documents.document_name``, which may refuse the file), ``chunks_added`` and
     ``chunks_skipped``, with ``revision`` and ``chunks_superseded`` when it holds text, and for a PDF ``passages`` and
-    ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character. Raises
-    ``PdfParseError`` or ``NotTextError`` when the file cannot be read as its type; nothing is then stored.
+    ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character. A PDF with
+    a page file beside it also returns ``page_text``: the reader, the pages ``used``, those ``refused`` with the reason,
+    and how many were ``unneeded`` (``page_text.choose``). Raises ``PdfParseError`` or ``NotTextError`` when the file
+    cannot be read as its type, and ``PageTextError`` when its page file is refused or when ingesting it would undo a
+    repair made from one; nothing is then stored.
     """
     name = document_name(conn, path)  # first: a refused file is not read
     path = path.resolve()
     source_type = _file_source_type(path, source_type)
 
-    items, strategy = _file_chunks(conn, path, source_type)
+    items, strategy, chosen = _file_chunks(conn, path, source_type, source_uri=name)
     stored = _store_document(
-        conn, items, source_uri=name, source_type=source_type, chunk_strategy=strategy, session_id=session_id
+        conn,
+        items,
+        source_uri=name,
+        source_type=source_type,
+        chunk_strategy=strategy,
+        session_id=session_id,
+        keep_repairs=partial(_keep_repairs, conn, name, path, chosen),  # whatever type is asked for now
     )
 
     result: dict = {"file": name, **stored.answer()}
     if source_type == "pdf":
         result |= _damage(stored.held.values())
+    if chosen is not None:
+        result["page_text"] = chosen.answer()
 
     if stored.added == 0 and stored.skipped > 0:
         from .papers import compute_file_hash
@@ -810,8 +908,8 @@ def reingest_file(
     are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
     a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
     recorded. Every new passage is embedded before the first write; any failure changes nothing. A PDF's result counts
-    its passages as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never ingested, and
-    what ``ingest_file`` raises.
+    its passages and names its ``page_text`` as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone
+    or was never ingested, and what ``ingest_file`` raises.
     """
     source_uri = document_name(conn, path)
     path = path.resolve()
@@ -836,7 +934,7 @@ def reingest_file(
     keep_figures = recorded is not None and recorded["content_hash"] == file_hash
 
     try:
-        items, strategy = _file_chunks(conn, path, source_type, resplit=True)
+        items, strategy, chosen = _file_chunks(conn, path, source_type, resplit=True, source_uri=source_uri)
         added, _, document, *_ = _insert_chunks(
             conn,
             items,
@@ -844,6 +942,7 @@ def reingest_file(
             source_type=source_type,
             chunk_strategy=strategy,
             session_id=session_id,
+            keep_repairs=partial(_keep_repairs, conn, source_uri, path, chosen),  # whatever type is asked for now
         )
         rows = conn.execute("SELECT id, source_type FROM all_passages WHERE source_uri = ?", (source_uri,)).fetchall()
         kept = {r["id"] for r in rows if keep_figures and r["source_type"] == "figure"} | document.keys()
@@ -881,6 +980,8 @@ def reingest_file(
     result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
     if source_type == "pdf":
         result |= _damage(document.values())
+    if chosen is not None:
+        result["page_text"] = chosen.answer()
     return result
 
 
@@ -946,10 +1047,11 @@ def ingest_directory(
     naming_folder(conn)
     results = []
     for f in sorted(directory.rglob("*")):
-        if f.is_file() and f.suffix.lower() in extensions:
+        # A page file belongs to its PDF (#776): it is never a document, even when .json files are asked for.
+        if f.is_file() and f.suffix.lower() in extensions and not f.name.lower().endswith(".pdf" + PAGE_FILE_SUFFIX):
             try:
                 result = ingest_file(conn, f, session_id=session_id)
-            except (PdfParseError, NotTextError, OutsideCorpusError) as exc:
+            except (PdfParseError, NotTextError, OutsideCorpusError, PageTextError) as exc:
                 # the document's own failure: the next file is ingested (#687)
                 logger.warning("%s", exc)
                 outside = isinstance(exc, OutsideCorpusError)  # it has no name

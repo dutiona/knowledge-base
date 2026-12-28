@@ -335,7 +335,7 @@ class TestMarkdownHandlesVectorDrawings:
         pdf = _make_vector_pdf(tmp_path / "vector_heavy.pdf", num_drawings=150)
         image_dir = tmp_path / "extracted"
 
-        text, page_map = _extract_pdf_markdown(pdf, image_dir=image_dir)
+        text, page_map, _ = _extract_pdf_markdown(pdf, image_dir=image_dir)
 
         assert page_map, "the flat fallback ran, not pymupdf4llm"
         assert "Architecture Overview" in text

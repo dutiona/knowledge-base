@@ -15,6 +15,7 @@ __all__ = [
     "NotFoundError",
     "NotTextError",
     "OutsideCorpusError",
+    "PageTextError",
     "PdfParseError",
     "RequestFloorError",
     "ValidationError",
@@ -60,6 +61,10 @@ class PdfParseError(KnowledgeBaseError):
 
 class NotTextError(KnowledgeBaseError):
     """A file to ingest as text holds something else (#436); it names the file."""
+
+
+class PageTextError(KnowledgeBaseError):
+    """A PDF's page file is refused, or ingesting the PDF would undo a repair made from one (#776)."""
 
 
 class ExtractionError(KnowledgeBaseError):

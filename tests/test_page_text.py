@@ -1,0 +1,405 @@
+"""The page file beside a PDF and the test a supplied page text must pass (#776)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from knowledge_base import ingest
+from knowledge_base.exceptions import PageTextError
+from knowledge_base.db import get_connection
+from knowledge_base.ingest import ingest_directory, ingest_file, reingest_file
+from knowledge_base.page_text import keeps_prose, read_page_file
+
+
+def _paragraph(tag: str, words: int) -> str:
+    """A prose paragraph of *words* distinct words, none shared with another *tag*."""
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    return " ".join(f"{tag}{letters[i // 26]}{letters[i % 26]}" for i in range(words))
+
+
+def test_a_supplied_text_that_holds_the_parsers_prose_passes():
+    page = _paragraph("intro", 40) + "\n\n" + _paragraph("method", 40)
+    assert keeps_prose(page, page.upper())
+
+
+def test_a_supplied_text_that_lacks_a_paragraph_is_refused():
+    kept, dropped = _paragraph("intro", 40), _paragraph("method", 40)
+    assert not keeps_prose(f"{kept}\n\n{dropped}", kept)
+
+
+def test_a_dropped_part_of_a_long_paragraph_is_refused():
+    words = _paragraph("body", 150).split()
+    assert not keeps_prose(" ".join(words), " ".join(words[:60] + words[120:]))
+
+
+def test_a_short_paragraph_is_no_unit():
+    assert keeps_prose(_paragraph("intro", 40) + "\n\n" + _paragraph("note", 24), _paragraph("intro", 40))
+
+
+def test_a_paragraph_of_symbols_is_no_unit():
+    formula = " ".join(f"x{i} = {i} + {i}0 ∑∫ ab" for i in range(30))
+    assert keeps_prose(_paragraph("intro", 40) + "\n\n" + formula, _paragraph("intro", 40))
+
+
+def test_a_word_broken_at_a_line_end_is_one_word():
+    words = _paragraph("intro", 40).split()
+    broken = " ".join(f"{w[:3]}-\n{w[3:]}" for w in words)
+    assert keeps_prose(broken, " ".join(words))
+
+
+def test_picture_text_and_image_references_are_not_prose():
+    marks = ("**----- Start of picture text -----**<br>", "**----- End of picture text -----**<br>")
+    picture = marks[0] + _paragraph("axis", 40) + marks[1]
+    page = _paragraph("intro", 40) + "\n\n" + picture + "\n\n![](figure-1.png)"
+    assert keeps_prose(page, _paragraph("intro", 40))
+
+
+def _pdf(tmp_path, pages: object, **changes: object):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    held = {"pdf_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(), "reader": "some-reader", "pages": pages}
+    (tmp_path / "paper.pdf.pages.json").write_text(json.dumps({**held, **changes}))
+    return pdf
+
+
+def test_a_pdf_without_a_page_file_has_none(tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    assert read_page_file(pdf) is None
+
+
+def test_a_page_file_gives_its_reader_and_its_pages_by_number(tmp_path):
+    held = read_page_file(_pdf(tmp_path, {"3": "three", "12": "twelve"}))
+    assert held is not None
+    assert (held.reader, held.pages) == ("some-reader", {3: "three", 12: "twelve"})
+
+
+@pytest.mark.parametrize(
+    ("pages", "changes"),
+    [
+        ({"1": "text"}, {"pdf_sha256": "0" * 64}),
+        ({"1": "text"}, {"reader": ""}),
+        ({"1": 7}, {}),
+        ({"0": "text"}, {}),
+        ({"one": "text"}, {}),
+        ({"9" * 5000: "text"}, {}),
+        (["text"], {}),
+    ],
+)
+def test_a_page_file_of_another_shape_or_hash_is_refused(tmp_path, pages, changes):
+    with pytest.raises(PageTextError, match=r"paper\.pdf\.pages\.json"):
+        read_page_file(_pdf(tmp_path, pages, **changes))
+
+
+def test_a_page_file_without_a_key_or_that_is_no_json_is_refused(tmp_path):
+    pdf = _pdf(tmp_path, {"1": "text"})
+    file = tmp_path / "paper.pdf.pages.json"
+    file.write_text(json.dumps({"reader": "some-reader", "pages": {"1": "text"}}))
+    with pytest.raises(PageTextError, match=r"paper\.pdf\.pages\.json"):
+        read_page_file(pdf)
+    file.write_text("{not json")
+    with pytest.raises(PageTextError, match=r"paper\.pdf\.pages\.json"):
+        read_page_file(pdf)
+
+
+# ---------------------------------------------------------------------------
+# Through ingest: the parser's pages are a patch, as in tests/test_ingest.py
+# ---------------------------------------------------------------------------
+
+_PROSE = _paragraph("erode", 40)
+_DAMAGED_PAGE = f"## Methods\n\n{_PROSE}\n\nThe opening f\ufffdx\ufffd keeps the large grains.\n"
+_REPAIRED = f"## Methods\n\n{_PROSE}\n\nThe opening $f(x)$ keeps the large grains.\n"
+_CLEAN_PAGE = "## Results\n\n" + _paragraph("grain", 40) + "\n"
+_PAGES = [(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE)]
+
+
+def _parsed(pages):
+    return patch("knowledge_base.ingest.parse_pdf", return_value=pages)
+
+
+def _texts(conn) -> str:
+    rows = conn.execute("SELECT content FROM passages WHERE source_type = 'pdf' ORDER BY chunk_index")
+    return "\n".join(row["content"] for row in rows)
+
+
+def _hashes(conn) -> list[str]:
+    return [row[0] for row in conn.execute("SELECT content_hash FROM passages ORDER BY chunk_index")]
+
+
+def _used_pages(conn) -> set[int]:
+    rows = conn.execute("SELECT metadata FROM passages WHERE source_type = 'pdf'")
+    return {page for row in rows for page in json.loads(row["metadata"]).get("page_text", {}).get("pages", [])}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_damaged_page_takes_the_supplied_text_and_an_undamaged_page_does_not(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"1": "Something else altogether.", "2": _REPAIRED})
+    with _parsed(_PAGES):
+        result = ingest_file(kb_conn, pdf)
+
+    text = _texts(kb_conn)
+    assert "$f(x)$" in text and "\ufffd" not in text
+    assert "Something else altogether." not in text and "## Results" in text
+    assert result["page_text"] == {"reader": "some-reader", "used": [2], "refused": {}, "unneeded": 1}
+    assert result["damaged_passages"] == 0
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    ("supplied", "reason"),
+    [
+        ("## Methods\n\nThe opening $f(x)$ keeps the large grains.\n", "dropped text"),
+        (_REPAIRED + "\x01", "damaged"),
+    ],
+)
+def test_a_supplied_text_that_fails_a_condition_leaves_the_parsers_page(kb_conn, tmp_path, supplied, reason):
+    pdf = _pdf(tmp_path, {"2": supplied})
+    with _parsed(_PAGES):
+        result = ingest_file(kb_conn, pdf)
+
+    assert "f\ufffdx\ufffd" in _texts(kb_conn)
+    assert result["page_text"] == {"reader": "some-reader", "used": [], "refused": {"2": reason}, "unneeded": 0}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_supplied_page_without_text_is_refused(kb_conn, tmp_path):
+    """The parser's page has no stretch of prose to miss, and no passage could name a page that gives no text."""
+    pdf = _pdf(tmp_path, {"2": "\n![img-0.jpeg](img-0.jpeg)\n"})
+    with _parsed([(1, _CLEAN_PAGE), (2, "f\ufffdx\ufffd\n")]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == {"2": "dropped text"} and "f\ufffdx\ufffd" in _texts(kb_conn)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_used_page_keeps_the_parsers_images_and_not_the_readers(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"2": "![img-0.jpeg](img-0.jpeg)\n\n" + _REPAIRED})
+    figures = ingest.pdf_image_dir(pdf, kb_conn)
+    figures.mkdir(parents=True)
+    (figures / "figure-2.png").write_bytes(b"png")
+    with _parsed([(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE + "\n![](figure-2.png)\n")]):
+        ingest_file(kb_conn, pdf)
+
+    text = _texts(kb_conn)
+    assert "![](figure-2.png)" in text and "img-0.jpeg" not in text
+    rows = kb_conn.execute("SELECT metadata FROM passages WHERE content LIKE '%figure-2.png%'").fetchall()
+    assert rows and all(json.loads(row["metadata"])["images"] == ["figure-2.png"] for row in rows)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_secret_in_a_supplied_text_is_redacted(kb_conn, tmp_path):
+    secret = "ghp_" + "a1B2" * 9
+    pdf = _pdf(tmp_path, {"2": f"{_REPAIRED}\ntoken {secret}\n"})
+    with _parsed(_PAGES):
+        ingest_file(kb_conn, pdf)
+
+    assert "$f(x)$" in _texts(kb_conn) and secret not in _texts(kb_conn)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_flat_text_uses_no_supplied_page(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"2": _REPAIRED})
+    with _parsed([(None, _CLEAN_PAGE), (None, _DAMAGED_PAGE)]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert "f\ufffdx\ufffd" in _texts(kb_conn)
+    assert result["page_text"]["refused"] == {"2": "flat text"}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_page_beyond_the_pdf_is_refused_and_nothing_is_stored(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"3": _REPAIRED})
+    with _parsed(_PAGES), pytest.raises(PageTextError, match="page 3"):
+        ingest_file(kb_conn, pdf)
+
+    assert _hashes(kb_conn) == []
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_without_a_page_file_the_passages_are_the_same(kb_conn, tmp_path):
+    plain, other = tmp_path / "plain.pdf", tmp_path / "other"
+    plain.write_bytes(b"%PDF-1.4 fake")
+    other.mkdir()
+    with _parsed(_PAGES):
+        result = ingest_file(kb_conn, plain)
+        before = _hashes(kb_conn)
+        ingest_file(kb_conn, _pdf(other, {"1": "Something else altogether."}))
+
+    assert "page_text" not in result
+    assert sorted(_hashes(kb_conn)) == sorted(before + before)  # a page file that repairs nothing changes no passage
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_passage_names_the_reader_and_its_used_pages(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"2": _REPAIRED})
+    with _parsed(_PAGES):
+        ingest_file(kb_conn, pdf)
+
+    rows = kb_conn.execute("SELECT content, metadata FROM passages WHERE source_type = 'pdf'").fetchall()
+    named = {"$f(x)$" in row["content"]: json.loads(row["metadata"]) for row in rows}
+    assert named[True]["page_text"] == {"reader": "some-reader", "pages": [2]}
+    assert named[True]["extractor"].startswith("pymupdf4llm")
+    assert "page_text" not in named[False]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_passage_held_twice_names_the_used_pages_of_both_places(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"2": _REPAIRED, "3": _REPAIRED})
+    with _parsed([(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE), (3, _DAMAGED_PAGE)]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["used"] == [2, 3]
+    assert _used_pages(kb_conn) == {2, 3}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_second_reingest_with_the_same_page_file_adds_nothing(kb_conn, tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    with _parsed(_PAGES):
+        ingest_file(kb_conn, pdf)
+        _pdf(tmp_path, {"2": _REPAIRED})
+        first, second = reingest_file(kb_conn, pdf), reingest_file(kb_conn, pdf)
+
+    assert first["page_text"]["used"] == [2] and first["chunks_added"] >= 1
+    assert (second["chunks_added"], second["chunks_deleted"], second["page_text"]["used"]) == (0, 0, [2])
+    assert "\ufffd" not in _texts(kb_conn)
+
+
+# ---------------------------------------------------------------------------
+# A repair is not undone quietly
+# ---------------------------------------------------------------------------
+
+
+def _repaired(conn, tmp_path):
+    """A stored PDF whose page 2 came from its page file."""
+    pdf = _pdf(tmp_path, {"2": _REPAIRED})
+    with _parsed(_PAGES):
+        ingest_file(conn, pdf)
+    assert _used_pages(conn) == {2}
+    return pdf
+
+
+def _page_file(tmp_path, pages):
+    _pdf(tmp_path, pages)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("again", [ingest_file, reingest_file])
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda tmp_path: (tmp_path / "paper.pdf.pages.json").unlink(), "no page file is read for it"),
+        (lambda tmp_path: _page_file(tmp_path, {"1": "Other."}), "the page file no longer holds it"),
+        (lambda tmp_path: _page_file(tmp_path, {"2": "## Methods\n\nShort.\n"}), "dropped text"),
+    ],
+)
+def test_an_ingest_that_would_undo_a_repair_is_refused(kb_conn, tmp_path, again, change, reason):
+    pdf = _repaired(kb_conn, tmp_path)
+    figures = ingest.pdf_image_dir(pdf, kb_conn)
+    figures.mkdir(parents=True)
+    (figures / "earlier.png").write_bytes(b"png")
+    before = _hashes(kb_conn)
+    change(tmp_path)
+
+    with _parsed(_PAGES), pytest.raises(PageTextError, match=f"page 2: .*{reason}"):
+        again(kb_conn, pdf)
+    with _parsed(_PAGES), pytest.raises(PageTextError, match="page 2"):
+        again(kb_conn, pdf, source_type="markdown")  # the stored document decides, not the type asked for
+
+    assert _hashes(kb_conn) == before and _used_pages(kb_conn) == {2}
+    assert [file.name for file in figures.iterdir()] == ["earlier.png"]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_parser_page_that_is_no_longer_damaged_does_not_undo_a_repair_quietly(kb_conn, tmp_path):
+    pdf = _repaired(kb_conn, tmp_path)
+    with _parsed([(1, _CLEAN_PAGE), (2, _REPAIRED)]), pytest.raises(PageTextError, match="no longer damaged"):
+        reingest_file(kb_conn, pdf)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_used_page_whose_passage_repeats_an_earlier_one_is_still_protected(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"2": _REPAIRED, "3": _REPAIRED})
+    pages = [(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE), (3, _DAMAGED_PAGE)]
+    with _parsed(pages):
+        ingest_file(kb_conn, pdf)
+    _page_file(tmp_path, {"2": _REPAIRED})
+
+    with _parsed(pages), pytest.raises(PageTextError, match="page 3"):
+        reingest_file(kb_conn, pdf)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_the_refusal_names_the_pages_by_reason(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {"2": _REPAIRED, "3": _REPAIRED.replace("Methods", "Appendix")})
+    pages = [(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE), (3, _DAMAGED_PAGE.replace("Methods", "Appendix"))]
+    with _parsed(pages):
+        ingest_file(kb_conn, pdf)
+    (tmp_path / "paper.pdf.pages.json").unlink()
+
+    with _parsed(pages), pytest.raises(PageTextError, match=r"pages 2, 3: no page file is read for it"):
+        reingest_file(kb_conn, pdf)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_page_file_that_gains_a_page_is_accepted(kb_conn, tmp_path):
+    pdf = _repaired(kb_conn, tmp_path)
+    pages = [(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE), (3, _DAMAGED_PAGE.replace("Methods", "Appendix"))]
+    _page_file(tmp_path, {"2": _REPAIRED, "3": _REPAIRED.replace("Methods", "Appendix")})
+    with _parsed(pages):
+        result = reingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["used"] == [2, 3] and _used_pages(kb_conn) == {2, 3}
+
+
+def test_a_repair_stored_while_this_call_embedded_is_not_overwritten(kb_conn, tmp_path, stub_document_embedder):
+    """Another call stores the repair after this one took the parser's pages: the check under the write lock sees it."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    with _parsed(_PAGES):
+        ingest_file(kb_conn, pdf)
+    other = get_connection(tmp_path / "test.db")
+
+    def meanwhile(texts, **kwargs):
+        if not (tmp_path / "raced").exists():
+            (tmp_path / "raced").touch()
+            _pdf(tmp_path, {"2": _REPAIRED})
+            with _parsed(_PAGES):
+                reingest_file(other, pdf)
+            (tmp_path / "paper.pdf.pages.json").unlink()
+        return embed(texts, **kwargs)
+
+    embed = stub_document_embedder.embed
+    racing = patch.object(stub_document_embedder, "embed", meanwhile)
+    parsed = _parsed([(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE + "\nA line the parser reads now.\n")])
+    with parsed, racing, pytest.raises(PageTextError, match="page 2"):
+        reingest_file(kb_conn, pdf)
+
+    assert "$f(x)$" in _texts(kb_conn) and _used_pages(kb_conn) == {2}
+    other.close()
+
+
+# ---------------------------------------------------------------------------
+# A folder
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_bad_page_file_fails_its_pdf_alone_and_no_page_file_is_a_document(kb_conn, tmp_path):
+    folder = tmp_path / "corpus"
+    (folder / "a").mkdir(parents=True)
+    (folder / "b").mkdir()
+    _pdf(folder / "a", {"1": "text"}, pdf_sha256="0" * 64)
+    _pdf(folder / "b", {"2": _REPAIRED})
+    with _parsed(_PAGES):
+        results = ingest_directory(kb_conn, folder, extensions={".pdf", ".json"})
+
+    assert [Path(result["file"]).parent.name for result in results] == ["a", "b"]
+    assert "pdf_sha256" in results[0]["error"] and results[0]["chunks_added"] == 0
+    assert results[1]["page_text"]["used"] == [2]
