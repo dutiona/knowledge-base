@@ -256,9 +256,14 @@ def _with_vector(conn, content: str, **kw) -> int:
 
 
 def _rows(db: Path) -> list[str]:
+    """Every row, and the full-text index by its terms: its own bytes count its rebuilds on some versions of SQLite."""
     conn = _open(db)
     try:
-        return list(conn.iterdump())
+        conn.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('integrity-check', 1)")  # 1: against chunks too
+        conn.execute("CREATE VIRTUAL TABLE temp.terms USING fts5vocab(main, chunks_fts, instance)")
+        terms = [str(tuple(row)) for row in conn.execute("SELECT * FROM terms")]
+        conn.rollback()
+        return terms + [row for row in conn.iterdump() if not row.startswith('INSERT INTO "chunks_fts_data"')]
     finally:
         conn.close()
 
