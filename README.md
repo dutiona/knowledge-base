@@ -274,10 +274,13 @@ table's title with its table (#745, #764). `ingest` keeps the old passages as hi
 conclusions that rest on them. Every new passage is embedded.
 
 A build on schema v7 refuses the store from then on. To roll back, stop the unit, run this on the database with
-`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file:
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file. `UNIQUE constraint failed: config.key`
+means that the store is not at schema v8, and nothing has changed: to go back several versions, run the blocks newest
+first.
 
 ```sql
 BEGIN IMMEDIATE;
+INSERT INTO config SELECT key, value FROM config WHERE key = 'schema_version' AND value <> '8';
 DROP VIEW passages;
 DROP VIEW all_passages;
 DROP TRIGGER chunk_occurrences_document_insert;
@@ -326,11 +329,12 @@ several documents still names only the first: ingest the others again to
 [record them](docs/usage/ingesting-documents.md#passages-shared-by-documents).
 
 To roll back, stop the unit, run this on the database with `sqlite3 -bail <knowledge.db>` (without `-bail`, the shell goes
-on after an error and commits the rest), then start the previous build on the same file (from schema v8, run the v8
-statements above first; for a build on v5, also run the v6 statement below):
+on after an error and commits the rest), then start the previous build on the same file (from a later schema, run the
+statements of each later version first, newest first; for a build on v5, also run the v6 statement below):
 
 ```sql
 BEGIN IMMEDIATE;
+INSERT INTO config SELECT key, value FROM config WHERE key = 'schema_version' AND value <> '7';
 DROP VIEW passages;
 ALTER TABLE chunks ADD COLUMN source_type TEXT NOT NULL DEFAULT 'note'
   CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'));

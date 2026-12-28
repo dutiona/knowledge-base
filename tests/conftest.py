@@ -52,8 +52,8 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
 def _way_back_to(conn: sqlite3.Connection, version: int) -> None:
     """Run the very SQL the README gives an operator to take a store back to schema *version*."""
     readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8")
-    blocks = re.findall(r"```sql\n(.*?)```", readme, re.S)
-    (way_back,) = [b for b in blocks if "DROP VIEW passages" in b and f"value = '{version}' WHERE key" in b]
+    blocks = re.findall(r"```sql\n(BEGIN IMMEDIATE;.*?)```", readme, re.S)
+    (way_back,) = [b for b in blocks if f"value = '{version}' WHERE key" in b]
     conn.executescript(way_back)
 
 

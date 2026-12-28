@@ -22,7 +22,7 @@ from knowledge_base.db import (
 )
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.utils import content_hash
-from tests.conftest import add_chunk, add_revision, roll_back_v7, roll_back_v8
+from tests.conftest import _way_back_to, add_chunk, add_revision, roll_back_v7, roll_back_v8
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -523,6 +523,14 @@ def test_the_way_back_to_v7_from_two_revisions_keeps_every_text(tmp_path):
     ]
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8]
+
+
+def test_a_way_back_refuses_a_store_at_another_version(kb_conn):
+    shape, before = _shape(kb_conn), _tables(kb_conn)
+    with pytest.raises(sqlite3.IntegrityError):
+        _way_back_to(kb_conn, 6)
+    kb_conn.rollback()
+    assert (_shape(kb_conn), _tables(kb_conn)) == (shape, before)
 
 
 def test_a_passage_without_its_document_is_refused(kb_conn):
