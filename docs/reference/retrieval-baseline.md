@@ -72,6 +72,42 @@ To run the gate: `GOLDEN_SNAPSHOT=required uv run pytest tests/memarchbench -q -
 repository's Verify list (`AGENTS.md`), run at the final head of every pull request. Without the variable the two
 tests skip on a machine that does not hold the snapshot; with it they fail there, and the pull request says so.
 
+## When the store changes
+
+A re-ingest gives every changed passage a new hash, so the judgments, which name passages by their hash, have to be
+carried to the new store before a baseline can be recorded on it
+([#784](https://github.com/dutiona/knowledge-base/issues/784)).
+
+1. Place the new snapshot beside the recorded one (`tests/memarchbench/fixtures/README.md`) and keep the recorded one.
+2. `python -m tests.memarchbench carry --snapshot <sha256>`. It prints how many judgments it kept, carried by their
+   span, carried whole, covered, sent to grading and listed. A listed judgment stops it, with nothing written: its
+   document is no longer in the store (name a renamed one with `--renamed <old folder/file>=<new folder/file>`), or no
+   new passage of its document shares a word with it (its text is gone: take the judgment out of the set by hand).
+3. Have the two readers grade the batches it wrote under `~/.local/share/knowledge-base/golden/<sha256>/`, with the
+   prompts of the set, and keep each reader's answer in a file.
+4. `python -m tests.memarchbench carry --snapshot <sha256> --grades <reader 1's files> --grades <reader 2's files>`
+   writes the set for the new store: `--grades` once for each reader, with that reader's file for each batch. A pair of grades two apart is written with the lower one and listed in `for-owner.md`, for the owner. One reader
+   alone writes no set.
+5. `python -m tests.memarchbench record --snapshot <sha256>`, then commit the set, the recorded run and this page.
+
+Both stores must hold the embedder the query vectors were made with: `carry` refuses another one. A change of
+embedder is not carried yet; `embed --snapshot` makes the vectors for a new one, and the pools then have to be graded
+as for a new set.
+
+**What is carried.** Only what is certain: a judgment follows when its judged text is still in a passage of the same
+document, character for character but for runs of white space. A full answer (grade 2) follows its span, into every
+passage that holds it; any other judgment follows only a passage that holds the whole judged passage. Nothing else is
+guessed: it is graded again, in the new passages of its document that share its words, unless a carried judgment
+already speaks for those passages and that part (it is then counted as covered). So are the passages that
+are new in a question's pool. A passage the recorded pool
+already held is not: it was graded when the set was made.
+
+**What it costs.** On a re-cut of 45 of the 260 papers, 281 of the 288 judgments were carried, 7 went to grading, and
+the readers were given 95 passages in all, and no pair of their grades was two apart.
+
+A new store's baseline is a new baseline: it is not compared with the old one. Two overlapping passages that both
+hold an answer both take its grade, so the best possible order of nDCG can change with the cut alone.
+
 ## Limits
 
 - **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that

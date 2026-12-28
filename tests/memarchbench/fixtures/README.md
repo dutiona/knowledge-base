@@ -38,7 +38,8 @@ One JSON object per line. An unknown field is refused, and so is anything that c
   without a span was given for the passage as a whole, as every 1 is: so it is when the answer is spread, as over the
   rows of a table. The loader checks a span's shape, and the
   snapshot-side test that it lies inside its passage. Spans are there to follow a full answer over a new cut of its
-  paper ([#250](https://github.com/dutiona/knowledge-base/issues/250)); nothing reads them yet.
+  paper ([#250](https://github.com/dutiona/knowledge-base/issues/250)); `carry` reads them
+  (`docs/reference/retrieval-baseline.md`, "When the store changes").
 - An `unanswerable` question has no judgment and is not scored. Any other question is scored: *judged* when every part
   has a grade-2 passage, *missed* otherwise (it can never be covered, and it is kept). A draft is not committed.
 - `judged_by`: `model` or `owner`. A line judged by a model is **provisional**: the set may compare two versions of
@@ -126,7 +127,15 @@ current schema and never writes to the file. On a machine without it, the tests 
 under `GOLDEN_SNAPSHOT=required`, which the Verify list of `AGENTS.md` sets, they fail.
 
 Keep every snapshot a committed set was judged on: it is the text behind the hashes, and the only way to carry the
-judgments over to a store that cuts the papers differently.
+judgments over to a store that cuts the papers differently. `python -m tests.memarchbench carry` does it
+(`docs/reference/retrieval-baseline.md`, "When the store changes").
+
+Two more things stay outside the repository, under `~/.local/share/knowledge-base/golden/`: the batches `carry` writes
+for the readers, in a folder named after the new snapshot, which hold the text of passages; and `parts.json`, the
+wording of the two facts of each two-part question (`{"q0105": ["…", "…"]}`), which the readers are shown.
+
+A judgment of relevance 0 is a passage that was graded and rejected. `carry` writes them, so that the next carry knows
+which passages were already looked at; they count for nothing in the scores.
 
 **Rebuilding it.** The corpus is private, so only its holder can rebuild: its folder holds a `manifest.csv` that names
 every PDF by sha256 and stays beside the snapshot. At the release that built the snapshot (v0.2.0-rc.5), under the
@@ -134,5 +143,5 @@ identity recorded in the first line of `golden_vectors.jsonl`:
 
     uv run knowledge-base-ingest --db rebuilt.db ingest <corpus root>
 
-A rebuild holds the same passages in other bytes. It is adopted by writing its sha256 in `golden_baseline.json` by
-hand, once every judgment resolves on it and `python -m tests.memarchbench record` changes no rank.
+A rebuild holds the same passages in other bytes. It is adopted with `python -m tests.memarchbench record --snapshot
+<sha256>`, which writes its name with the run, once every judgment resolves on it and no rank changes.
