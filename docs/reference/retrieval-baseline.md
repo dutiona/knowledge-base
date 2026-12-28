@@ -114,10 +114,14 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
 
 - **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that
   rises, or an answer nobody has judged, shows only when it moves one of them.
-- **Two small sets.** The first 24 questions name the terms of the paper they expect, which favours the keyword leg.
-  The hard ones have 4 of each kind, which says nothing of a kind taken alone. A difference of one or two questions
-  between two versions is within what sets of this size can tell apart by chance. Do not read Coverage against the 60%
-  and 80% thresholds of #250: that decision needs questions of every kind, judged by the owner.
+- **Two sets, still small by kind.** The first 24 questions name the terms of the paper they expect, which favours the
+  keyword leg. The 84 hard ones hold 12 to 22 of each kind: enough to see that a kind is found far more or far less
+  often than another, not to tell apart two versions of search on one kind, where a difference of two or three
+  questions is within chance. Do not read Coverage against the 60% and 80% thresholds of #250: that decision needs
+  questions judged by the owner.
+- **A grade of 0 is softer than a grade of 2.** Fresh readers given only passages graded 0 found no full answer among
+  200, and a partial one in about one of twelve. Coverage and Recall count full answers only; nDCG also counts the
+  partial ones, so it moves with that line.
 - **The hard set is one that search often misses, on purpose.** It was kept although two of
   the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
   nothing of a question for which no leg finds a judged passage, until one enters.

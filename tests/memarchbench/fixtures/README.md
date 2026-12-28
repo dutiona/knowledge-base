@@ -98,7 +98,7 @@ questions that search misses, and answered yes. The second tripwire was dropped:
 its passage, it measures the search and not the question. The first one's miss stands. The other two bear on the
 questions themselves: their passages answer them, and the grader does not invent answers.
 
-Every question of both sets is `judged_by: model`: provisional until the owner has judged it.
+Every question of these two sets is `judged_by: model`: provisional until the owner has judged it.
 
 ### The spans
 
@@ -107,6 +107,45 @@ and quoted the shortest stretch that answers; the quote became a span only when 
 character and is at most 600 characters long (2 gave none: the answer is spread over more than that). A second
 model reader was then shown the question, the part and the quote alone, and said whether it answers: for 16 it
 said no. Those judgments keep their grade and have no span; they are listed for the next grading. No grade was changed.
+
+### The 72 of December 2026
+
+They bring the set to 120 questions (q0125 to q0196), by the procedure of the 24 hard ones, in a mix the owner chose:
+18 `paraphrase`, 18 `same_subject` (8 comparisons, 10 that ask what an earlier and a later work did), 10
+`table_or_footnote`, 10 `two_part`, 8 `section_words` and 8 `unanswerable`. `test_the_set_meets_its_floors` holds the
+set to the floors of #716.
+
+1. **The draw.** A new seeded sequence, `random.Random(2501)`, among the passages of at least 400 characters of the
+   public folders, taken folder by folder in proportion to their papers (31, 21, 10 and 10 questions; none for the folder
+   of one paper), without the 2,339 passages that hold a damaged character. It is not the trial's sequence continued.
+   80 draws were used and about 110 skipped: reference lists, figure text, tables of contents, code, and for a question
+   on two papers a drawn passage with no subject in common with the papers drawn beside it.
+2. **Written blind.** As before, by two Claude models, the second seeing the restated fact only. 42 of the 64 written
+   questions shared a rare word with their passage at the first writing and were written again with those words refused,
+   up to four times; one French question kept one such word, which was replaced by hand. None holds 8 words in a row of
+   a stored passage.
+3. **Graded to the end of the pool.** The same two readers, blind, each passage as if alone, the lower grade standing.
+   The pool was made again with each round's grades, since an answer brings its neighbours in, until it held no ungraded
+   passage: 12 rounds, then, for three questions that kept bringing one neighbour a round in papers that are on their
+   subject from end to end, the rest of the document at once. In all 3,138 passages were graded. The two
+   readers gave the same grade 4,035 times of 4,480, were one grade apart 442 times and two apart 3 times.
+4. **What stayed.** A question stays when each passage it was written from is a full answer to its own part for both
+   readers. 8 did not and were replaced by the next draw of their kind and folder: 5 of the 8 `section_words` queries,
+   since a few key words seldom make a passage a full answer; one `same_subject`, one `table_or_footnote`, and one French
+   `paraphrase` that could not be worded without a rare word of its passage. The 8 `unanswerable` ones had every passage
+   graded 0 over three wordings.
+5. **Every grade is written**, a 0 too: 223 full answers, 583 partial ones and 3,338 grades of 0. A line is the only
+   record that a passage was read, which `carry` relies on. The first 48 questions received the 811 grades of 0 that
+   their readers had given; 344 passages of their pools were never graded and have no line.
+6. **Spans.** Of the 223 full answers, 166 have a span, by the method above: 4 had no stretch of 600 characters that
+   answers, and for 53 the second reader said that the quote alone does not answer.
+7. **6 questions are in French**, on French passages, all from the one public folder that holds French text.
+
+**What these grades are worth.** On 8 questions, fresh readers were given 200 passages graded 0 and nothing else.
+Neither gave a 2. One gave a 1 to 24 of them and the other to 31; by the rule of the lower grade, 16 would be a 1. So a
+full answer is not missed, and the line between 0 and 1 is soft: about one grade of 0 in twelve could be a partial
+answer. All 72 are `judged_by: model`. The owner was given 20 of them to judge, with passages of every grade and
+without the models' grades.
 
 ## The query vectors
 
