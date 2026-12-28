@@ -232,7 +232,7 @@ def test_a_concurrent_duplicate_rolls_back_and_a_retry_completes(kb_http, stub_d
 
 # --- the HTTP surface is exactly the approved map ---
 
-_APPROVED = {"search_index", "judge_query", "ingest_text", "ingest_url"}
+_APPROVED = {"search_index", "judge_query", "related_papers", "ingest_text", "ingest_url"}
 
 
 def test_http_serves_exactly_the_approved_tools(kb_http):
@@ -281,6 +281,54 @@ def test_each_hubs_instructions_name_its_real_tools(hub):
     assert quoted <= _names(getattr(server, hub))
     if hub == "network":
         assert quoted == _APPROVED
+
+
+# --- the papers linked to one paper (#790) ---
+
+
+def test_a_session_goes_from_a_search_to_a_papers_links_and_on(kb_http, stub_embedder, stub_document_embedder):
+    from knowledge_base.db import get_connection
+    from knowledge_base.papers import add_relationship, register_paper
+
+    conn = get_connection()
+    cited, citing = "A Generic Library for Digital Topology and Its Uses", "Another Work About Images"
+    add_chunk(conn, "the text of the cited paper", source_uri="corpus:/a/cited.pdf", source_type="pdf")
+    passage = add_chunk(conn, f"quokka [1] Doe. {cited}.", source_uri="corpus:/a/citing.pdf", source_type="pdf")
+    ids = [
+        register_paper(conn, title, ["Doe"], 2020, source_uri=f"corpus:/a/{name}.pdf")["paper_id"]
+        for title, name in ((cited, "cited"), (citing, "citing"))
+    ]
+    add_relationship(conn, ids[1], ids[0], "cites", 1.0, passage)
+    add_relationship(conn, ids[0], ids[1], "similar", 0.7)
+    conn.close()
+    stub_embedder.down = stub_document_embedder.down = 503
+
+    (hit,) = json.loads(_text(_call(kb_http, "search_index", {"query": "quokka", "mode": "fts"})))
+    links = json.loads(_text(_call(kb_http, "related_papers", {"document": hit["source_uri"]})))
+    assert [(paper["title"], paper["passage"]) for paper in links["cites"]] == [(cited, f"quokka [1] Doe. {cited}.")]
+    assert "warning" in links
+
+    onward = json.loads(_text(_call(kb_http, "related_papers", {"document": links["cites"][0]["document"]})))
+    assert [paper["title"] for paper in onward["cited_by"]] == [citing]
+    assert [paper["closeness"] for paper in onward["closest_in_its_folder"]] == [0.7]
+    assert (list(stub_embedder), list(stub_document_embedder)) == ([], [])
+
+
+def test_an_unknown_paper_is_an_error_that_says_what_to_give(kb_http):
+    refused = _call(kb_http, "related_papers", {"document": "/nowhere/marker-51c.pdf"})
+    assert refused["isError"] is True
+    assert "a paper's name is the source_uri of a search result, given as it is" in _text(refused)
+    assert "marker-51c" not in _text(refused)
+
+
+def test_a_close_paper_is_never_said_to_be_more():
+    """The answers to a session may hold any word in a title; what KB itself says may not."""
+    from knowledge_base import links
+
+    (tool,) = (tool for tool in asyncio.run(server.network.list_tools()) if tool.name == "related_papers")
+    said = [tool.description, server.network.instructions, links._NOTE]
+    assert all("close in meaning" in text for text in said)
+    assert not re.search("bridge|build", " ".join([*said, links._NO_CLOSEST, links._NO_SUCH_PAPER]), re.IGNORECASE)
 
 
 # --- no HTTP tool deletes: the vision/browser refusal, and the behaviour it protects ---
@@ -359,6 +407,7 @@ def test_no_http_tool_deletes(
             for mode in ("hybrid", "fts", "vec"):
                 await client.call_tool("search_index", {"query": "quokkas", "mode": mode})
             await client.call_tool("judge_query", {"verdict": "answered", "query": "quokkas"})
+            await client.call_tool("related_papers", {"document": url})
             await client.call_tool("ingest_text", {"name": "notes.md", "content": "edited notes about quokkas"})
             await client.call_tool("ingest_text", {"name": "notes.md", "content": "the original notes about quokkas"})
             await client.call_tool("ingest_url", {"url": url})

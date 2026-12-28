@@ -1,19 +1,19 @@
 # MCP Tools Reference
 
-Complete reference for the knowledge-base MCP tools: 48 tools over stdio, 4 over HTTP.
+Complete reference for the knowledge-base MCP tools: 49 tools over stdio, 5 over HTTP.
 
 ## Surfaces
 
 - **stdio** (`knowledge-base`) serves every tool: the local and maintenance surface. It refuses to start (exit 78)
   while another KB process, the HTTP server included, holds the database's store lock.
-- **HTTP** (`knowledge-base --http`) serves only `search_index`, `judge_query`, `ingest_text` and `ingest_url`, the same tools
+- **HTTP** (`knowledge-base --http`) serves only `search_index`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url`, the same tools
   with the same names and schemas. No HTTP tool takes or writes a server path, configures the server, or removes
   or replaces a document. The server refuses to start while `KNOWLEDGE_BASE_VISION` or `KNOWLEDGE_BASE_BROWSER` is
   on, logs the machine of every call, and refuses a request body over 4 MiB. Search results still name a file
   ingested over stdio, by its place in the corpus folder or by its server path (its `source_uri`): a document name no
   HTTP caller can make KB read.
 
-Every failure of `search_index`, `judge_query`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
+Every failure of `search_index`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
 wrote: a refusal gives its reason, an embedder failure gives its kind (`HTTP 503`, `ConnectError`, for a search `did not
 answer within 10 s`) and never the endpoint, with "retry later" only when a retry can help. A failed ingest stored no text. Over HTTP, any other
 exception reads `Error calling tool '<name>'`; its detail goes only to the server log. Every other tool reports a
@@ -416,6 +416,45 @@ Get relationships for a paper.
 | `direction`     | `str`         | no       | `"both"` | `outgoing`, `incoming`, or `both`                                                                     |
 
 **Returns:** Array of relationship objects.
+
+### related_papers
+
+List the stored papers linked to one paper, by the name search results give it. A lookup of stored
+[links](../usage/relationships-conclusions.md): it embeds nothing and calls no service. Served over HTTP too.
+
+| Parameter  | Type  | Required | Default | Description                                                                                       |
+| ---------- | ----- | -------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `document` | `str` | yes      | --      | The paper's document name: a search result's `source_uri`, or the `document` of a paper listed here |
+
+**Returns:**
+
+```json
+{
+  "paper": { "title": "Cells and Complexes", "year": 2009, "document": "corpus:/topology/a.pdf" },
+  "cites": [
+    { "title": "On Borders", "year": 2002, "document": "corpus:/topology/b.pdf", "passage": "…[4] R. Roe. On Borders. 2002. In…" }
+  ],
+  "cited_by": [],
+  "closest_in_its_folder": [{ "title": "Meshes", "year": 2021, "document": "corpus:/topology/c.pdf", "closeness": 0.79 }],
+  "closest_in_other_folders": [],
+  "not_shown": { "cites": 35 },
+  "note": "..."
+}
+```
+
+- `cites` and `cited_by`: the [citations](../usage/relationships-conclusions.md#citations) between stored papers, newest
+  first. `passage` quotes the citing paper around the cited title, or its DOI, with 150 characters on each side. It is
+  `null` when the link has no evidence, or when that passage left the paper's text or does not hold the whole title or DOI.
+- `closest_in_its_folder` and `closest_in_other_folders`: its [closest papers](../usage/auto-relationships.md), nearest
+  first: papers close in meaning as whole texts, and nothing more.
+- `document` is the name of a paper's primary file, and any name of a paper finds it. It is `null` for a paper without a
+  file, whose links cannot be asked for.
+- A list holds at most 20 papers. `not_shown` says how many were left out of which list, and is absent when none was.
+- `warning` is there when no closest paper is stored: the [pass](../usage/auto-relationships.md#when-it-runs) may not
+  have run yet, or the paper has no usable text.
+
+A name that is no registered paper's is an error. The name is compared with the stored ones as it is: no path is resolved
+or opened, and the error does not repeat it.
 
 ### export_bibtex_tool
 

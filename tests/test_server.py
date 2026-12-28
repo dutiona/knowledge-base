@@ -50,6 +50,7 @@ _PAPER_TOOLS = {
     "get_paper_tool",
     "add_relationship_tool",
     "get_relationships_tool",
+    "related_papers",
     "record_conclusion_tool",
     "get_conclusions_tool",
     "supersede_conclusion_tool",
@@ -793,7 +794,7 @@ def test_no_stdio_tool_reports_a_failure_as_a_result(
             return False
         return isinstance(value, dict) and "error" in value
 
-    assert len(returned) == 48
+    assert len(returned) == 49
     assert sorted(name for name, text in returned.items() if text is not None and _is_error_object(text)) == []
 
 

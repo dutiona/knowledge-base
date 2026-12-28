@@ -630,7 +630,7 @@ def test_a_name_that_is_no_paper_is_refused_without_repeating_it(conn, monkeypat
     monkeypatch.setenv("KNOWLEDGE_BASE_CORPUS_ROOT", str(tmp_path))
     add_chunk(conn, "a stored page that is no paper", source_uri="/page.md", source_type="markdown")
     conn.commit()
-    with pytest.raises(NotFoundError, match="no paper is stored under this name") as refused:
+    with pytest.raises(NotFoundError, match="no registered paper has this document name") as refused:
         links_of(conn, name)
     assert str(tmp_path) not in str(refused.value)
     assert not name or name not in str(refused.value)
