@@ -58,6 +58,7 @@ def test_a_full_answer_follows_its_span_into_the_passage_that_holds_it(tmp_path)
 
     (judgment,) = followed.questions[0].judgments
     assert (judgment.content_hash, judgment.relevance) == (hash_of(half), 2)
+    assert judgment.span is not None
     assert half[judgment.span[0] : judgment.span[1]].split() == ANSWER.split()  # white space aside
     assert followed.counts["by span"] == 1 and followed.to_grade == {}
 
@@ -120,6 +121,7 @@ def test_two_judgments_that_reach_one_passage_keep_the_higher_grade_and_its_span
 
     (judgment,) = followed.questions[0].judgments
     assert (judgment.content_hash, judgment.relevance) == (hash_of(merged), 2)
+    assert judgment.span is not None
     assert merged[judgment.span[0] : judgment.span[1]] == ANSWER
 
 
@@ -280,6 +282,7 @@ def test_what_is_to_grade_is_batched_first_and_written_once_every_answer_is_in(t
     text, said = carry.run(
         old, new, questions, NO_POOL, folder, answers=[[first, _answers(tmp_path, "other-batch")], [second]]
     )
+    assert text is not None
     (question,) = golden.load_questions(_written(tmp_path, text))
     assert [(j.content_hash, j.relevance) for j in question.judgments] == [(hash_of(read_again), 0)]
     assert (folder / "for-owner.md").read_text() == f"q1 {hash_of(read_again)} part 1: the readers say 0 and 2\n"

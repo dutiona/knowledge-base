@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 
 import tempfile
@@ -26,9 +27,9 @@ BEGIN, END = "<!-- golden:begin -->\n", "<!-- golden:end -->\n"
 GOLDEN = Path.home() / ".local" / "share" / "knowledge-base" / "golden"
 
 
-def _snapshot(sha256: str | None = None):
-    """The sha256 of the snapshot named, the recorded one by default, and an in-memory copy of it."""
-    sha256 = sha256 or json.loads(replay.BASELINE.read_text())["snapshot_sha256"]
+def _snapshot(named: str | None = None) -> tuple[str, sqlite3.Connection]:
+    """The sha256 of the snapshot *named*, the recorded one by default, and an in-memory copy of it."""
+    sha256: str = named or json.loads(replay.BASELINE.read_text())["snapshot_sha256"]
     path = replay.snapshot_path(sha256)
     if not path.exists():
         raise SystemExit(replay.NO_SNAPSHOT)
