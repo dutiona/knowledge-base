@@ -11,7 +11,7 @@ The block below is generated: `python -m tests.memarchbench record` rewrites it,
 the recorded run.
 
 <!-- golden:begin -->
-Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.6.
+Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.9.
 
 **0 of 48 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
@@ -46,8 +46,8 @@ No judged passage in the first 20 of any leg: q0101, q0103, q0108.
 
 ## What the numbers mean
 
-A question has one or several *parts*, each a fact its answer needs; a judged passage gives one part fully (grade 2) or
-in part (grade 1). Every search asks for 20 results.
+A question has one or several *parts*, each a fact its answer needs, and records how many; a judged passage gives one
+part fully (grade 2) or in part (grade 1). Every search asks for 20 results.
 
 - **Coverage@k**: the share of questions for which every part has a grade-2 passage in the first *k* results.
 - **Recall@k**: the share of a question's parts that have one, averaged over the questions.

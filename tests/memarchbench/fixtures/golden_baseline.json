@@ -1,5 +1,5 @@
 {
- "recorded_on": {"machine": "arm64", "sqlite": "3.53.1", "sqlite_vec": "v0.1.6"},
+ "recorded_on": {"machine": "arm64", "sqlite": "3.53.1", "sqlite_vec": "v0.1.9"},
  "runs": {
   "corpus/fts": {
    "q0001": {"1bc871d104db6ccf": 3, "3f62b6ad132772be": 4, "7105fd750160bb91": 1, "957514c5f3fb1968": 5, "96eb559526ed3d45": 6, "b6624fe7b71b1e96": 11, "cedbe84867d3183b": 9, "d51d24149d662984": 8, "d80238c9d221109d": 13, "f598a4922a107b5d": 2},

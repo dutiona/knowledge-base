@@ -20,23 +20,24 @@ class Score:
 
 def missed(question: golden.Question) -> bool:
     """Whether a part of *question* has no passage that answers it fully: such a question is never covered."""
-    parts = {judgment.part for judgment in question.judgments}
-    return not parts or parts != {judgment.part for judgment in question.judgments if judgment.relevance == 2}
+    full = {judgment.part for judgment in question.judgments if judgment.relevance == 2}
+    return full != set(range(1, question.parts + 1))
 
 
 def score(question: golden.Question, ranks: dict[str, int]) -> Score:
     """*question*'s scores for the *ranks* of its judged passages (a passage not found has no rank)."""
-    parts = sorted({judgment.part for judgment in question.judgments})
-    full = {judgment.content_hash: judgment.part for judgment in question.judgments if judgment.relevance == 2}
+    full = [(judgment.content_hash, judgment.part) for judgment in question.judgments if judgment.relevance == 2]
     coverage, recall = {}, {}
     for k in CUTS:
-        found = {part for content_hash, part in full.items() if ranks.get(content_hash, math.inf) <= k}
-        recall[k] = len(found) / len(parts) if parts else 0.0
-        coverage[k] = float(bool(parts) and len(found) == len(parts))  # a part no passage answers is never found
-    grades = {judgment.content_hash: judgment.relevance for judgment in question.judgments}
+        found = {part for content_hash, part in full if ranks.get(content_hash, math.inf) <= k}
+        recall[k] = len(found) / question.parts
+        coverage[k] = float(len(found) == question.parts)  # a part no passage answers is never found
+    grades: dict[str, int] = {}  # a passage judged for two parts counts once, with the higher grade
+    for judgment in question.judgments:
+        grades[judgment.content_hash] = max(judgment.relevance, grades.get(judgment.content_hash, 0))
     dcg = sum((2**grade - 1) / math.log2(ranks[h] + 1) for h, grade in grades.items() if ranks.get(h, math.inf) <= 10)
     ideal = sum((2**grade - 1) / math.log2(i + 2) for i, grade in enumerate(sorted(grades.values(), reverse=True)[:10]))
-    first = min((ranks[h] for h in full if h in ranks), default=None)
+    first = min((ranks[h] for h, _part in full if h in ranks), default=None)
     return Score(coverage, recall, dcg / ideal if ideal else 0.0, 1 / first if first else 0.0)
 
 

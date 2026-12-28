@@ -9,11 +9,41 @@ from tests.memarchbench import golden, scores
 A, B, C = "a" * 16, "b" * 16, "c" * 16
 
 
-def _question(*judgments: tuple[str, int, int], category: str = "paraphrase") -> golden.Question:
+def _question(*judgments: tuple[str, int, int], category: str = "paraphrase", parts: int = 0) -> golden.Question:
+    """A question of *parts* parts; by default as many as its judgments name, one when it has none."""
     made = tuple(
         golden.Judgment("agent-memory/a.pdf", content_hash, grade, part) for content_hash, grade, part in judgments
     )
-    return golden.Question("q1", "a question", "multi_hop", category, "model", made)
+    parts = parts or max((part for _hash, _grade, part in judgments), default=1)
+    return golden.Question("q1", "a question", "multi_hop", category, "model", made, parts)
+
+
+def test_a_part_without_any_judgment_is_still_a_part():
+    """The second part lost its judgments: the question is not covered, and half of it is recalled."""
+    question = _question((A, 2, 1), parts=2)
+    score = scores.score(question, {A: 1})
+
+    assert scores.missed(question)
+    assert score.coverage == {5: 0.0, 10: 0.0, 20: 0.0}
+    assert score.recall == {5: 0.5, 10: 0.5, 20: 0.5}
+
+
+def test_a_passage_that_answers_both_parts_covers_both():
+    question = _question((A, 2, 1), (A, 2, 2))
+    score = scores.score(question, {A: 3})
+
+    assert not scores.missed(question)
+    assert (score.coverage[5], score.recall[5], score.mrr) == (1.0, 1.0, pytest.approx(1 / 3))
+    assert score.ndcg10 == pytest.approx((3 / 2) / 3)  # one passage of grade 2 at rank 3; the ideal has it once, first
+
+
+def test_a_passage_with_two_grades_counts_once_with_the_higher_one():
+    """A at rank 1 is 2 for part 1 and 1 for part 2; B at rank 2 is 2 for part 2."""
+    question = _question((A, 2, 1), (A, 1, 2), (B, 2, 2))
+    score = scores.score(question, {A: 1, B: 2})
+
+    assert score.coverage[5] == 1.0
+    assert score.ndcg10 == pytest.approx(1.0)  # two passages of grade 2 in the two first ranks: the ideal order
 
 
 def test_a_two_part_question_by_hand():

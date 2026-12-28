@@ -105,6 +105,23 @@ def _judged(conn: sqlite3.Connection, questions: list[golden.Question]) -> dict[
     return ids
 
 
+def span_faults(conn: sqlite3.Connection, questions: list[golden.Question]) -> list[str]:
+    """One line for each span that ends beyond its passage's stored text: the loader, with no store, cannot tell."""
+    faults = []
+    for question in questions:
+        for judgment in question.judgments:
+            if judgment.span is None:
+                continue
+            row = conn.execute("SELECT length(content) FROM chunks WHERE content_hash = ?", (judgment.content_hash,))
+            length = (row.fetchone() or (0,))[0]
+            if judgment.span[1] > length:
+                faults.append(
+                    f"{question.id}: the span of {judgment.content_hash} ends at {judgment.span[1]}, beyond its passage"
+                    f" of {length} characters"
+                )
+    return faults
+
+
 def run(conn: sqlite3.Connection, questions: list[golden.Question], vectors: Vectors) -> dict:
     """The rank of every judged passage of grade 1 or 2 in the first ``TOP_K``, per run and scored question."""
     scored = [question for question in questions if question.scored]
