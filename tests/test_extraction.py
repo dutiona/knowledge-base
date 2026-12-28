@@ -424,28 +424,21 @@ def _found(methods, metrics):
     }
 
 
-def _single_pass_run(conn, paper_id, methods, metrics=()):
-    text = " ".join([*methods, "WMT", *(str(m["value"]) for m in metrics)])
-    with patch("knowledge_base.extraction._llm_call", return_value=json.dumps(_found(methods, metrics))):
-        _extract_single_pass(conn, paper_id, [{"id": None, "content": text}])
-
-
-def _map_reduce_run(conn, paper_id, methods, metrics=()):
+def _store_run(conn, paper_id, methods, metrics=()):
     _store_resolved(conn, paper_id, [_found(methods, metrics)], {"groups": []})
 
 
-@pytest.mark.parametrize("extract", [_single_pass_run, _map_reduce_run])
-def test_an_extraction_run_again_keeps_what_the_user_recorded(tmp_path, extract):
+def test_an_extraction_run_again_keeps_what_the_user_recorded(tmp_path):
     """Only what an extraction stored is replaced (#321)."""
     conn = _setup(tmp_path)
     p = register_paper(conn, "Test")["paper_id"]
-    extract(conn, p, {"Gone": "found", "Edited": "found", "Again": "found"}, [{"metric": "F1", "value": 0.5}])
+    _store_run(conn, p, {"Gone": "found", "Edited": "found", "Again": "found"}, [{"metric": "F1", "value": 0.5}])
     record_method(conn, "Edited", p, "the user's words")
     record_method(conn, "Added", p, "the user's own")
     record_dataset(conn, "Own set", p, "the user's own")
     record_metric(conn, "BLEU", 28.4, p)
 
-    extract(conn, p, {"Edited": "found again", "Again": "found again"}, [{"metric": "F1", "value": 0.6}])
+    _store_run(conn, p, {"Edited": "found again", "Again": "found again"}, [{"metric": "F1", "value": 0.6}])
 
     assert {m["name"]: (m["description"], m["source"]) for m in get_methods(conn, p)} == {
         "Edited": ("the user's words", "user"),
@@ -460,16 +453,38 @@ def test_an_extraction_run_again_keeps_what_the_user_recorded(tmp_path, extract)
     assert {e["canonical_name"] for e in get_entities(conn, p)} == {"Edited", "Again", "WMT"}
 
 
+@pytest.mark.parametrize("kind", ["methods", "datasets"])
+@pytest.mark.parametrize(("second", "kept"), [(None, "first"), ("second", "second")])
+def test_a_name_the_single_pass_finds_twice_is_one_finding(tmp_path, kind, second, kept):
+    """It is counted once, and its two rows say the same: the last description the model gave (#213)."""
+    conn = _setup(tmp_path)
+    p = register_paper(conn, "Test")["paper_id"]
+    answer = json.dumps({kind: [{"name": "GLUE", "description": "first"}, {"name": "GLUE", "description": second}]})
+    with patch("knowledge_base.extraction._llm_call", return_value=answer):
+        result = _extract_single_pass(conn, p, [{"id": None, "content": "GLUE"}])
+
+    assert result == {
+        "paper_id": p,
+        "methods_added": int(kind == "methods"),
+        "datasets_added": int(kind == "datasets"),
+        "metrics_added": 0,
+        "ungrounded_dropped": 0,
+    }
+    (row,) = (get_methods if kind == "methods" else get_datasets)(conn, p)
+    (entity,) = get_entities(conn, p)
+    assert (row["description"], entity["description"]) == (kept, kept)
+
+
 def test_a_metric_the_user_recorded_keeps_its_extracted_method_and_dataset(tmp_path):
     """The metric refers to rows of an earlier extraction, which the next one may not find again (#321)."""
     conn = _setup(tmp_path)
     p = register_paper(conn, "Test")["paper_id"]
-    _map_reduce_run(conn, p, {"Gone": "found"})
+    _store_run(conn, p, {"Gone": "found"})
     other = register_paper(conn, "Other")["paper_id"]
     method, dataset = get_methods(conn, p)[0]["id"], get_datasets(conn, p)[0]["id"]
     record_metric(conn, "BLEU", 28.4, other, method_id=method, dataset_id=dataset)
 
-    _map_reduce_run(conn, p, {"New": "found"})
+    _store_run(conn, p, {"New": "found"})
 
     (metric,) = get_metrics(conn, other)
     assert (metric["method_name"], metric["dataset_name"]) == ("Gone", "WMT")
@@ -1004,43 +1019,6 @@ def test_store_resolved_rollback_on_error(tmp_path):
 
     datasets = get_datasets(conn, p)
     assert len([d for d in datasets if d["name"] == "DatasetA"]) == 0
-
-
-def test_extract_single_pass_rollback_on_error(tmp_path):
-    """Verify _extract_single_pass rolls back all writes when an exception occurs mid-transaction."""
-    conn = _setup(tmp_path)
-    md = tmp_path / "doc.md"
-    md.write_text("# Test\nSome content")
-    with fake_embedding_provider():
-        ingest_file(conn, md)
-    p = register_paper(conn, "Test Paper", source_uri=str(md.resolve()))["paper_id"]
-
-    record_method(conn, "PreExisting", p, "should survive", source="llm_extraction")
-
-    chunks = [{"id": 1, "content": "NewMethod has an Acc of 0.95"}]
-
-    llm_response = json.dumps(
-        {
-            "methods": [{"name": "NewMethod", "description": "desc"}],
-            "datasets": [],
-            "metrics": [{"metric": "Acc", "value": "0.95", "method": "NewMethod"}],
-        }
-    )
-
-    with (
-        patch("knowledge_base.extraction._llm_call", return_value=llm_response),
-        patch(
-            "knowledge_base.extraction.record_metric",
-            side_effect=RuntimeError("simulated failure"),
-        ),
-        pytest.raises(RuntimeError, match="simulated failure"),
-    ):
-        _extract_single_pass(conn, p, chunks)
-
-    methods = get_methods(conn, p)
-    method_names = [m["name"] for m in methods]
-    assert "NewMethod" not in method_names
-    assert "PreExisting" in method_names
 
 
 # --- Null-safety: LLM returning None for fields (issue #49) ---

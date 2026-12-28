@@ -871,111 +871,14 @@ def _extract_single_pass(conn: sqlite3.Connection, paper_id: int, chunks: list[d
     except (json.JSONDecodeError, ValueError) as e:
         raise ExtractionError(str(e), raw=raw) from e
 
-    try:
-        _clear_previous_extraction(conn, paper_id)
-
-        # Use first chunk_id for entity mention provenance
-        first_chunk_id = chunks[0]["id"] if chunks else None
-
-        method_map = {}
-        methods_added = 0
-        for m in extracted.get("methods") or []:
-            name = (m.get("name") or "").strip()
-            if name:
-                result = record_method(
-                    conn,
-                    name,
-                    paper_id,
-                    m.get("description"),
-                    first_chunk_id,
-                    commit=False,
-                    source="llm_extraction",
-                )
-                method_map[name] = result["method_id"]
-                methods_added += 1
-                # Populate entities table for get_entities_tool consistency
-                conn.execute(
-                    "INSERT OR IGNORE INTO entities (canonical_name, entity_type, paper_id, description, source)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (name, "method", paper_id, m.get("description"), "llm_extraction"),
-                )
-                if first_chunk_id:
-                    eid = conn.execute(
-                        "SELECT id FROM entities WHERE canonical_name = ? AND entity_type = 'method' AND paper_id = ?",
-                        (name, paper_id),
-                    ).fetchone()["id"]
-                    conn.execute(
-                        "INSERT OR IGNORE INTO entity_mentions (entity_id, surface_form, chunk_id) VALUES (?, ?, ?)",
-                        (eid, name, first_chunk_id),
-                    )
-
-        dataset_map = {}
-        datasets_added = 0
-        for d in extracted.get("datasets") or []:
-            name = (d.get("name") or "").strip()
-            if name:
-                result = record_dataset(
-                    conn,
-                    name,
-                    paper_id,
-                    d.get("description"),
-                    first_chunk_id,
-                    commit=False,
-                    source="llm_extraction",
-                )
-                dataset_map[name] = result["dataset_id"]
-                datasets_added += 1
-                conn.execute(
-                    "INSERT OR IGNORE INTO entities (canonical_name, entity_type, paper_id, description, source)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (name, "dataset", paper_id, d.get("description"), "llm_extraction"),
-                )
-                if first_chunk_id:
-                    eid = conn.execute(
-                        "SELECT id FROM entities WHERE canonical_name = ? AND entity_type = 'dataset' AND paper_id = ?",
-                        (name, paper_id),
-                    ).fetchone()["id"]
-                    conn.execute(
-                        "INSERT OR IGNORE INTO entity_mentions (entity_id, surface_form, chunk_id) VALUES (?, ?, ?)",
-                        (eid, name, first_chunk_id),
-                    )
-
-        metrics_added = 0
-        for met in extracted.get("metrics") or []:
-            metric_name = (met.get("metric") or "").strip()
-            value = met.get("value")
-            if metric_name and value is not None:
-                try:
-                    value = float(value)
-                except (ValueError, TypeError):
-                    continue
-                method_id = method_map.get(met.get("method") or "")
-                dataset_id = dataset_map.get(met.get("dataset") or "")
-                record_metric(
-                    conn,
-                    metric_name,
-                    value,
-                    paper_id,
-                    method_id=method_id,
-                    dataset_id=dataset_id,
-                    unit=met.get("unit"),
-                    chunk_id=first_chunk_id,
-                    commit=False,
-                    source="llm_extraction",
-                )
-                metrics_added += 1
-
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    return {
-        "paper_id": paper_id,
-        "methods_added": methods_added,
-        "datasets_added": datasets_added,
-        "metrics_added": metrics_added,
-        "ungrounded_dropped": extracted["ungrounded"],
-    }
+    # One text, several chunks: the first one stands for all of them.
+    first_chunk_id = chunks[0]["id"] if chunks else None
+    for key in ("methods", "datasets", "metrics"):
+        for item in extracted[key]:
+            item["chunk_id"] = first_chunk_id
+    result = _store_resolved(conn, paper_id, [extracted], {"groups": []})
+    del result["entities_resolved"]
+    return {"paper_id": paper_id, **result, "ungrounded_dropped": extracted["ungrounded"]}
 
 
 def _extract_map_reduce(
