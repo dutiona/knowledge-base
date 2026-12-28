@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from knowledge_base.db import (
+    RELATIONSHIP_TYPES,
     _bootstrap_embed_spaces,
     _migrate_extraction_source,
     _migrate_normalize_source_uri,
@@ -1833,3 +1834,42 @@ def test_bind_records_the_key_file_source_never_its_path(tmp_path, monkeypatch, 
     for secret in (key, str(key_file)):
         assert secret not in caplog.text
         assert not any(secret in value for value in config.values())
+
+
+# ---------------------------------------------------------------------------
+# What links between papers store (#105, #181)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def two_papers(tmp_path):
+    conn = get_connection(tmp_path / "links.db")
+    init_schema(conn)
+    conn.execute("INSERT INTO papers (title) VALUES ('A'), ('B')")
+    conn.commit()
+    yield conn
+    conn.close()
+
+
+def test_a_similar_link_is_accepted(two_papers):
+    assert "similar" in RELATIONSHIP_TYPES
+    two_papers.execute(
+        "INSERT INTO relationships (source_paper_id, target_paper_id, relation_type) VALUES (1, 2, 'similar')"
+    )
+    assert two_papers.execute("SELECT relation_type FROM relationships").fetchone()[0] == "similar"
+
+
+def test_a_links_job_is_accepted_and_survives_another_start(two_papers):
+    two_papers.execute("INSERT INTO jobs (paper_id, job_type) VALUES (1, 'auto_relate')")
+    two_papers.commit()
+    init_schema(two_papers)
+    assert [row["job_type"] for row in two_papers.execute("SELECT job_type FROM jobs")] == ["auto_relate"]
+
+
+def test_the_jobs_index_exists(two_papers):
+    query = "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_jobs_status_created'"
+    assert two_papers.execute(query).fetchone()
+
+
+def test_a_new_store_holds_no_setting_of_the_old_scan(two_papers):
+    assert two_papers.execute("SELECT key FROM config WHERE key LIKE 'auto_relate%'").fetchall() == []

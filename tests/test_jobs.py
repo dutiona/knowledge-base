@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from knowledge_base import links
-from knowledge_base.db import get_connection, init_schema
+from knowledge_base.db import get_connection, init_schema, insert_chunk_vec
 from knowledge_base.jobs import (
     _JobWorker,
     get_job,
@@ -20,6 +20,7 @@ from knowledge_base.jobs import (
 )
 from knowledge_base.papers import register_paper
 from tests.conftest import add_chunk
+from tests.declared_env import TEST_EMBED_DIM
 
 
 def _setup(tmp_path):
@@ -494,6 +495,23 @@ def test_one_pass_answers_the_links_jobs_that_waited_when_it_began(tmp_path):
     # The pass may have read before these were asked, the one for a paper whose job it answers included.
     assert _statuses(conn, later) == ["pending"] * 2
     assert _links(conn) == 3
+
+
+def test_the_links_job_makes_both_kinds_of_link(tmp_path):
+    conn, _ = _setup(tmp_path)
+    _, citing = _papers_that_cite(conn, 2)
+    for (chunk_id,) in conn.execute("SELECT id FROM chunks").fetchall():
+        insert_chunk_vec(conn, chunk_id, [0.1] * TEST_EMBED_DIM)
+    job = submit_job(conn, citing, "auto_relate")
+    _JobWorker()._tick(conn)
+    assert json.loads(_stored(conn, job)["result"]) == {
+        "citations": 1,
+        "citations_added": 1,
+        "citations_unsupported": 0,
+        "closest_links": 2,
+    }
+    kinds = conn.execute("SELECT relation_type, COUNT(*) FROM relationships GROUP BY 1 ORDER BY 1").fetchall()
+    assert [tuple(row) for row in kinds] == [("cites", 1), ("similar", 2)]
 
 
 def test_a_failed_pass_answers_no_other_job(tmp_path):

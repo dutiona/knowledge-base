@@ -1162,8 +1162,6 @@ def _seed_default_config(conn: sqlite3.Connection) -> tuple[int, EmbedSettings |
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('llm_provider', 'ollama')")
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('llm_model', 'qwen3.5:27b')")
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('prediction_error_threshold', '0.025')")
-    conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('auto_relate_propose_threshold', '0.82')")
-    conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('auto_relate_accept_threshold', '0.95')")
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('chunk_strategy', 'mechanical')")
 
     dim_row = conn.execute("SELECT value FROM config WHERE key = 'embed_dim'").fetchone()

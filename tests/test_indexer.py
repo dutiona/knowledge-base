@@ -292,7 +292,7 @@ def test_cmd_reingest(mock_worker, tmp_path):
 @pytest.mark.usefixtures("stub_document_embedder")
 @patch("knowledge_base.indexer._drain_jobs", return_value=[])
 @patch("knowledge_base.jobs._ensure_worker_running")
-def test_cmd_reingest_auto_relate(mock_drain, mock_worker, tmp_path):
+def test_cmd_reingest_queues_one_links_pass(mock_drain, mock_worker, tmp_path):
     conn, db_path = _setup(tmp_path)
 
     md_file = tmp_path / "doc.md"
@@ -317,7 +317,7 @@ def test_cmd_reingest_auto_relate(mock_drain, mock_worker, tmp_path):
 
     conn = get_connection(db_path)
     jobs = conn.execute("SELECT * FROM jobs WHERE job_type = 'auto_relate'").fetchall()
-    assert len(jobs) >= 1
+    assert len(jobs) == 1
     assert jobs[0]["paper_id"] == pid
 
 
@@ -328,7 +328,7 @@ def test_reingest_exits_non_zero_when_a_job_it_waited_for_failed(tmp_path, capsy
     conn = get_connection(db)
     register_paper(conn, "Doc", source_uri=doc.resolve().as_posix())
     conn.close()
-    with fake_embedding_provider(), patch("knowledge_base.auto_relate.auto_relate", side_effect=RuntimeError("boom")):
+    with fake_embedding_provider(), patch("knowledge_base.links.link_papers", side_effect=RuntimeError("boom")):
         assert _exit_of(["--db", str(db), "--quiet", "reingest", str(doc)]) == 1
     assert "boom" in capsys.readouterr().err
 
@@ -1277,14 +1277,19 @@ def _citations(db) -> int:
         conn.close()
 
 
-def test_link_papers_makes_the_citations_and_needs_no_embedder(tmp_path, capsys, monkeypatch):
+def test_link_papers_makes_the_links_and_needs_no_embedder(tmp_path, capsys, monkeypatch):
     db, _ = _corpus(tmp_path)
     for name in ("PROVIDER", "MODEL", "DIM", "URL"):
         monkeypatch.delenv(f"KNOWLEDGE_BASE_EMBED_{name}", raising=False)
 
     assert _exit_of(["--db", str(db), "link-papers"]) == 0
 
-    assert json.loads(capsys.readouterr().out) == {"citations": 1, "citations_added": 1, "citations_unsupported": 0}
+    assert json.loads(capsys.readouterr().out) == {
+        "citations": 1,
+        "citations_added": 1,
+        "citations_unsupported": 0,
+        "closest_links": 2,
+    }
     assert _citations(db) == 1
 
 

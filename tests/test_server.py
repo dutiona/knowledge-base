@@ -569,7 +569,7 @@ def test_the_lock_outlives_a_running_job(served, monkeypatch, token_file, transp
         release.wait(30)
         return {}
 
-    monkeypatch.setattr("knowledge_base.auto_relate.auto_relate", _blocking_job)
+    monkeypatch.setattr("knowledge_base.links.link_papers", _blocking_job)
 
     def _submit():
         conn = get_connection(_db())

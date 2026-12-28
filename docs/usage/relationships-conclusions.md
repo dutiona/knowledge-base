@@ -13,9 +13,9 @@ Eight typed edges connect papers:
 | `compares`    | Evaluates against the target paper's approach       |
 | `applies`     | Uses the target paper's method in a new domain      |
 | `implements`  | Provides an implementation of the target paper      |
-| `similar`     | Content similarity via embeddings (auto-discovered) |
+| `similar`     | Close in meaning as a whole ([made by the store](auto-relationships.md)) |
 
-`cites` links are found in the papers' text, and can be added by hand too. The other types but `similar` are manually assigned. `similar` is auto-discovered via chunk embedding cosine similarity, off by default -- see [Auto-Relationship Discovery](auto-relationships.md) for details.
+`cites` links are found in the papers' text, and can be added by hand too. `similar` links go from a paper to its [closest papers](auto-relationships.md), and each pass makes them anew. The other types are added by hand.
 
 ## Citations
 
@@ -24,18 +24,19 @@ The store finds which of its papers cite which, from their stored text, with no 
 When it runs, for all registered papers at once:
 
 - after `register_paper_tool` with a `source_uri`, and after an `ingest` or a `reingest` of a paper's file, as a background job; the `ingest` and `reingest` commands wait for it;
-- when you run `knowledge-base-ingest link-papers`, with the server stopped. Do so after registering many papers with `skip_auto_relate`, or after `correct-papers`.
+- when you run `knowledge-base-ingest link-papers`, with the server stopped. Do so after registering many papers with `skip_links`, or after `correct-papers`.
 
 ```console
 $ knowledge-base-ingest link-papers
 {
   "citations": 529,
   "citations_added": 12,
-  "citations_unsupported": 0
+  "citations_unsupported": 0,
+  "closest_links": 2075
 }
 ```
 
-It reads the text first, a few seconds for some hundred papers, and holds no lock meanwhile; the writing takes a fraction of a second.
+The same pass makes the closest papers. It reads first, and holds no lock meanwhile; the writing takes a fraction of a second.
 
 The rule:
 
@@ -45,7 +46,9 @@ The rule:
 
 **What it misses:** a reference whose title is printed otherwise than the store has it, such as a preprint's earlier title or an abbreviation. How many it misses has not been counted.
 
-**Nothing is deleted.** The store does not record whether a person or the pass made a link, so the pass only adds. `citations_unsupported` counts the stored citations that the text does not show today: those that a person added for another reason, and those that a corrected title or a new text no longer supports. No tool removes a link; with the server stopped, SQL does: `DELETE FROM relationships WHERE id = ...`, the id being the one `get_relationships_tool` gives.
+**What it can get wrong:** a title that stands whole inside another work's title counts as named, and so does a DOI that goes on after a hyphen or another sign, as `10.1000/abc` in `10.1000/abc-2`. Readers who saw only the passage and the cited work found no wrong citation among the last 40 and 52 they read.
+
+**No citation is deleted.** The store does not record whether a person or the pass made a link, so for citations the pass only adds. `citations_unsupported` counts the stored citations that the text does not show today: those that a person added for another reason, and those that a corrected title or a new text no longer supports. No tool removes a citation; with the server stopped, SQL does: `DELETE FROM relationships WHERE id = ...`, the id being the one `get_relationships_tool` gives.
 
 A link that is there keeps its confidence. Its evidence changes only when it has none, or when that passage has left the paper's current text.
 

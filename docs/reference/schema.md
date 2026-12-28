@@ -268,14 +268,13 @@ Populated on first run with the `KNOWLEDGE_BASE_EMBED_*` declaration (`embed_pro
 `embed_base_url`, and the key source in `embed_api_key`), never with defaults, and checked against it at every start; and
 with these defaults:
 
-| Key                             | Default Value |
-| ------------------------------- | ------------- |
-| `llm_provider`                  | `ollama`      |
-| `llm_model`                     | `qwen3.5:27b` |
-| `auto_relate_propose_threshold` | `0.82`        |
-| `auto_relate_accept_threshold`  | `0.95`        |
+| Key            | Default Value |
+| -------------- | ------------- |
+| `llm_provider` | `ollama`      |
+| `llm_model`    | `qwen3.5:27b` |
 
-`auto_relate_enabled` has no row by default, which means off.
+A store from before #181 also holds `auto_relate_propose_threshold` and `auto_relate_accept_threshold`, which nothing
+reads.
 
 Additional keys set via configure tools: `llm_base_url`, `llm_api_key`, `vision_model`, `vision_base_url`, `omniparser_path`, `omniparser_server_url`, `browser_mode`, `browser_endpoint`, `browser_venv`.
 

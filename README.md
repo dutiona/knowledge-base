@@ -13,7 +13,7 @@ Part of a [four-layer cognitive architecture](https://dutiona.github.io/papers/m
 - **Map-reduce for long documents** — structured extraction handles documents of any size by splitting into chunks, extracting per-chunk, then merging with entity resolution
 - **Multi-space embeddings** — maintain multiple embedding spaces simultaneously, compare retrieval quality, promote/deprecate spaces without data loss
 - **Dual chunking** — 8K + 32K chunk strategies for fine-grained and broad-context retrieval
-- **Auto-relationship discovery** — similarity-based detection of cross-paper connections (off by default)
+- **Links between papers** — who cites whom, and each paper's closest papers, made by the store itself
 - **Keyword intent extraction** — pre-filter search queries for better precision
 - **Ingestion session tracking** — co-occurrence signals for retrieval ranking
 - **Configurable LLM backend** — use Ollama natively or any OpenAI-compatible endpoint (e.g. LM Studio, vLLM)
@@ -501,7 +501,7 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | `search_index`       | Hybrid search (FTS5 + vector + stage-2 reranking), returns ranked chunks       |
 | `judge_query`        | Record the user's one-word verdict on a search                                 |
 | `status`             | Database statistics (chunks, papers, methods, datasets, metrics, embed config) |
-| `scan_relationships` | Discover relationships across papers via embedding similarity                  |
+| `scan_relationships` | Make the links between papers again: citations and closest papers               |
 | `co_occurrence`      | Find papers that co-occur in ingestion sessions                                |
 
 ### Papers (9)

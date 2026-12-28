@@ -72,7 +72,7 @@ Source lives in `src/knowledge_base/`. Each module owns its domain:
 - `extraction.py` — LLM extraction using map-reduce for long documents
 - `vision.py` — figure extraction from PDF pages using vision models
 - `papers.py` — paper metadata, typed relationships (8 types), BibTeX export
-- `links.py` — citations between stored papers, found in their text
+- `links.py` — links between stored papers: citations in their text, closest papers by their vectors
 - `conclusions.py` — evidence-chained claims with supersession tracking
 - `embed_swap.py` — atomic embedding model replacement (staging table pattern)
 - `jobs.py` — background job queue, singleton daemon thread

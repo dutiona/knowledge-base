@@ -23,7 +23,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from knowledge_base.exceptions import NotFoundError, ValidationError
-from knowledge_base.papers import register_paper
+from knowledge_base.papers import add_relationship, register_paper
 from knowledge_base.routes.ingestion import (
     configure_browser_tool,
     configure_chunking,
@@ -152,7 +152,7 @@ def test_reingest_happy_path_passthrough_no_affected_papers(kb_conn, tmp_path):
             "knowledge_base.routes.ingestion.reingest_file",
             return_value=domain_result,
         ),
-        patch("knowledge_base.jobs.submit_job") as mock_submit,
+        patch("knowledge_base.links.submit_job") as mock_submit,
     ):
         result = json.loads(reingest(str(f)))
 
@@ -169,7 +169,7 @@ def test_reingest_maps_knowledgebase_error_to_a_tool_error(kb_conn, tmp_path):
     with (
         patch("knowledge_base.routes.ingestion._get_conn", return_value=kb_conn),
         patch("knowledge_base.routes.ingestion.reingest_file", side_effect=exc),
-        patch("knowledge_base.jobs.submit_job") as mock_submit,
+        patch("knowledge_base.links.submit_job") as mock_submit,
         pytest.raises(ToolError, match=re.escape(str(exc))),
     ):
         reingest(str(f))
@@ -177,83 +177,25 @@ def test_reingest_maps_knowledgebase_error_to_a_tool_error(kb_conn, tmp_path):
     mock_submit.assert_not_called()
 
 
-def test_reingest_invalidates_similar_relationships_and_submits_jobs(kb_conn, tmp_path):
-    """After a successful reingest of a file matching a paper_paths row, the
-    wrapper DELETEs 'similar' relationships for affected papers and submits an
-    auto_relate job per affected paper."""
+def test_reingest_queues_one_links_pass_and_deletes_no_link(kb_conn, tmp_path):
+    """The pass replaces the links; until it has run, those of before stand."""
     f = tmp_path / "paper.pdf"
     f.write_text("")
-    source_uri = f.resolve().as_posix()  # wrapper uses p.as_posix() on resolved path
-
-    # Four papers. paper 1 is linked to the file (affected); paper 2 is its
-    # 'similar' target. papers 3 & 4 are UNAFFECTED — their 'similar' edge must
-    # survive, which pins the paper-id scoping of the DELETE.
-    cur = kb_conn.execute("INSERT INTO papers (title) VALUES ('Paper One')")
-    pid1 = cur.lastrowid
-    cur = kb_conn.execute("INSERT INTO papers (title) VALUES ('Paper Two')")
-    pid2 = cur.lastrowid
-    cur = kb_conn.execute("INSERT INTO papers (title) VALUES ('Paper Three')")
-    pid3 = cur.lastrowid
-    cur = kb_conn.execute("INSERT INTO papers (title) VALUES ('Paper Four')")
-    pid4 = cur.lastrowid
-    kb_conn.execute("INSERT INTO paper_paths (paper_id, path) VALUES (?, ?)", (pid1, source_uri))
-    # 'similar' edge touching the affected paper — must be purged.
-    kb_conn.execute(
-        "INSERT INTO relationships (source_paper_id, target_paper_id, relation_type) VALUES (?, ?, 'similar')",
-        (pid1, pid2),
-    )
-    # 'similar' edge between two UNAFFECTED papers — must survive. Guards against
-    # dropping the `(source_paper_id = ? OR target_paper_id = ?)` clause (which
-    # would wipe every 'similar' row regardless of which paper was reingested).
-    kb_conn.execute(
-        "INSERT INTO relationships (source_paper_id, target_paper_id, relation_type) VALUES (?, ?, 'similar')",
-        (pid3, pid4),
-    )
-    # A non-'similar' relationship on the affected paper that must survive.
-    # Guards against dropping the `relation_type = 'similar'` clause.
-    kb_conn.execute(
-        "INSERT INTO relationships (source_paper_id, target_paper_id, relation_type) VALUES (?, ?, 'cites')",
-        (pid1, pid2),
-    )
-    kb_conn.commit()
-
+    source_uri = f.resolve().as_posix()
+    first, second = (register_paper(kb_conn, title)["paper_id"] for title in ("Paper One", "Paper Two"))
+    kb_conn.execute("INSERT INTO paper_paths (paper_id, path) VALUES (?, ?)", (first, source_uri))
+    add_relationship(kb_conn, first, second, "similar", 0.8)
     domain_result = {"file": source_uri, "chunks_added": 4, "chunks_skipped": 0}
 
     with (
         patch("knowledge_base.routes.ingestion._get_conn", return_value=kb_conn),
-        patch(
-            "knowledge_base.routes.ingestion.reingest_file",
-            return_value=domain_result,
-        ),
-        # reingest() imports submit_job lazily (`from ..jobs import submit_job`
-        # inside the function), so patch it at its definition module — patching
-        # knowledge_base.routes.ingestion.submit_job would NOT intercept it.
-        patch("knowledge_base.jobs.submit_job", return_value=99) as mock_submit,
+        patch("knowledge_base.routes.ingestion.reingest_file", return_value=domain_result),
+        patch("knowledge_base.jobs._ensure_worker_running"),
     ):
-        result = json.loads(reingest(str(f)))
+        assert json.loads(reingest(str(f))) == domain_result
 
-    assert result == domain_result
-
-    # The affected paper's 'similar' edge is gone, but the unaffected papers'
-    # 'similar' edge survives — exactly one 'similar' row remains, and it is the
-    # pid3↔pid4 one (proves the DELETE was scoped to the reingested paper).
-    similar_rows = kb_conn.execute(
-        "SELECT source_paper_id, target_paper_id FROM relationships WHERE relation_type = 'similar'"
-    ).fetchall()
-    assert [(r["source_paper_id"], r["target_paper_id"]) for r in similar_rows] == [(pid3, pid4)]
-    # ...and the unrelated 'cites' relationship survives (relation_type scoping).
-    remaining_cites = kb_conn.execute(
-        "SELECT COUNT(*) AS n FROM relationships WHERE relation_type = 'cites'"
-    ).fetchone()["n"]
-    assert remaining_cites == 1
-
-    # submit_job called once for the single affected paper with auto_relate.
-    mock_submit.assert_called_once()
-    call_args = mock_submit.call_args
-    assert call_args[0][0] is kb_conn
-    assert call_args[0][1] == pid1
-    assert call_args[0][2] == "auto_relate"
-    assert call_args[0][3] == {"paper_id": pid1}
+    assert [tuple(row) for row in kb_conn.execute("SELECT paper_id, job_type FROM jobs")] == [(first, "auto_relate")]
+    assert kb_conn.execute("SELECT COUNT(*) FROM relationships").fetchone()[0] == 1
 
 
 # ---------------------------------------------------------------------------

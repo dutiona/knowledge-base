@@ -1,13 +1,17 @@
-"""Links between stored papers, made from their stored text: no model, no request to a service (#557).
+"""Links between stored papers, made from their stored text and vectors: no model, no request to a service.
 
-A paper cites a stored paper when that paper's title, or failing that its DOI, stands in a passage of its current text.
-Titles and passages are compared folded to ASCII letters and digits, so case, hyphens, line breaks and markup do not
-count. A reference whose title is printed otherwise is missed.
+Citations (#557): a paper cites a stored paper when that paper's title, or failing that its DOI, stands in a passage of
+its current text. Titles and passages are compared folded to ASCII letters and digits, so case, hyphens, line breaks and
+markup do not count. A reference whose title is printed otherwise is missed.
+
+Closest papers (#181): a paper's vector is the mean of its passages' vectors, each taken by its direction alone, and the
+closeness of two papers is the cosine between theirs. It ranks and has no bar, since the raw cosine is biased (#494).
 """
 
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import sqlite3
 import unicodedata
@@ -16,9 +20,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import pairwise
 
+import numpy as np
+
+from .db import get_active_space, get_vec_table_name
+from .exceptions import KnowledgeBaseError
 from .jobs import LINKS_JOB, submit_job
 
-__all__ = ["link_citations", "request_links"]
+__all__ = ["link_citations", "link_closest", "link_papers", "request_links"]
 
 #: Folded length from which a title is enough alone, and below which it says nothing even beside its author.
 _TITLE_ALONE = 30
@@ -28,6 +36,12 @@ _AUTHOR_WINDOW = 200
 #: Folded characters taken from each side of a passage border: more than any title.
 _BORDER = 300
 _DOI_MIN = 10
+
+#: How many closest papers a paper is linked to, in its own folder and in all the others.
+_CLOSEST_IN_FOLDER = 5
+_CLOSEST_ELSEWHERE = 3
+#: Below this length a sum of directions points nowhere: they cancel out, and what is left is rounding.
+_NO_DIRECTION = 1e-6
 
 
 def _fold(text: str | None) -> str:
@@ -179,6 +193,86 @@ def link_citations(conn: sqlite3.Connection) -> dict[str, int]:
         "citations_added": total - len(stored),
         "citations_unsupported": len(stored - found.keys()),
     }
+
+
+def _directions(conn: sqlite3.Connection, table: str) -> dict[int, np.ndarray]:
+    """Each paper's vector, of length one; a paper whose passages have none, or whose vectors cancel out, is absent."""
+    holders: dict[int, set[int]] = defaultdict(set)
+    for row in conn.execute(
+        "SELECT f.paper_id, p.id FROM paper_paths f JOIN passages p ON p.source_uri = f.path"
+        " WHERE p.source_type <> 'figure'"
+    ):
+        holders[row["id"]].add(row["paper_id"])
+    space = get_active_space(conn)
+    element = np.dtype(np.int8 if space and space["element_type"] == "int8" else np.float32)
+    sums: dict[int, np.ndarray] = {}
+    for row in conn.execute(f"SELECT rowid, embedding FROM [{table}]"):  # noqa: S608  # trusted internal identifier
+        if not (papers := holders.get(row["rowid"])):
+            continue
+        vector = np.frombuffer(row["embedding"], dtype=element).astype(np.float64)
+        length = np.linalg.norm(vector)
+        if length > 0:
+            for paper in papers:
+                sums[paper] = sums.get(paper, 0) + vector / length
+    lengths = {paper: np.linalg.norm(total) for paper, total in sums.items()}
+    return {paper: sums[paper] / lengths[paper] for paper in sorted(sums) if lengths[paper] > _NO_DIRECTION}
+
+
+def _find_closest(conn: sqlite3.Connection) -> tuple[str, list[tuple[int, int, float]]]:
+    """The vector table read, and every (paper, neighbour, closeness) that it gives; writes nothing."""
+    table = get_vec_table_name(conn)
+    directions = _directions(conn, table)
+    folders = {
+        row["paper_id"]: posixpath.dirname(row["path"])
+        for row in conn.execute("SELECT paper_id, path FROM paper_paths ORDER BY is_primary, id DESC")
+    }
+    papers = [paper for paper in directions if paper in folders]  # one deleted meanwhile has none
+    if not papers:
+        return table, []
+    matrix = np.stack([directions[paper] for paper in papers])
+    # Rounded, so that equal papers stay equal whatever their place in the product; the sort then keeps the id's order.
+    closeness = np.round(matrix @ matrix.T, 12)
+    found = []
+    for row, paper in enumerate(papers):
+        left = {True: _CLOSEST_IN_FOLDER, False: _CLOSEST_ELSEWHERE}
+        for column in np.argsort(-closeness[row], kind="stable"):
+            neighbour = papers[column]
+            same = folders[neighbour] == folders[paper]
+            if neighbour != paper and left[same]:
+                left[same] -= 1
+                found.append((paper, neighbour, float(closeness[row, column])))
+    return table, found
+
+
+def link_closest(conn: sqlite3.Connection) -> dict[str, int]:
+    """Replace every ``similar`` link: each paper's closest ones in its folder, and in the others.
+
+    A link goes from the paper to its neighbour, with their closeness as confidence, 0 when it is negative. Like
+    :func:`link_citations`, this reads for seconds without a lock and writes in one short transaction.
+    """
+    table, found = _find_closest(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if get_vec_table_name(conn) != table:
+            raise KnowledgeBaseError("the embedding space changed while the papers were compared: run it again")
+        conn.execute("DELETE FROM relationships WHERE relation_type = 'similar'")
+        conn.executemany(
+            "INSERT INTO relationships (source_paper_id, target_paper_id, relation_type, confidence)"
+            " SELECT :paper, :neighbour, 'similar', :closeness WHERE EXISTS (SELECT 1 FROM papers WHERE id = :paper)"
+            " AND EXISTS (SELECT 1 FROM papers WHERE id = :neighbour)",
+            [{"paper": p, "neighbour": n, "closeness": min(max(c, 0.0), 1.0)} for p, n, c in found],
+        )
+        (stored,) = conn.execute("SELECT COUNT(*) FROM relationships WHERE relation_type = 'similar'").fetchone()
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return {"closest_links": stored}
+
+
+def link_papers(conn: sqlite3.Connection) -> dict[str, int]:
+    """One pass over all papers: their citations, then their closest papers."""
+    return link_citations(conn) | link_closest(conn)
 
 
 def request_links(conn: sqlite3.Connection, documents: Iterable[str]) -> int | None:
