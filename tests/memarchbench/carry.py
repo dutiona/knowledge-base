@@ -8,9 +8,14 @@ Nothing here prints or returns a passage's text but ``batches``, which writes it
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+
+from knowledge_base.chunking import IMAGE_REF_RE
 
 from . import golden
 
@@ -115,3 +120,131 @@ def follow(
         if again:
             to_grade[question.id] = sorted(again)
     return Followed(followed, to_grade, listed, counts)
+
+
+#: A question's pool: the passages to look at for it, as ``(content_hash, text)``; ``replay.pool`` is one.
+Pool = Callable[[golden.Question], list[tuple[str, str]]]
+#: By question, the passages the readers must grade: each hash with the public document that holds it.
+Wanted = dict[str, dict[str, str]]
+
+
+def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool, recorded_pool: Pool) -> Wanted:
+    """What the readers must grade on the snapshot *new*: the passages named when a judgment could not follow, and
+    the passages of each question's *pool* that have no judgment and that its *recorded_pool* did not hold.
+
+    A passage the recorded pool held was graded when the set was made, and a 0 had no line then. Only a passage a
+    public document holds is wanted, and no question the corpus cannot answer.
+    """
+
+    def holder(content_hash: str) -> str | None:
+        rows = new.execute(
+            "SELECT o.source_uri FROM chunk_occurrences o JOIN chunks c ON c.id = o.chunk_id WHERE c.content_hash = ?"
+            " ORDER BY o.source_uri",
+            (content_hash,),
+        )
+        return next((key for (uri,) in rows if golden._is_public(key := golden.doc_key(uri))), None)
+
+    out: Wanted = {}
+    for question in followed.questions:
+        if not question.scored:
+            continue
+        judged = {judgment.content_hash for judgment in question.judgments}
+        seen = {content_hash for content_hash, _text in recorded_pool(question)}
+        fresh = [content_hash for content_hash, _text in pool(question) if content_hash not in judged | seen]
+        held = {
+            content_hash: holder(content_hash) for content_hash in [*followed.to_grade.get(question.id, []), *fresh]
+        }
+        if public := {content_hash: doc for content_hash, doc in sorted(held.items()) if doc}:
+            out[question.id] = public
+    return out
+
+
+def batches(
+    new: sqlite3.Connection, followed: Followed, asked: Wanted, folder: Path, parts: dict[str, list[str]]
+) -> None:
+    """Write the readers' batches under *folder*: ``one/pools.md`` for the questions of one part, ``two/pools.md`` for
+    those of two, whose parts' wording *parts* gives. They hold paper text: *folder* is never under the repository.
+
+    ``ValueError`` before anything is written when a question of two parts has no wording.
+    """
+    questions = {question.id: question for question in followed.questions}
+    missing = sorted(
+        name for name in asked if questions[name].parts > 1 and len(parts.get(name, [])) != questions[name].parts
+    )
+    if missing:
+        raise ValueError(f"parts.json holds no wording for the parts of {', '.join(missing)}")
+    blocks: dict[str, list[str]] = {"one": [], "two": []}
+    for name, hashes in sorted(asked.items()):
+        question = questions[name]
+        wording = "".join(f"Part {letter}: {text}\n" for letter, text in zip("ab", parts.get(name, []), strict=False))
+        passages = []
+        for content_hash in hashes:
+            (text,) = new.execute("SELECT content FROM chunks WHERE content_hash = ?", (content_hash,)).fetchone()
+            passages.append(f"\n## passage {content_hash}\n\n{IMAGE_REF_RE.sub('', text).strip()}\n")
+        kind = "one" if question.parts == 1 else "two"
+        blocks[kind].append(f"# {name}: {question.query}\n{wording if kind == 'two' else ''}" + "".join(passages))
+    for kind, held in blocks.items():
+        if held:
+            (folder / kind).mkdir(parents=True, exist_ok=True)
+            (folder / kind / "pools.md").write_text("\n".join(held))
+
+
+@dataclass(frozen=True)
+class Taken:
+    questions: list[golden.Question]
+    #: One line for each passage and part on which two readers are two grades apart; the lower grade was written.
+    for_owner: list[str]
+    #: How many wanted passages a reader gave no grade for.
+    missing: int
+
+
+_GRADE_LINE = re.compile(r"^`?(q\d+) ([0-9a-f]{16}) ([012])(?: ([012]))?`?\s*$", re.MULTILINE)
+
+
+def take(followed: Followed, asked: Wanted, answers: list[Path]) -> Taken:
+    """The questions of *followed* with the readers' grades for what was *asked*: the lower grade stands for each part.
+
+    A grade is taken only for a part the passage has no carried judgment for, and a 0 is written as a judgment, so
+    that the next carry knows the passage was graded.
+    """
+    readers = []
+    for path in answers:
+        grades = {}
+        for name, content_hash, first, second in _GRADE_LINE.findall(path.read_text()):
+            grades[name, content_hash] = [int(first)] + ([int(second)] if second else [])
+        readers.append(grades)
+    questions, for_owner, missing = [], [], 0
+    for question in followed.questions:
+        judgments = list(question.judgments)
+        carried = {(judgment.content_hash, judgment.part) for judgment in judgments}
+        for content_hash, doc in asked.get(question.id, {}).items():
+            given = [reader.get((question.id, content_hash)) for reader in readers]
+            if not all(grades is not None and len(grades) == question.parts for grades in given):
+                missing += 1
+                continue
+            for part in range(1, question.parts + 1):
+                if (content_hash, part) in carried:
+                    continue
+                said = sorted(grades[part - 1] for grades in given if grades)
+                if said[-1] - said[0] == 2:
+                    for_owner.append(f"{question.id} {content_hash} part {part}: the readers say 0 and 2")
+                judgments.append(golden.Judgment(doc, content_hash, said[0], part))
+        questions.append(dataclasses.replace(question, judgments=tuple(judgments)))
+    return Taken(questions, for_owner, missing)
+
+
+def lines(questions: list[golden.Question]) -> str:
+    """*questions* as the committed file holds them, one JSON object per line."""
+    out = []
+    for question in questions:
+        judgments = []
+        for judgment in question.judgments:
+            raw: dict = {"doc": judgment.doc, "content_hash": judgment.content_hash, "relevance": judgment.relevance}
+            raw["part"] = judgment.part
+            if judgment.span:
+                raw["span"] = list(judgment.span)
+            judgments.append(raw)
+        fields = {"schema": 3, "id": question.id, "query": question.query, "source": "seeded", "type": question.type}
+        fields |= {"category": question.category, "judged_by": question.judged_by, "parts": question.parts}
+        out.append(json.dumps(fields | {"judgments": judgments}, ensure_ascii=False))
+    return "".join(f"{line}\n" for line in out)

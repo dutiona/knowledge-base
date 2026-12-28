@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from knowledge_base.db import get_connection, init_schema
@@ -136,3 +138,99 @@ def test_every_judgment_is_kept_carried_to_grade_or_listed(tmp_path):
     followed = carry.follow(old, new, [_question(*judgments, gone)])
     assert followed.counts == {"kept": 1, "by span": 0, "whole": 0, "to grade": 1, "listed": 1}
     assert sum(followed.counts.values()) == 3
+
+
+# ---------------------------------------------------------------------------
+# What goes to the readers, and their answers
+# ---------------------------------------------------------------------------
+
+NEW_TEXT = "A passage the new cut made, about the adjoint pair and its filters."
+SEEN = "A passage the recorded pool already held, graded when the set was made."
+
+
+def _wanted(tmp_path, *judgments, parts: int = 1, category: str = "paraphrase"):
+    """One question whose judged passage was read again, and whose new pool holds one new and one seen passage."""
+    read_again = OLD.replace("adjoint", "adjunct")
+    new = _store(tmp_path, "new", {DOC: [read_again, NEW_TEXT, SEEN], "private-notes/n.pdf": ["A private note."]})
+    old = _store(tmp_path, "old", {DOC: [OLD, SEEN]})
+    question = dataclasses.replace(_question(*judgments, parts=parts), category=category)
+    followed = carry.follow(old, new, [question])
+    pooled = [(hash_of(text), text) for text in (read_again, NEW_TEXT, SEEN, "A private note.")]
+    wanted = carry.wanted(new, followed, lambda _q: pooled, lambda _q: [(hash_of(SEEN), SEEN)])
+    return followed, wanted, read_again
+
+
+def test_the_readers_get_what_could_not_follow_and_what_is_new_in_the_pool(tmp_path):
+    _followed, wanted, read_again = _wanted(tmp_path, _full())
+    assert wanted == {"q1": {hash_of(read_again): DOC, hash_of(NEW_TEXT): DOC}}  # not the seen one, not the private one
+
+
+def test_a_question_the_corpus_cannot_answer_is_never_pooled(tmp_path):
+    _followed, wanted, _text = _wanted(tmp_path, category="unanswerable")
+    assert wanted == {}
+
+
+def test_batches_are_written_outside_the_repository_by_the_number_of_parts(tmp_path):
+    followed, wanted, read_again = _wanted(tmp_path, _full())
+    two = dataclasses.replace(followed.questions[0], id="q2", parts=2)
+    followed = dataclasses.replace(followed, questions=[*followed.questions, two])
+    wanted["q2"] = {hash_of(NEW_TEXT): DOC}
+    new = get_connection(tmp_path / "new.db")
+    folder = tmp_path / "golden" / "sha"
+
+    with pytest.raises(ValueError, match=r"parts\.json"):
+        carry.batches(new, followed, wanted, folder, {})
+    assert not folder.exists()
+
+    carry.batches(new, followed, wanted, folder, {"q2": ["the first fact", "the second fact"]})
+    one, both = (folder / "one" / "pools.md").read_text(), (folder / "two" / "pools.md").read_text()
+    assert one.startswith("# q1: what founds morphology\n") and f"## passage {hash_of(read_again)}\n\n" in one
+    assert NEW_TEXT in one and SEEN not in one and "private" not in one
+    assert "# q2: " in both and "Part a: the first fact\nPart b: the second fact\n" in both and "# q1" not in both
+
+
+def _answers(tmp_path, name: str, *lines: str):
+    path = tmp_path / f"{name}.txt"
+    path.write_text("".join(f"{line}\n" for line in lines) + "GRADES COMPLETE\n")
+    return path
+
+
+def test_the_lower_grade_stands_and_a_pair_two_grades_apart_is_listed(tmp_path):
+    followed, wanted, read_again = _wanted(tmp_path, _full())
+    again, fresh = hash_of(read_again), hash_of(NEW_TEXT)
+    first = _answers(tmp_path, "first", f"q1 {again} 2", f"q1 {fresh} 1")
+    second = _answers(tmp_path, "second", f"q1 {again} 0", f"`q1 {fresh} 1`")
+
+    taken = carry.take(followed, wanted, [first, second])
+
+    written = {(j.doc, j.content_hash, j.relevance, j.part, j.span) for j in taken.questions[0].judgments}
+    assert written == {(DOC, again, 0, 1, None), (DOC, fresh, 1, 1, None)}
+    assert taken.for_owner == [f"q1 {again} part 1: the readers say 0 and 2"]
+    assert taken.missing == 0
+
+
+def test_a_carried_judgment_is_never_overwritten_by_a_grade(tmp_path):
+    """Part 1 followed its span into the passage; the readers then grade that passage for both parts."""
+    half = ANSWER + AFTER
+    old = _store(tmp_path, "old", {DOC: [OLD]})
+    new = _store(tmp_path, "new", {DOC: [half]})
+    followed = carry.follow(old, new, [_question(_full(), parts=2)])
+    answers = _answers(tmp_path, "one", f"q1 {hash_of(half)} 0 1")
+
+    taken = carry.take(followed, {"q1": {hash_of(half): DOC}}, [answers])
+
+    assert [(j.relevance, j.part, j.span) for j in taken.questions[0].judgments] == [
+        (2, 1, (0, len(ANSWER))),
+        (1, 2, None),
+    ]
+
+
+def test_a_missing_answer_is_counted(tmp_path):
+    followed, wanted, read_again = _wanted(tmp_path, _full())
+    taken = carry.take(followed, wanted, [_answers(tmp_path, "first", f"q1 {hash_of(read_again)} 1")])
+    assert taken.missing == 1
+
+
+def test_the_committed_set_is_written_as_it_is_read():
+    """Writing what was loaded gives the committed file back, byte for byte: a carry changes only what it carries."""
+    assert carry.lines(golden.load_questions()) == golden.GOLDEN_SET.read_text()
