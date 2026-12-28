@@ -134,8 +134,9 @@ Two more things stay outside the repository, under `~/.local/share/knowledge-bas
 for the readers, in a folder named after the new snapshot, which hold the text of passages; and `parts.json`, the
 wording of the two facts of each two-part question (`{"q0105": ["…", "…"]}`), which the readers are shown.
 
-A judgment of relevance 0 is a passage that was graded and rejected. `carry` writes them, so that the next carry knows
-which passages were already looked at; they count for nothing in the scores.
+A judgment of relevance 0 is a passage that was graded and rejected, for that part. Every one is written: a line is
+the only record that a passage was graded, and `carry` asks the readers for every passage of a pool that has none. They
+count for nothing in the scores, and a passage graded 0 brings no neighbour into the pool.
 
 **Rebuilding it.** The corpus is private, so only its holder can rebuild: its folder holds a `manifest.csv` that names
 every PDF by sha256 and stays beside the snapshot. At the release that built the snapshot (v0.2.0-rc.5), under the

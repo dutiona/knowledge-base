@@ -37,7 +37,7 @@ class Followed:
     #: new passage of the document shares a word with it.
     listed: list[str]
     #: How many judgments were kept, followed by their span, followed whole, covered by a carried judgment of the
-    #: passage their text went to, sent to grading and listed.
+    #: passage their text went to, sent to grading and listed; and how many 0s were dropped with their passage.
     counts: dict[str, int]
 
 
@@ -89,7 +89,7 @@ def follow(
         raise ValueError(f"{len(private)} renamed documents are not <public folder>/<file>")  # never printed
     held = _passages(new)
     before = {content_hash for (content_hash,) in old.execute("SELECT content_hash FROM chunks")}
-    counts = {"kept": 0, "by span": 0, "whole": 0, "covered": 0, "to grade": 0, "listed": 0}
+    counts = {"kept": 0, "by span": 0, "whole": 0, "covered": 0, "to grade": 0, "listed": 0, "zeros dropped": 0}
     followed, to_grade, listed = [], {}, []
     for question in questions:
         carried: dict[tuple[str, int], golden.Judgment] = {}
@@ -111,6 +111,11 @@ def follow(
             if any(content_hash == judgment.content_hash for content_hash, _text in passages):
                 counts["kept"] += 1
                 take(there)
+                continue
+            if judgment.relevance == 0:
+                # A passage that holds a 0's text may hold an answer beside it, and a 0 needs no home: what took
+                # its place is graded if the new pool holds it, as any passage with no line.
+                counts["zeros dropped"] += 1
                 continue
             (text,) = old.execute(
                 "SELECT content FROM chunks WHERE content_hash = ?", (judgment.content_hash,)
@@ -156,12 +161,12 @@ Pool = Callable[[golden.Question], list[tuple[str, str]]]
 Wanted = dict[str, dict[str, str]]
 
 
-def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool, recorded_pool: Pool) -> Wanted:
+def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool) -> Wanted:
     """What the readers must grade on the snapshot *new*: the passages named when a judgment could not follow, and
-    the passages of each question's *pool* that have no judgment and that its *recorded_pool* did not hold.
+    the passages of each question's *pool* that have no judgment.
 
-    A passage the recorded pool held was graded when the set was made, and a 0 had no line then. Only a passage a
-    public document holds is wanted, and no question the corpus cannot answer.
+    A written judgment, a 0 too, is the only record that a passage was graded: the pool is the search of the day.
+    Only a passage a public document holds is wanted, and no question the corpus cannot answer.
     """
 
     def holder(content_hash: str) -> str | None:
@@ -175,8 +180,7 @@ def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool, recorded_poo
         if not question.scored:
             continue
         judged = {judgment.content_hash for judgment in question.judgments}
-        seen = {content_hash for content_hash, _text in recorded_pool(question)}
-        fresh = [content_hash for content_hash, _text in pool(question) if content_hash not in judged | seen]
+        fresh = [content_hash for content_hash, _text in pool(question) if content_hash not in judged]
         parts = dict.fromkeys(judged, 0)
         for judgment in question.judgments:
             parts[judgment.content_hash] += 1
@@ -287,7 +291,7 @@ def run(
     old: sqlite3.Connection,
     new: sqlite3.Connection,
     questions: list[golden.Question],
-    pools: tuple[Pool, Pool],
+    pool: Pool,
     folder: Path,
     *,
     renamed: dict[str, str] | None = None,
@@ -295,10 +299,11 @@ def run(
     parts: dict[str, list[str]] | None = None,
 ) -> tuple[str | None, list[str]]:
     """Carry *questions* from *old* to *new*: the new set's text, or None while something is left to do, and what to
-    say. *pools* are the new snapshot's pool and the recorded one's; batches and the owner's list go under *folder*.
+    say. *pool* is the new snapshot's; batches and the owner's list go under *folder*.
 
     Without *answers* the readers' batches are written, and the set comes back only when nothing is to grade. With
     them it comes back when every wanted passage has its grades. A judgment whose document is gone stops everything.
+    One run asks once: the neighbours of an answer the readers find are asked by the next run on the same snapshot.
     """
     followed = follow(old, new, questions, renamed)
     said = ["judgments: " + ", ".join(f"{count} {what}" for what, count in followed.counts.items())]
@@ -307,7 +312,7 @@ def run(
     if followed.listed:
         how = "name a renamed document with --renamed OLD=NEW, or take out of the set a judgment whose text is gone"
         return None, [*said, *followed.listed, f"nothing was written: {how}"]
-    asked = wanted(new, followed, *pools)
+    asked = wanted(new, followed, pool)
     count = sum(map(len, asked.values()))
     if asked and not answers:
         batches(new, followed, asked, folder, parts or {})

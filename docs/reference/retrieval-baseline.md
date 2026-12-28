@@ -98,9 +98,11 @@ as for a new set.
 document, character for character but for runs of white space. A full answer (grade 2) follows its span, into every
 passage that holds it; any other judgment follows only a passage that holds the whole judged passage. Nothing else is
 guessed: it is graded again, in the new passages of its document that share its words, unless a carried judgment
-already speaks for those passages and that part (it is then counted as covered). So are the passages that
-are new in a question's pool. A passage the recorded pool
-already held is not: it was graded when the set was made.
+already speaks for those passages and that part (it is then counted as covered). So is every passage of a question's
+pool that has no judgment: a written judgment, a 0 too, is the only record that a passage was graded, since the pool is
+made by the search of the day. A 0 follows only a passage that did not change; else it is dropped and counted, because
+a passage that holds its text may hold an answer beside it. One run asks once: when its readers find an answer, run
+`carry` again on the same snapshot, until it asks nothing, so that the answer's neighbours are graded too.
 
 **What it costs.** On a re-cut of 45 of the 260 papers, 281 of the 288 judgments were carried, 7 went to grading, and
 the readers were given 95 passages in all, and no pair of their grades was two apart.
