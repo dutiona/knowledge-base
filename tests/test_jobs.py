@@ -504,7 +504,7 @@ def test_the_links_job_makes_both_kinds_of_link(tmp_path):
         insert_chunk_vec(conn, chunk_id, [0.1] * TEST_EMBED_DIM)
     job = submit_job(conn, citing, "auto_relate")
     _JobWorker()._tick(conn)
-    assert json.loads(get_job(conn, job)["result"]) == {
+    assert json.loads(_stored(conn, job)["result"]) == {
         "citations": 1,
         "citations_added": 1,
         "citations_unsupported": 0,
