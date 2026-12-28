@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
 
 from knowledge_base.db import get_connection, init_schema
+from knowledge_base.indexer import main
 from knowledge_base.ingest import ingest_file, reingest_file, remove_document
 from knowledge_base.redact_store import rewrite
 from knowledge_base.search import search
-from knowledge_base.search_names import spelled
+from knowledge_base.search_names import change, listed, spelled
 from tests.conftest import add_chunk
 
 
@@ -125,3 +127,82 @@ def test_a_name_and_its_letter_are_two_words_of_one_query(named):
 def test_the_embedder_reads_the_query_as_typed(named, stub_embedder):
     search(named, "C++ templates", mode="hybrid")
     assert stub_embedder == ["C++ templates"]
+
+
+@pytest.fixture
+def cli(named, tmp_path, capsys):
+    """Run ``knowledge-base-ingest names`` on the store of ``named``; its answer, or its error after an exit of 1."""
+
+    def run(*argv: str) -> dict:
+        try:
+            main(["--db", str(tmp_path / "test.db"), "names", *argv])
+        except SystemExit as exc:
+            assert exc.code == 1
+            return json.loads(capsys.readouterr().err)
+        return json.loads(capsys.readouterr().out)
+
+    return run
+
+
+def test_the_list_is_changed_from_the_command_line(cli, named, tmp_path, stub_document_embedder):
+    assert cli("list") == {"names": ["c#", "c++", "f#"]}
+    assert cli("add", "Blitz++", "--dry-run") == {"added": "Blitz++", "passages": 1, "dry_run": True}
+    assert cli("list") == {"names": ["c#", "c++", "f#"]}
+    assert _found(named, "Blitz") == {TEXTS[4]}
+
+    assert cli("add", "Blitz++") == {"added": "Blitz++", "passages": 1, "dry_run": False}
+    assert (_found(named, "Blitz"), _found(named, "blitz++")) == (set(), {TEXTS[4]})
+    ingest_file(named, _document(tmp_path / "later.md", "Later Blitz++ news"))
+    assert (len(_found(named, "Blitz")), len(_found(named, "Blitz++"))) == (0, 2)
+    _in_step(named)
+
+    assert cli("remove", "Blitz++") == {"removed": "Blitz++", "passages": 2, "dry_run": False}
+    ingest_file(named, _document(tmp_path / "last.md", "The last Blitz++ news"))
+    assert len(_found(named, "Blitz")) == 3
+    _in_step(named)
+
+
+def _document(path, text: str):
+    path.write_text(text)
+    return path
+
+
+def test_without_a_name_the_search_is_as_before_the_list(cli, named, tmp_path, stub_document_embedder):
+    for name in ("C++", "C#", "F#"):
+        cli("remove", name)
+    ingest_file(named, _document(tmp_path / "later.md", "Later C++ news"))
+    _in_step(named)
+    assert cli("list") == {"names": []}
+    assert _found(named, "C++") == {TEXTS[0], TEXTS[1], TEXTS[2], "Later C++ news"}
+
+
+@pytest.mark.parametrize(
+    ("argv", "reason"),
+    [
+        *[
+            (("add", name), "a name is letters and digits that end with")
+            for name in ("model", "std::enable_if", "ResNet-50", ".NET", "Objective-C++", "A*", "10+", "++", "", "C ++")
+        ],
+        (("add", "the+"), "'the' is a common word"),
+        (("add", "i++"), "'i' is a common word"),
+        (("add", "c++"), "already on the list"),
+        (("add", "C++", "--dry-run"), "already on the list"),
+        (("remove", "Q#"), "not on the list"),
+    ],
+)
+def test_a_change_is_refused_with_its_reason(cli, argv, reason):
+    assert reason in cli(*argv)["error"]
+    assert cli("list") == {"names": ["c#", "c++", "f#"]}
+
+
+def test_the_list_and_the_index_change_together(named):
+    named.execute("DROP TABLE chunks_fts")
+    with pytest.raises(sqlite3.OperationalError):
+        change(named, "Blitz++", add=True, dry_run=False)
+    assert listed(named) == ["c#", "c++", "f#"]
+
+
+def test_a_dry_run_waits_for_no_writer(cli, named):
+    named.execute("BEGIN IMMEDIATE")
+    assert cli("add", "Blitz++", "--dry-run")["passages"] == 1
+    named.rollback()

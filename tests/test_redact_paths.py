@@ -802,6 +802,7 @@ TEXT_STORES = {
 }
 #: Tables that hold no free text: identities (paths, session and space names), ids, numbers, vectors, configuration.
 NOT_TEXT = {
+    "chunks_fts",  # made from chunks
     "config",
     "document_sessions",
     "documents",
@@ -810,6 +811,7 @@ NOT_TEXT = {
     "embed_truncations",
     "paper_paths",
     "relationships",
+    "search_names",
     "{tbl}",  # a space's vectors
 }
 

@@ -37,6 +37,21 @@ The store keeps a list of names whose signs count. It starts with `C++`, `C#` an
 word of its own: `C++` finds `C++` and `C++20`, not `C`, and `C` does not find `C++`. A name inside a longer word, as in
 `libstdc++`, is left alone. `C++` also finds the word `cplusplus`.
 
+```bash
+knowledge-base-ingest names list
+knowledge-base-ingest names add Blitz++ --dry-run   # {"added": "Blitz++", "passages": 46, "dry_run": true}
+knowledge-base-ingest names add Blitz++             # server stopped; rebuilds the keyword index
+knowledge-base-ingest names remove Blitz++
+```
+
+A name is letters and digits that end with `+` or `#`. Any other word is refused, and so is a common word with a sign (`the+`):
+the signs inside a word, as in `ResNet-50` or `std::enable_if`, already keep its parts together. `passages` counts the stored
+passages that hold the name, those of superseded revisions included.
+
+Adding a name has a price: once `Blitz++` is listed, a search for `Blitz` no longer finds it. The list is part of the database,
+so a backup or a copy carries it. A running server holds the [store lock](https://github.com/dutiona/knowledge-base/blob/master/README.md#the-store-lock), so stop it to change
+the list; it uses the new one from its first search after the next start. `list` and `--dry-run` run beside it.
+
 ## Vec-Only Mode
 
 Semantic search only. Embeds the query and finds the nearest neighbors by cosine distance. Useful when the exact terminology is unknown.

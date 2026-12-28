@@ -76,6 +76,8 @@ def _read_only(args: argparse.Namespace) -> bool:
         return args.check
     if args.command == "redact":
         return not args.rewrite
+    if args.command == "names":
+        return args.action == "list" or args.dry_run
     return args.command in ("status", "schema")
 
 
@@ -240,6 +242,24 @@ def cmd_rebase_paths(args: argparse.Namespace) -> None:
     conn = get_connection(args.db)  # it embeds nothing: no declaration needed
     try:
         result = rebase_paths(conn, args.old, args.new)
+    finally:
+        conn.close()
+    _print(result, quiet=args.quiet)
+
+
+def cmd_names(args: argparse.Namespace) -> None:
+    """List the names whose signs count in the keyword search, or change the list (#684)."""
+    from .search_names import change, listed
+
+    _require_current_store(args.db)
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        if args.action == "list":
+            result: dict[str, object] = {"names": listed(conn)}
+        else:
+            add = args.action == "add"
+            passages = change(conn, args.name, add=add, dry_run=args.dry_run)
+            result = {"added" if add else "removed": args.name, "passages": passages, "dry_run": args.dry_run}
     finally:
         conn.close()
     _print(result, quiet=args.quiet)
@@ -471,6 +491,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # -- correct-papers -------------------------------------------------------
+    p_names = sub.add_parser(
+        "names", help="The names whose signs count in the keyword search, such as C++: list, add or remove."
+    )
+    actions = p_names.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="Print the names.")
+    for action, does in (("add", "Add a name"), ("remove", "Remove a name")):
+        p_change = actions.add_parser(action, help=f"{does} and rebuild the keyword index (server stopped).")
+        p_change.add_argument("name", help="Letters and digits that end with + or #, such as C++ or F#.")
+        p_change.add_argument("--dry-run", action="store_true", help="Only say how many passages it touches.")
+
     p_correct = sub.add_parser(
         "correct-papers",
         help="Correct the title, authors, year, venue, DOI or BibTeX of papers from a list (server stopped).",
@@ -580,6 +610,7 @@ def main(argv: list[str] | None = None) -> None:
         "rebase-paths": cmd_rebase_paths,
         "correct-papers": cmd_correct_papers,
         "link-papers": cmd_link_papers,
+        "names": cmd_names,
         "re-embed": cmd_re_embed,
         "rebind": cmd_rebind,
         "status": cmd_status,

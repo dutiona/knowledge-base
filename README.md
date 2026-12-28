@@ -244,21 +244,23 @@ Do this before you rename the store back, which would refuse otherwise.
 
 Every KB process that writes a database holds one exclusive advisory lock on `<database>.store-lock`, beside the
 database (memory-engine's ADR-0020 §8): `knowledge-base`, stdio or `--http`, for its whole life, and every writing
-`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `rebase-paths`, `correct-papers`, `link-papers`, `re-embed`, `rebind`,
-`migrate`, `redact --rewrite`) for its run. A second taker refuses before it reads the database, naming the holder (its
-role, PID and start time, which the holder writes into the lock file) and the lock file: a server exits 78, a command
-exits 1 with its JSON error. A process releases the lock only after its background job worker has
-stopped. The read-only commands (`status`, `schema`, `migrate --check`, `redact` without `--rewrite`) take no lock and
-run beside a server. Every command but `ingest`, `ingest-url` and `migrate` exits 1 on a missing database, or one that is
-not at this build's schema, and leaves it as it was.
+`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `rebase-paths`, `correct-papers`,
+`link-papers`, `names add`, `names remove`, `re-embed`, `rebind`, `migrate`, `redact --rewrite`) for its run. A second
+taker refuses before it reads the database, naming the holder (its role, PID and start time, which the holder writes
+into the lock file) and the lock file: a server exits 78, a command exits 1 with its JSON error. A process releases the
+lock only after its background job worker has stopped. The read-only commands (`status`, `schema`, `migrate --check`,
+`redact` without `--rewrite`, `names list` and `names … --dry-run`) take no lock and run beside a server. Every command
+but `ingest`, `ingest-url` and `migrate` exits 1 on a missing database, or one that is not at this build's schema, and
+leaves it as it was.
 
 The kernel releases the lock when its holder exits, however it exits, so a killed server leaves nothing to clean up.
 Never delete the lock file: deleting a held one lets a second writer in. The lock holds between processes of one host,
 containers sharing the database's volume included, never across hosts or on a network filesystem.
 
 **Upgrading to schema v9** (#684, the names whose signs count in the keyword search): stop the unit and run
-`knowledge-base-ingest migrate` once; it backs the database up first, adds the table `search_names` and the view
-`chunks_named`, and rebuilds the keyword index. Until then the server exits 78 naming that command. No passage, chunk id or
+`knowledge-base-ingest migrate` once; it backs the database up first, adds the table `search_names`, which
+holds `C++`, `C#` and `F#`, and the view `chunks_named`, and rebuilds the keyword index: `C++` then no longer finds what only
+holds a `C` ([names with signs](docs/usage/searching.md#names-with-signs)). Until then the server exits 78 naming that command. No passage, chunk id or
 vector changes.
 
 The triggers of `chunks` now call a function that only knowledge-base gives SQLite. So the plain `sqlite3` shell still
@@ -267,7 +269,8 @@ no longer write a passage, rebuild the index or read text through `chunks_fts` a
 spelled`.
 
 A build on schema v8 refuses the store from then on. To roll back, stop the unit, run this on the database with
-`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file:
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file. It drops the list of names: print it first
+(`knowledge-base-ingest names list`), since a new upgrade starts again from `C++`, `C#` and `F#`.
 
 ```sql
 BEGIN IMMEDIATE;

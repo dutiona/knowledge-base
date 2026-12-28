@@ -165,7 +165,7 @@ in-container path; that keeps the key out of the unit file and out of the contai
 inherit. `--env-file` with `KNOWLEDGE_BASE_EMBED_API_KEY` still works. Without them the server
 exits 78 at start (see the README's Configuration section). A llama.cpp embedder with a known model file declares its
 served artifact too (`KNOWLEDGE_BASE_EMBED_ARTIFACT_SHA256`, `_POOLING`, `_NORMALIZATION`, `_MAX_INPUT_TOKENS`, all
-four), so the store records the exact ADR-0015 identity. A database from before schema v7 needs
+four), so the store records the exact ADR-0015 identity. A database of an earlier schema needs
 `knowledge-base-ingest migrate` with the unit stopped before the new image starts.
 
 The server needs no corpus. To ingest files through the image, mount the corpus folder and declare it with
@@ -176,7 +176,7 @@ Maintenance commands run through the same image as the unit, with the same user 
 stopped. The [store lock](https://github.com/dutiona/knowledge-base/blob/master/README.md#the-store-lock) enforces the stop: a writing command run while the unit
 serves, through `podman run` or `podman exec`, exits 1 naming the lock file, and a unit started while a command runs
 exits 78 (set `RestartPreventExitStatus=78` so it stays down; start it once the command has finished). Read-only
-commands (`status`, `schema`, `migrate --check`, `redact`) run against the live unit. The lock file,
+commands (`status`, `schema`, `migrate --check`, `redact`, `names list`) run against the live unit. The lock file,
 `knowledge.db.store-lock`, stays on the `db` volume: never delete it; after a crash or `podman kill` there is nothing
 to clean.
 

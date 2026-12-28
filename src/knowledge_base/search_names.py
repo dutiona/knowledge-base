@@ -10,13 +10,20 @@ import re
 import sqlite3
 from functools import lru_cache
 
-__all__ = ["FIRST_NAMES", "NAMES_SQL", "register", "spell", "spelled"]
+from .exceptions import NotFoundError, ValidationError
+from .utils import STOPWORDS
+
+__all__ = ["FIRST_NAMES", "NAMES_SQL", "change", "listed", "register", "spell", "spelled"]
 
 #: What a store's list starts with.
 FIRST_NAMES = ("c++", "c#", "f#")
 
 #: The list as SQL gives it to ``spelled``, read at each write: no trigger holds the names of the moment it was made.
 NAMES_SQL = "(SELECT group_concat(name, ' ') FROM search_names)"
+
+
+#: A name: letters and digits, at least one letter, then its signs. A sign inside a word already counts, as a phrase.
+_NAME = re.compile(r"(?=[0-9]*[a-z])([a-z0-9]+)[+#]+")
 
 
 @lru_cache(maxsize=8)
@@ -46,3 +53,47 @@ def register(conn: sqlite3.Connection) -> None:
 def spell(conn: sqlite3.Connection, query: str) -> str:
     """*query* as the keyword index of *conn*'s store writes it."""
     return spelled(query, conn.execute(f"SELECT {NAMES_SQL}").fetchone()[0])
+
+
+def listed(conn: sqlite3.Connection) -> list[str]:
+    return [name for (name,) in conn.execute("SELECT name FROM search_names ORDER BY name")]
+
+
+def _checked(name: str) -> str:
+    """*name* in lower case, or ``ValidationError`` when it is no name whose signs could count."""
+    lower = name.strip().lower()
+    if not (match := _NAME.fullmatch(lower)):
+        raise ValidationError(
+            f"{name!r} cannot be listed: a name is letters and digits that end with + or #, such as C++ or F#. "
+            "Any other word is searched as it is written, and signs inside one (ResNet-50, std::enable_if) already "
+            "keep its parts together."
+        )
+    if match[1] in STOPWORDS:
+        raise ValidationError(f"{name!r} cannot be listed: {match[1]!r} is a common word")
+    return lower
+
+
+def change(conn: sqlite3.Connection, name: str, *, add: bool, dry_run: bool) -> int:
+    """Add *name* to the list or remove it, and rebuild the keyword index in the same transaction.
+
+    Returns how many stored passages, superseded ones included, the index then writes otherwise; *dry_run* stops there.
+    """
+    before = listed(conn)
+    lower = _checked(name) if add else name.strip().lower()
+    if add and lower in before:
+        raise ValidationError(f"{name!r} is already on the list")
+    if not add and lower not in before:
+        raise NotFoundError(f"{name!r} is not on the list: {', '.join(before) or 'it is empty'}")
+    after = [*before, lower] if add else [other for other in before if other != lower]
+    (passages,) = conn.execute(
+        "SELECT count(*) FROM chunks WHERE spelled(content, ?) <> spelled(content, ?)",
+        (" ".join(before), " ".join(after)),
+    ).fetchone()
+    if not dry_run:
+        with conn:
+            conn.execute(
+                "INSERT INTO search_names (name) VALUES (?)" if add else "DELETE FROM search_names WHERE name = ?",
+                (lower,),
+            )
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+    return passages
