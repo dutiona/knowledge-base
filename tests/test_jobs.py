@@ -9,6 +9,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from knowledge_base import links
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.jobs import (
     _JobWorker,
@@ -18,6 +19,7 @@ from knowledge_base.jobs import (
     submit_job,
 )
 from knowledge_base.papers import register_paper
+from tests.conftest import add_chunk
 
 
 def _setup(tmp_path):
@@ -444,3 +446,43 @@ def test_a_request_floor_failure_stores_no_host_in_the_job(tmp_path, caplog, fak
     assert "did not resolve" in job["error"]
     assert "llm.example.test" not in caplog.text
     assert "llm.example.test" not in json.dumps(job["result"])
+
+
+# --- #557: the links between papers ---
+
+
+def _papers_that_cite(conn, count: int) -> list[int]:
+    """*count* registered papers, each naming the first one in its text."""
+    title = "A Generic Library for Digital Topology and Its Uses"
+    ids = []
+    for i in range(count):
+        add_chunk(conn, f"Paper {i}. [1] {title}", source_uri=f"/p{i}.pdf", source_type="pdf")
+        ids.append(register_paper(conn, title if i == 0 else f"Paper number {i}", source_uri=f"/p{i}.pdf")["paper_id"])
+    return ids
+
+
+def test_waiting_links_jobs_run_one_pass(tmp_path):
+    conn, _ = _setup(tmp_path)
+    jobs = [submit_job(conn, paper, "auto_relate", {"paper_id": paper}) for paper in _papers_that_cite(conn, 3)]
+
+    worker = _JobWorker()
+    with patch("knowledge_base.links._find_citations", wraps=links._find_citations) as find:
+        for _ in jobs:
+            worker._tick(conn)
+
+    assert find.call_count == 1
+    assert [get_job(conn, job)["status"] for job in jobs] == ["completed"] * 3
+    assert conn.execute("SELECT COUNT(*) FROM relationships WHERE relation_type = 'cites'").fetchone()[0] == 2
+
+
+def test_a_running_links_job_does_not_stand_for_a_later_request(tmp_path):
+    """It may have read the paper before the change; a running job of another type still does."""
+    conn, _ = _setup(tmp_path)
+    (paper,) = _papers_that_cite(conn, 1)
+    for job_type, same in (("auto_relate", False), ("extract_structure", True)):
+        first = submit_job(conn, paper, job_type)
+        conn.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (first,))
+        conn.commit()
+        second = submit_job(conn, paper, job_type)
+        assert (second == first) is same
+        assert submit_job(conn, paper, job_type) == second

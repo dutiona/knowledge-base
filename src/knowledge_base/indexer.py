@@ -106,6 +106,14 @@ def _print_error(data: object) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _link_papers_of(conn: sqlite3.Connection, results: list[dict]) -> list[dict]:
+    """Link the papers again when an ingested file is one's (#557), and wait; returns the job that failed, if any."""
+    from .links import request_links
+
+    job_id = request_links(conn, (r["file"] for r in results if "error" not in r))
+    return [] if job_id is None else _drain_jobs(conn, [job_id])
+
+
 def cmd_ingest(args: argparse.Namespace) -> None:
     from .ingest import ingest_directory, ingest_file
 
@@ -137,10 +145,15 @@ def cmd_ingest(args: argparse.Namespace) -> None:
         )
         if failures:
             _print_error({"error": f"{len(failures)} of {len(results)} files failed", "details": failures})
-            sys.exit(1)
     else:
-        result = ingest_file(conn, p, args.source_type, session_id=args.session_id)
-        _print(result, quiet=args.quiet)
+        results, failures = [ingest_file(conn, p, args.source_type, session_id=args.session_id)], []
+        _print(results[0], quiet=args.quiet)
+
+    unlinked = _link_papers_of(conn, results)
+    if unlinked:
+        _print_error({"error": "the files are stored, but the links between papers were not made", "details": unlinked})
+    if failures or unlinked:
+        sys.exit(1)
 
 
 def cmd_reingest(args: argparse.Namespace) -> None:
@@ -246,6 +259,19 @@ def cmd_correct_papers(args: argparse.Namespace) -> None:
     finally:
         conn.close()
     _print({"corrected": corrected}, quiet=args.quiet)
+
+
+def cmd_link_papers(args: argparse.Namespace) -> None:
+    """Find the citations between stored papers (#557); the store lock keeps the server stopped."""
+    from .links import link_citations
+
+    _require_current_store(args.db)
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        result = link_citations(conn)
+    finally:
+        conn.close()
+    _print(result, quiet=args.quiet)
 
 
 def cmd_status(args: argparse.Namespace) -> None:
@@ -453,6 +479,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_correct.add_argument("file", metavar="FILE", type=Path, help="the JSON list")
 
+    # -- link-papers ----------------------------------------------------------
+    sub.add_parser(
+        "link-papers",
+        help="Find the citations between stored papers and store them as links (server stopped).",
+        description=(
+            "Read the stored text of every registered paper and store a cites link to each stored paper that it names, "
+            "with the passage that shows it. No model, no request to a service. Nothing is deleted: "
+            "citations_unsupported counts the stored citations that the text does not show today, because a person "
+            "made them or a title was corrected since. An ingest of a paper's file and a registration do the same."
+        ),
+    )
+
     # -- re-embed -------------------------------------------------------------
     p_embed = sub.add_parser(
         "re-embed",
@@ -537,6 +575,7 @@ def main(argv: list[str] | None = None) -> None:
         "remove": cmd_remove,
         "rebase-paths": cmd_rebase_paths,
         "correct-papers": cmd_correct_papers,
+        "link-papers": cmd_link_papers,
         "re-embed": cmd_re_embed,
         "rebind": cmd_rebind,
         "status": cmd_status,

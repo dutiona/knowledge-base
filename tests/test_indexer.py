@@ -90,6 +90,7 @@ def test_build_parser_subcommands():
         "schema": ["schema"],
         "redact": ["redact", "--rewrite"],
         "rebase-paths": ["rebase-paths", "/corpus/a", "/corpus/b"],
+        "link-papers": ["link-papers"],
     }
     for subcmd, argv in test_args.items():
         args = parser.parse_args(argv)
@@ -749,6 +750,7 @@ _WRITING = {
     "migrate": ["migrate"],
     "redact": ["redact", "--rewrite"],
     "correct-papers": ["correct-papers", "{doc}"],
+    "link-papers": ["link-papers"],
 }
 _READ_ONLY = {
     "status": ["status"],
@@ -1111,7 +1113,8 @@ def test_rebase_paths_refuses_with_its_reason(tmp_path, capsys, monkeypatch, old
 # --- #744: a command on what a store already holds refuses before it opens it ---
 
 _ON_AN_EXISTING_STORE = [
-    _WRITING[name] for name in ("rebase-paths", "remove", "reingest", "re-embed", "rebind", "redact", "correct-papers")
+    _WRITING[name]
+    for name in ("rebase-paths", "remove", "reingest", "re-embed", "rebind", "redact", "correct-papers", "link-papers")
 ]
 
 
@@ -1240,3 +1243,77 @@ def test_correct_papers_refuses_a_file_that_is_no_list(tmp_path, capsys, content
 
     assert "corrections.json is not a JSON list" in json.loads(capsys.readouterr().err)["error"]
     assert db.read_bytes() == before
+
+
+# --- #557: the links between papers ---
+
+_CITED_TITLE = "A Generic Library for Digital Topology and Its Uses"
+
+
+def _corpus(tmp_path):
+    """A store and a folder of two papers, one naming the other; both are registered."""
+    from knowledge_base.ingest import ingest_directory
+    from knowledge_base.papers import register_paper
+
+    conn, db = _setup(tmp_path)
+    folder = tmp_path / "corpus"
+    folder.mkdir()
+    (folder / "cited.md").write_text("# The cited paper\n\nIts own text.\n")
+    (folder / "citing.md").write_text(f"# The citing paper\n\n[1] Doe. {_CITED_TITLE}. 2019.\n")
+    with fake_embedding_provider():
+        ingest_directory(conn, folder)
+    for name, title in (("cited.md", _CITED_TITLE), ("citing.md", "The paper that cites the other one")):
+        register_paper(conn, title, ["Doe, Jane"], 2020, source_uri=str(folder / name))
+    conn.close()
+    return db, folder
+
+
+def _citations(db) -> int:
+    conn = get_connection(db)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM relationships WHERE relation_type = 'cites'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_link_papers_makes_the_citations_and_needs_no_embedder(tmp_path, capsys, monkeypatch):
+    db, _ = _corpus(tmp_path)
+    for name in ("PROVIDER", "MODEL", "DIM", "URL"):
+        monkeypatch.delenv(f"KNOWLEDGE_BASE_EMBED_{name}", raising=False)
+
+    assert _exit_of(["--db", str(db), "link-papers"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == {"citations": 1, "citations_added": 1, "citations_unsupported": 0}
+    assert _citations(db) == 1
+
+
+@pytest.mark.parametrize("bad_file", [False, True])
+def test_ingesting_a_folder_with_papers_makes_their_links_in_one_pass(tmp_path, capsys, bad_file):
+    db, folder = _corpus(tmp_path)
+    if bad_file:
+        (folder / "broken.pdf").write_bytes(b"not a PDF")
+    with fake_embedding_provider():
+        assert _exit_of(["--db", str(db), "--quiet", "ingest", str(folder)]) == int(bad_file)
+    assert _citations(db) == 1
+    conn = get_connection(db)
+    assert [row["status"] for row in conn.execute("SELECT status FROM jobs")] == ["completed"]
+    conn.close()
+
+
+def test_ingesting_a_file_that_is_no_paper_queues_no_pass(tmp_path):
+    db, doc = _store(tmp_path)
+    with fake_embedding_provider():
+        assert _exit_of(["--db", str(db), "--quiet", "ingest", str(doc)]) == 0
+    conn = get_connection(db)
+    assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+    conn.close()
+
+
+def test_ingest_exits_non_zero_when_the_pass_failed(tmp_path, capsys):
+    db, folder = _corpus(tmp_path)
+    with (
+        fake_embedding_provider(),
+        patch("knowledge_base.links.link_citations", side_effect=RuntimeError("boom")),
+    ):
+        assert _exit_of(["--db", str(db), "--quiet", "ingest", str(folder / "citing.md")]) == 1
+    assert "boom" in capsys.readouterr().err

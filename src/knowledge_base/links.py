@@ -12,10 +12,13 @@ import re
 import sqlite3
 import unicodedata
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import pairwise
 
-__all__ = ["link_citations"]
+from .jobs import LINKS_JOB, submit_job
+
+__all__ = ["link_citations", "request_links"]
 
 #: Folded length from which a title is enough alone, and below which it says nothing even beside its author.
 _TITLE_ALONE = 30
@@ -170,3 +173,10 @@ def link_citations(conn: sqlite3.Connection) -> dict[str, int]:
         "citations_added": total - len(stored),
         "citations_unsupported": len(stored - found.keys()),
     }
+
+
+def request_links(conn: sqlite3.Connection, documents: Iterable[str]) -> int | None:
+    """Queue one pass over all papers when one of *documents* is a registered paper's file; its job id, or None."""
+    owner = dict(conn.execute("SELECT path, paper_id FROM paper_paths").fetchall())
+    paper_id = next((owner[name] for name in documents if name in owner), None)
+    return None if paper_id is None else submit_job(conn, paper_id, LINKS_JOB, {"paper_id": paper_id})
