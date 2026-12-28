@@ -209,6 +209,28 @@ def test_failed_migration_restores_backup(tmp_path, monkeypatch):  # AC-4 keysto
         conn2.close()
 
 
+def test_a_store_whose_backup_is_damaged_is_not_migrated(tmp_path, monkeypatch):
+    """The backup is the way back from a failed step, so no step runs on a store that cannot give a sound one."""
+    db = tmp_path / "k.db"
+    conn = get_connection(db)
+    init_schema(conn)
+    conn.execute("INSERT INTO papers (title) VALUES ('A')")
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    conn.execute("INSERT INTO jobs (paper_id, job_type, status) VALUES (1, 'auto_relate', 'no such status')")
+    conn.execute("PRAGMA ignore_check_constraints = OFF")
+    conn.commit()
+    current = m.CURRENT_SCHEMA_VERSION
+    monkeypatch.setattr(m, "CURRENT_SCHEMA_VERSION", current + 1)
+    monkeypatch.setattr(m, "_MIGRATIONS", {current + 1: (lambda c: None, False)})
+
+    with pytest.raises(KnowledgeBaseError, match=r"backup failed integrity_check.*CHECK constraint failed in jobs"):
+        m.migrate(conn, backup_dir=tmp_path / "bk")
+
+    conn.close()
+    assert m.peek_schema_version(db) == current
+    assert list((tmp_path / "bk").glob("*.db")) == []  # nothing that passes for a backup
+
+
 # --- peek + report (Phase 3, F7) -----------------------------------------------
 
 
