@@ -46,6 +46,8 @@ The rule:
 
 **What it misses:** a reference whose title is printed otherwise than the store has it, such as a preprint's earlier title or an abbreviation. How many it misses has not been counted.
 
+**What it can get wrong:** a title that stands whole inside another work's title counts as named, and so does a DOI that goes on after a hyphen or another sign, as `10.1000/abc` in `10.1000/abc-2`. Readers who saw only the passage and the cited work found no wrong citation among the last 40 and 52 they read.
+
 **Nothing is deleted.** The store does not record whether a person or the pass made a link, so the pass only adds. `citations_unsupported` counts the stored citations that the text does not show today: those that a person added for another reason, and those that a corrected title or a new text no longer supports. No tool removes a link; with the server stopped, SQL does: `DELETE FROM relationships WHERE id = ...`, the id being the one `get_relationships_tool` gives.
 
 A link that is there keeps its confidence. Its evidence changes only when it has none, or when that passage has left the paper's current text.
