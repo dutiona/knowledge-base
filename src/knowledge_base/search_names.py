@@ -1,0 +1,40 @@
+"""The names whose signs count in the keyword search: ``C++`` is not ``C`` (#684).
+
+FTS5 drops ``+`` and ``#``. So each name of the store's ``search_names`` table is written as a word, ``C++`` as
+``Cplusplus-``, in what the index reads and in what a query searches. Only the index sees it: stored text never changes.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from functools import lru_cache
+
+__all__ = ["NAMES_SQL", "register", "spelled"]
+
+#: The list as SQL gives it to ``spelled``, read at each write: no trigger holds the names of the moment it was made.
+NAMES_SQL = "(SELECT group_concat(name, ' ') FROM search_names)"
+
+
+@lru_cache(maxsize=8)
+def _pattern(names: str) -> re.Pattern[str]:
+    longest_first = sorted(names.split(), key=len, reverse=True)
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, longest_first))})", re.IGNORECASE | re.ASCII)
+
+
+def spelled(text: str, names: str | None) -> str:
+    """*text* with each of *names* (separated by spaces) written as a word and a dash: ``C++20`` as ``Cplusplus-20``.
+
+    The dash ends the word for FTS5 and keeps a query's token whole, so ``C++20`` is the phrase "cplusplus 20", which
+    ``C++`` finds too. A name inside a longer word (``libstdc++``) is left alone.
+
+    An index keeps what this gave when it was built: changing it takes a schema version that rebuilds ``chunks_fts``.
+    """
+    if not names:
+        return text
+    return _pattern(names).sub(lambda name: name[0].replace("+", "plus").replace("#", "sharp") + "-", text)
+
+
+def register(conn: sqlite3.Connection) -> None:
+    """Let the SQL of *conn* call ``spelled``, as the triggers of ``chunks`` and the view ``chunks_named`` do."""
+    conn.create_function("spelled", 2, spelled, deterministic=True)

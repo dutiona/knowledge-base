@@ -57,8 +57,14 @@ def _way_back_to(conn: sqlite3.Connection, version: int) -> None:
     conn.executescript(way_back)
 
 
+def roll_back_v9(conn: sqlite3.Connection) -> None:
+    """Take a store of the current schema back to v8."""
+    _way_back_to(conn, 8)
+
+
 def roll_back_v8(conn: sqlite3.Connection) -> None:
-    """Take a v8 store back to v7."""
+    """Take a store of the current schema back to v7."""
+    roll_back_v9(conn)
     _way_back_to(conn, 7)
 
 

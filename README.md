@@ -256,6 +256,52 @@ The kernel releases the lock when its holder exits, however it exits, so a kille
 Never delete the lock file: deleting a held one lets a second writer in. The lock holds between processes of one host,
 containers sharing the database's volume included, never across hosts or on a network filesystem.
 
+**Upgrading to schema v9** (#684, the names whose signs count in the keyword search): stop the unit and run
+`knowledge-base-ingest migrate` once; it backs the database up first, adds the table `search_names` and the view
+`chunks_named`, and rebuilds the keyword index. Until then the server exits 78 naming that command. No passage, chunk id or
+vector changes.
+
+The triggers of `chunks` now call a function that only knowledge-base gives SQLite. So the plain `sqlite3` shell still
+counts and ranks matches, reads `chunks`, and runs `PRAGMA integrity_check`, `.dump`, `VACUUM` and the block below. It can
+no longer write a passage, rebuild the index or read text through `chunks_fts` and `chunks_named`: `no such function:
+spelled`.
+
+A build on schema v8 refuses the store from then on. To roll back, stop the unit, run this on the database with
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file:
+
+```sql
+BEGIN IMMEDIATE;
+INSERT INTO config SELECT key, value FROM config WHERE key = 'schema_version' AND value <> '9';
+DROP TRIGGER chunks_ai;
+DROP TRIGGER chunks_ad;
+DROP TRIGGER chunks_au;
+DROP TABLE chunks_fts;
+DROP VIEW chunks_named;
+DROP TABLE search_names;
+CREATE VIRTUAL TABLE chunks_fts USING fts5(
+  content,
+  content='chunks',
+  content_rowid='id',
+  tokenize='porter unicode61'
+);
+CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+  INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;
+CREATE TRIGGER chunks_au AFTER UPDATE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+  INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content);
+END;
+INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild');
+UPDATE config SET value = '8' WHERE key = 'schema_version' AND value = '9';
+COMMIT;
+```
+
+`UNIQUE constraint failed: config.key` means that the store is not at the schema version the block is for, and nothing has
+changed: to go back several versions, run the blocks newest first.
+
 **Upgrading to schema v8** (#677, a document's revisions): stop the unit and run `knowledge-base-ingest migrate` once; it
 backs the database up first. It gives each document a current revision, adds the table `documents` and the view
 `all_passages`, and drops the folder summaries, which no search read any more (#723). Until then the server exits 78
@@ -274,9 +320,8 @@ table's title with its table (#745, #764). `ingest` keeps the old passages as hi
 conclusions that rest on them. Every new passage is embedded.
 
 A build on schema v7 refuses the store from then on. To roll back, stop the unit, run this on the database with
-`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file. `UNIQUE constraint failed: config.key`
-means that the store is not at schema v8, and nothing has changed: to go back several versions, run the blocks newest
-first.
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file (from a later
+schema, run the statements of each later version first, newest first):
 
 ```sql
 BEGIN IMMEDIATE;
@@ -598,7 +643,8 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
 - `documents` — each document's current revision (schema v8)
 - `chunk_occurrences` — the documents that hold each passage, where and in which revision (schema v7); the view `passages`
   joins the two for the current revisions, and `all_passages` for every revision
-- `chunks_fts` — FTS5 full-text index (auto-synced via triggers)
+- `chunks_fts` — FTS5 full-text index (auto-synced via triggers), which reads the names of `search_names` as words
+- `search_names` — the names whose signs count in the keyword search (schema v9)
 - `chunks_vec` — sqlite-vec vector index
 - `papers` / `papers_fts` — paper metadata with full-text search
 - `relationships` — inter-paper relationships
@@ -652,7 +698,7 @@ database and checked at every start (see [Configuration](#configuration)).
 | `llm_provider`   | `ollama`      | LLM provider: `ollama` (native API) or `openai_compat` (OpenAI-compatible) |
 | `llm_model`      | `qwen3.5:27b` | Model name passed to the provider                                          |
 | `llm_base_url`   | _(unset)_     | Base URL for `openai_compat` provider (e.g. `http://192.168.1.41:1234`)    |
-| `schema_version` | `8`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
+| `schema_version` | `9`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
 
 ## Limitations
 

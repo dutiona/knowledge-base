@@ -394,17 +394,33 @@ session to every document sharing the chunk. See
 
 {term}`FTS5` virtual table for full-text keyword search over chunk content. Content-synced with `chunks` via triggers.
 
-| Column    | Type | Description                                    |
-| --------- | ---- | ---------------------------------------------- |
-| `content` | TEXT | Indexed content (synced from `chunks.content`) |
+| Column    | Type | Description                                                                             |
+| --------- | ---- | --------------------------------------------------------------------------------------- |
+| `content` | TEXT | Indexed content: `chunks.content`, with each name of `search_names` written as a word    |
 
-**Configuration:** `content='chunks'`, `content_rowid='id'`, `tokenize='porter unicode61'`
+**Configuration:** `content='chunks_named'` (since schema v9), `content_rowid='id'`, `tokenize='porter unicode61'`
 
 **Triggers:**
 
 - `chunks_ai` -- AFTER INSERT on chunks: inserts into FTS index
 - `chunks_ad` -- AFTER DELETE on chunks: removes from FTS index
 - `chunks_au` -- AFTER UPDATE on chunks: removes old, inserts new
+
+---
+
+### search_names
+
+Schema v9 (#684). The names whose signs count in the keyword search, one lower-case name a row, such as `c++`.
+
+| Column | Type | Constraints | Description |
+| ------ | ---- | ----------- | ----------- |
+| `name` | TEXT | PRIMARY KEY | The name    |
+
+The view `chunks_named (id, content)` gives each chunk's text with these names written as words (`C++` as `Cplusplus-`),
+by the SQL function `spelled` that every connection of knowledge-base registers. `rebuild` and `integrity-check` read it;
+the triggers call the same function on the text they index.
+
+**Migration:** `migrate.add_v9_search_names()`. The README has the way back.
 
 ---
 
