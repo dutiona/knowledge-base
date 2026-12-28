@@ -66,6 +66,7 @@ Source lives in `src/knowledge_base/`. Each module owns its domain:
 - `db.py` — SQLite schema, migrations, batched SQL helpers
 - `documents.py` — document names: a file's place in the corpus folder, or its path, and moving them
 - `ingest.py` — ingestion pipeline (PDF via pymupdf4llm, Python via AST, web via trafilatura, fixed-size chunking for the rest)
+- `page_text.py` — the page file: another reader's text for a PDF's damaged pages, and the test it must pass
 - `redact.py` — secret redaction (memory-engine's rules); `redact_store.py` — the `redact` maintenance command
 - `search.py` — hybrid search: FTS5 BM25 + sqlite-vec cosine, merged via RRF (k=60)
 - `extraction.py` — LLM extraction using map-reduce for long documents

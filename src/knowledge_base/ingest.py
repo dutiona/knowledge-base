@@ -808,8 +808,11 @@ def ingest_file(
 
     Returns ``file``, the document's name (``documents.document_name``, which may refuse the file), ``chunks_added`` and
     ``chunks_skipped``, with ``revision`` and ``chunks_superseded`` when it holds text, and for a PDF ``passages`` and
-    ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character. Raises
-    ``PdfParseError`` or ``NotTextError`` when the file cannot be read as its type; nothing is then stored.
+    ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character. A PDF with
+    a page file beside it also returns ``page_text``: the reader, the pages ``used``, those ``refused`` with the reason,
+    and how many were ``unneeded`` (``page_text.choose``). Raises ``PdfParseError`` or ``NotTextError`` when the file
+    cannot be read as its type, and ``PageTextError`` when its page file is refused or when ingesting it would undo a
+    repair made from one; nothing is then stored.
     """
     name = document_name(conn, path)  # first: a refused file is not read
     path = path.resolve()
@@ -897,8 +900,8 @@ def reingest_file(
     are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
     a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
     recorded. Every new passage is embedded before the first write; any failure changes nothing. A PDF's result counts
-    its passages as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never ingested, and
-    what ``ingest_file`` raises.
+    its passages and names its ``page_text`` as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone
+    or was never ingested, and what ``ingest_file`` raises.
     """
     source_uri = document_name(conn, path)
     path = path.resolve()
