@@ -2,7 +2,7 @@
 
 For each registered paper, the store links the 5 papers closest to it in its folder, and the 3 closest in other folders. They are `similar` links, with the closeness as their confidence. No model runs for it: it compares the vectors that the ingest stored.
 
-**What a closest paper is.** A paper whose text, taken as a whole, is close in meaning to this one's. It does not say that one builds on the other, that they agree, or that either cites the other: [citations](relationships-conclusions.md#citations) say that. The closest papers are always listed, however far they are, so a paper with nothing near it has 8 of them too.
+**What a closest paper is.** A paper whose text, taken as a whole, is close in meaning to this one's. It does not say that one builds on the other, that they agree, or that either cites the other: [citations](relationships-conclusions.md#citations) say that. The closest papers are listed however far they are, as many as the store has up to 8, so a paper with nothing near it has them too.
 
 ## The rule
 

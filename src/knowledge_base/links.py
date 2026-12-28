@@ -222,14 +222,14 @@ def _find_closest(conn: sqlite3.Connection) -> tuple[str, list[tuple[int, int, f
     """The vector table read, and every (paper, neighbour, closeness) that it gives; writes nothing."""
     table = get_vec_table_name(conn)
     directions = _directions(conn, table)
-    if not directions:
-        return table, []
     folders = {
         row["paper_id"]: posixpath.dirname(row["path"])
         for row in conn.execute("SELECT paper_id, path FROM paper_paths ORDER BY is_primary, id DESC")
     }
-    papers = list(directions)
-    matrix = np.stack(list(directions.values()))
+    papers = [paper for paper in directions if paper in folders]  # one deleted meanwhile has none
+    if not papers:
+        return table, []
+    matrix = np.stack([directions[paper] for paper in papers])
     # Rounded, so that equal papers stay equal whatever their place in the product; the sort then keeps the id's order.
     closeness = np.round(matrix @ matrix.T, 12)
     found = []

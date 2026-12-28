@@ -371,6 +371,31 @@ def test_a_paper_without_a_direction_has_no_link_and_is_no_neighbour(plane, vect
     assert _ids(_closest(plane, a)) == [b]
 
 
+def test_a_paper_deleted_while_the_vectors_are_read_is_no_error(plane):
+    a, b, c = (_placed(plane, f"/a/{n}.pdf", _at(n)) for n in range(3))
+    active = links.get_active_space
+
+    def delete_meanwhile(conn):  # between the reading of the passages and that of their vectors
+        conn.execute("DELETE FROM paper_paths WHERE paper_id = ?", (b,))
+        conn.execute("DELETE FROM papers WHERE id = ?", (b,))
+        conn.commit()
+        return active(conn)
+
+    with patch.object(links, "get_active_space", side_effect=delete_meanwhile):
+        assert link_closest(plane) == {"closest_links": 2}
+    assert _ids(_closest(plane, a)) == [c]
+
+
+def test_the_folder_is_the_primary_files_though_only_the_other_has_text(plane):
+    paper = _placed(plane, "/b/copy.pdf", _at(0))
+    plane.execute("UPDATE paper_paths SET is_primary = 0")
+    plane.execute("INSERT INTO paper_paths (paper_id, path, is_primary) VALUES (?, '/a/scan.pdf', 1)", (paper,))
+    for n in range(1, 5):
+        _placed(plane, f"/a/{n}.pdf", _at(n))
+    link_closest(plane)
+    assert len(_closest(plane, paper)) == 4
+
+
 def test_equal_closeness_goes_by_paper_and_every_run_gives_the_same_links(plane):
     papers = [_placed(plane, f"/a/{n}.pdf", _at(12)) for n in range(9)]
     link_closest(plane)
