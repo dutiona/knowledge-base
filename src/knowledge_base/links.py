@@ -153,7 +153,7 @@ def _find_citations(conn: sqlite3.Connection) -> dict[tuple[int, int], int]:
             if citing.year and cited.year and cited.year > citing.year + 1:
                 continue
             evidence = None
-            if cited.title in folded:
+            if len(cited.title) >= _TITLE_MIN and cited.title in folded:
                 evidence = _evidence(citing, cited)
             if evidence is None and len(cited.doi) >= _DOI_MIN and cited.doi in raw:
                 evidence = _doi_evidence(citing, cited.doi)
