@@ -28,6 +28,8 @@
 
 ## 0. Why (the gap)
 
+*As it was in June 2026, before this system.*
+
 KB's current labels are an unstructured pile: the default GitHub set
 (`bug`, `enhancement`, `documentation`, `duplicate`, `help wanted`, …) plus
 ad-hoc bare words with **no dimension prefix** — `high`/`medium`/`low`,
@@ -312,28 +314,11 @@ borrow the reify palette per dimension (type=varied, area=blue/green family,
 `priority:critical`/`severity:critical`=`b60205`, etc.). This is the
 reproducible migration mechanism + living source of truth.
 
-### 5.3 CI (`ci.yml`) — **accepted**
+### 5.3 CI (`ci.yml`)
 
-KB has **no CI at all**; both reference repos do. Minimal gate on push/PR:
-
-```yaml
-name: CI
-on: [push, pull_request]
-jobs:
-  lint-and-test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync
-      - run: uv run ruff check src/ tests/
-      - run: uv run ruff format --check src/ tests/
-      - run: uv run pytest -q -m "not slow"
-```
-
-> `-m "not slow"` excludes the `@pytest.mark.slow` tests that need a live
-> Ollama/network (per CLAUDE.md testing conventions). A follow-up can add a
-> nightly job that runs the slow suite against a service container if wanted.
+Runs on every push and pull request: lint, format, the fast tests and the types.
+It leaves out the tests marked `slow`. The merge gate is the longer Verify list of
+`AGENTS.md`.
 
 ---
 
