@@ -49,7 +49,7 @@ def _follow(tmp_path, new_passages: dict[str, list[str]], *judgments: golden.Jud
 def test_an_unchanged_passage_keeps_its_judgment(tmp_path):
     followed = _follow(tmp_path, {DOC: [OLD]}, _full())
     assert followed.questions[0].judgments == (_full(),)
-    assert followed.counts == {"kept": 1, "by span": 0, "whole": 0, "to grade": 0, "listed": 0}
+    assert followed.counts == {"kept": 1, "by span": 0, "whole": 0, "covered": 0, "to grade": 0, "listed": 0}
 
 
 def test_a_full_answer_follows_its_span_into_the_passage_that_holds_it(tmp_path):
@@ -139,15 +139,38 @@ def test_a_short_passage_that_changed_still_has_a_home_to_grade(tmp_path):
     old = _store(tmp_path, "old", {DOC: [short]})
     new = _store(tmp_path, "new", {DOC: [changed, "wholly unrelated words about another subject entirely"]})
     followed = carry.follow(old, new, [_question(golden.Judgment(DOC, hash_of(short), 2))])
-    assert followed.to_grade == {"q1": [hash_of(changed)]} and followed.unplaced == []
+    assert followed.to_grade == {"q1": [hash_of(changed)]} and followed.listed == []
 
 
-def test_a_judgment_whose_words_are_all_gone_is_said_and_not_dropped_quietly(tmp_path):
+def test_a_judgment_whose_words_are_all_gone_is_listed_and_stops_the_carry(tmp_path):
     old = _store(tmp_path, "old", {DOC: ["alpha beta gamma delta"]})
     new = _store(tmp_path, "new", {DOC: ["wholly unrelated words"]})
-    followed = carry.follow(old, new, [_question(golden.Judgment(DOC, hash_of("alpha beta gamma delta"), 1))])
-    assert followed.unplaced == ["q1: a judgment of agent-memory/a.pdf finds no new passage that holds its words"]
-    assert followed.counts["to grade"] == 1
+    questions = [_question(golden.Judgment(DOC, hash_of("alpha beta gamma delta"), 1))]
+    followed = carry.follow(old, new, questions)
+    assert followed.listed == ["q1: a judgment of agent-memory/a.pdf finds no new passage that holds its words"]
+    assert (followed.counts["to grade"], followed.counts["listed"]) == (0, 1)
+
+    text, said = carry.run(old, new, questions, (lambda _q: [], lambda _q: []), tmp_path / "golden")
+    assert text is None and "nothing was written" in said[-1]
+
+
+def test_a_judgment_whose_text_went_into_a_passage_already_judged_for_its_part_is_covered(tmp_path):
+    """The 2 follows its span into the new passage; the 1 of the neighbouring window lost a word and went there too."""
+    neighbour = "Another window of the same page. " + ANSWER + " And a few more words that follow it closely here."
+    merged = OLD + " " + neighbour.replace("closely", "tightly")
+    old, new = _store(tmp_path, "old", {DOC: [OLD, neighbour]}), _store(tmp_path, "new", {DOC: [merged]})
+    followed = carry.follow(old, new, [_question(_full(), golden.Judgment(DOC, hash_of(neighbour), 1))])
+    assert [(j.content_hash, j.relevance) for j in followed.questions[0].judgments] == [(hash_of(merged), 2)]
+    assert (followed.counts["by span"], followed.counts["covered"], followed.counts["to grade"]) == (1, 1, 0)
+    assert followed.to_grade == {} and followed.listed == []
+
+
+def test_a_judged_text_that_ends_with_white_space_needs_white_space_there(tmp_path):
+    old = _store(tmp_path, "old", {DOC: ["an answer of 42 units"]})
+    new = _store(tmp_path, "new", {DOC: ["the year 1420 of our era"]})
+    judgment = golden.Judgment(DOC, hash_of("an answer of 42 units"), 2, span=(12, 16))  # " 42 "
+    followed = carry.follow(old, new, [_question(judgment)])
+    assert followed.questions[0].judgments == () and followed.counts["by span"] == 0
 
 
 def test_a_passage_cut_inside_a_word_follows_into_the_passage_that_holds_it(tmp_path):
@@ -180,7 +203,7 @@ def test_every_judgment_is_kept_carried_to_grade_or_listed(tmp_path):
     judgments = (_full(), golden.Judgment(DOC, hash_of("kept as it is"), 1))
     gone = golden.Judgment("agent-memory/gone.pdf", hash_of("a passage of a paper"), 1)
     followed = carry.follow(old, new, [_question(*judgments, gone)])
-    assert followed.counts == {"kept": 1, "by span": 0, "whole": 0, "to grade": 1, "listed": 1}
+    assert followed.counts == {"kept": 1, "by span": 0, "whole": 0, "covered": 0, "to grade": 1, "listed": 1}
     assert sum(followed.counts.values()) == 3
 
 
@@ -319,7 +342,7 @@ def test_a_store_that_did_not_change_gives_the_same_set_and_writes_no_batch(tmp_
     text, said = carry.run(old, new, questions, NO_POOL, tmp_path / "golden")
 
     assert text == carry.lines(questions)
-    assert said[0] == "judgments: 1 kept, 0 by span, 0 whole, 0 to grade, 0 listed"
+    assert said[0] == "judgments: 1 kept, 0 by span, 0 whole, 0 covered, 0 to grade, 0 listed"
     assert not (tmp_path / "golden").exists()
 
 
@@ -413,7 +436,7 @@ def test_the_commands_carry_a_set_to_a_named_snapshot_and_record_adopts_it(tmp_p
     monkeypatch.setattr(commands, "PAGE", page)
 
     commands.carry(argparse.Namespace(snapshot=names["new"], renamed=[], grades=[]))
-    assert "judgments: 1 kept, 0 by span, 0 whole, 0 to grade, 0 listed" in capsys.readouterr().out
+    assert "judgments: 1 kept, 0 by span, 0 whole, 0 covered, 0 to grade, 0 listed" in capsys.readouterr().out
     assert committed.read_text() == json.dumps(line) + "\n" and not (tmp_path / "golden").exists()
 
     commands.record(argparse.Namespace(snapshot=names["new"]))

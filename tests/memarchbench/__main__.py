@@ -16,7 +16,7 @@ from pathlib import Path
 
 import tempfile
 
-from knowledge_base.db import require_active_space
+from knowledge_base.db import require_active_space, space_query_instruction
 from knowledge_base.settings import IDENTITY_FIELDS
 
 from . import carry as carrying
@@ -99,6 +99,8 @@ def carry(args: argparse.Namespace) -> None:
         space = require_active_space(conn)
         if {field: space[field] for field in IDENTITY_FIELDS} != vectors[0]:
             raise SystemExit("carry needs both snapshots to hold the embedder the query vectors were made with")
+    if space_query_instruction(require_active_space(old)) != space_query_instruction(require_active_space(new)):
+        raise SystemExit("carry needs both snapshots to ask their queries with the same instruction")
     recorded = {question.id: question for question in questions}
     pools = (lambda q: replay.pool(new, q, vectors), lambda q: replay.pool(old, recorded[q.id], vectors))
     parts = GOLDEN / "parts.json"

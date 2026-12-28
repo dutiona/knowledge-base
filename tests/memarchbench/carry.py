@@ -33,11 +33,11 @@ class Followed:
     questions: list[golden.Question]
     #: By question, the hashes of the new passages to grade because a judgment of theirs could not follow.
     to_grade: dict[str, list[str]]
-    #: One line for each judgment whose document holds no passage in the new snapshot.
+    #: One line for each judgment that has no place in the new snapshot: its document holds no passage there, or no
+    #: new passage of the document shares a word with it.
     listed: list[str]
-    #: One line for each judgment to grade that no new passage of its document shares a word with: its text is gone.
-    unplaced: list[str]
-    #: How many judgments were kept, followed by their span, followed whole, sent to grading and listed.
+    #: How many judgments were kept, followed by their span, followed whole, covered by a carried judgment of the
+    #: passage their text went to, sent to grading and listed.
     counts: dict[str, int]
 
 
@@ -47,7 +47,10 @@ def _anywhere(text: str) -> re.Pattern[str]:
     It may start or end inside a word: a passage cut by size does, and the new passage then holds it within a word.
     """
     words = text.split()
-    return re.compile(r"\s+".join(map(re.escape, words)) if words else r"(?!)")  # nothing to find matches nowhere
+    if not words:
+        return re.compile(r"(?!)")  # nothing to find matches nowhere
+    before, after = (r"\s+" if edge.isspace() else "" for edge in (text[0], text[-1]))
+    return re.compile(before + r"\s+".join(map(re.escape, words)) + after)
 
 
 def _runs(text: str) -> set[tuple[str, ...]]:
@@ -86,12 +89,12 @@ def follow(
         raise ValueError(f"{len(private)} renamed documents are not <public folder>/<file>")  # never printed
     held = _passages(new)
     before = {content_hash for (content_hash,) in old.execute("SELECT content_hash FROM chunks")}
-    unplaced: list[str] = []
-    counts = {"kept": 0, "by span": 0, "whole": 0, "to grade": 0, "listed": 0}
+    counts = {"kept": 0, "by span": 0, "whole": 0, "covered": 0, "to grade": 0, "listed": 0}
     followed, to_grade, listed = [], {}, []
     for question in questions:
         carried: dict[tuple[str, int], golden.Judgment] = {}
         again: set[str] = set()
+        moved: list[tuple[golden.Judgment, list[str]]] = []  # those that could not follow, with their homes
 
         def take(judgment: golden.Judgment) -> None:
             key = (judgment.content_hash, judgment.part)
@@ -125,20 +128,26 @@ def follow(
                 continue
             # Its text moved to passages the recorded snapshot did not hold: those that share a run of its words,
             # else the one that shares the most words, so that a short or much changed passage still has a home.
-            counts["to grade"] += 1
             fresh = [(content_hash, new_text) for content_hash, new_text in passages if content_hash not in before]
             runs, words = _runs(text), set(_WORD.findall(text.lower()))
             homes = [content_hash for content_hash, new_text in fresh if runs & _runs(new_text)]
             if not homes and fresh:
                 shared, nearest = max((len(words & set(_WORD.findall(t.lower()))), h) for h, t in fresh)
                 homes = [nearest] if shared else []
+            moved.append((there, homes))
+        for judgment, homes in moved:
             if not homes:
-                unplaced.append(f"{question.id}: a judgment of {doc} finds no new passage that holds its words")
-            again.update(homes)
+                counts["listed"] += 1
+                listed.append(f"{question.id}: a judgment of {judgment.doc} finds no new passage that holds its words")
+            elif all((home, judgment.part) in carried for home in homes):
+                counts["covered"] += 1  # a carried judgment already speaks for the passage its text went to
+            else:
+                counts["to grade"] += 1
+                again.update(homes)
         followed.append(dataclasses.replace(question, judgments=tuple(carried.values())))
         if again:
             to_grade[question.id] = sorted(again)
-    return Followed(followed, to_grade, listed, unplaced, counts)
+    return Followed(followed, to_grade, listed, counts)
 
 
 #: A question's pool: the passages to look at for it, as ``(content_hash, text)``; ``replay.pool`` is one.
@@ -293,11 +302,11 @@ def run(
     """
     followed = follow(old, new, questions, renamed)
     said = ["judgments: " + ", ".join(f"{count} {what}" for what, count in followed.counts.items())]
-    said += followed.unplaced
     if answers and len(answers) != READERS:
         return None, [*said, f"the set takes {READERS} readers' answers, --grades once for each: nothing was written"]
     if followed.listed:
-        return None, [*said, *followed.listed, "nothing was written: name a renamed document with --renamed OLD=NEW"]
+        how = "name a renamed document with --renamed OLD=NEW, or take out of the set a judgment whose text is gone"
+        return None, [*said, *followed.listed, f"nothing was written: {how}"]
     asked = wanted(new, followed, *pools)
     count = sum(map(len, asked.values()))
     if asked and not answers:
