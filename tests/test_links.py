@@ -11,8 +11,8 @@ import pytest
 
 from knowledge_base import links
 from knowledge_base.db import get_connection, init_schema, insert_chunk_vec
-from knowledge_base.exceptions import KnowledgeBaseError
-from knowledge_base.links import link_citations, link_closest
+from knowledge_base.exceptions import KnowledgeBaseError, NotFoundError
+from knowledge_base.links import _quote, link_citations, link_closest, links_of
 from knowledge_base.papers import add_relationship, correct_paper, register_paper
 from tests.conftest import _hold, add_chunk, add_revision
 
@@ -459,3 +459,178 @@ def test_a_change_between_the_reading_and_the_writing(plane, change):
         else:
             assert link_closest(plane) == {"closest_links": 2}
             assert _ids(_closest(plane, a)) == [c]
+
+
+# ---------------------------------------------------------------------------
+# The papers linked to one paper (#790)
+# ---------------------------------------------------------------------------
+
+_REFERENCES = """[1] A. Roe. Cells and Complexes. Journal of Cells, 1999. [2] J. Doe. A Géneric Li-
+brary for **Digital Topology** and its Uses. In Proceedings of Something Long Enough, volume 12, 2019, pages 1-20.
+[3] B. Moe. Another Work on Images. 2001. [4] C. Loe. A Fourth Work, Which Has a Rather Long Title. 2003. [5] D. Zoe.
+The Fifth Work of This List. Publisher and Sons, Paris, 2005."""
+
+
+def test_a_quote_shows_the_reference_and_little_else():
+    quote = _quote(_REFERENCES, LONG, None)
+    assert quote is not None
+    assert "A Géneric Li-\nbrary for **Digital Topology** and its Uses. In Proceedings" in quote  # as it is written
+    assert "J. Doe" in quote and "2019" in quote and "Fifth" not in quote
+    assert quote.endswith("…") and not quote.startswith("…")
+
+
+@pytest.mark.parametrize(
+    ("passage", "title", "doi", "quote"),
+    [
+        ("x" * 200 + "doi:10.1/ABC.68. " + "y" * 200, LONG, "10.1/abc.68", "…" + "x" * 146 + "doi:10.1/ABC.68. "),
+        ("see 10.1/abc.681", LONG, "10.1/abc.68", None),
+        ("[1] Doe. A Generic Library for Digital", LONG, None, None),
+        (_REFERENCES, "A Work Nobody Names Here", None, None),
+        ("数学形態学 is a title", "数学形態学", None, None),
+        ("see 10.1/abc.68", "数学形態学", "10.1/abc.68", "see 10.1/abc.68"),
+        (f"Doe. {LONG}. 2019.", LONG, None, f"Doe. {LONG}. 2019."),
+    ],
+    ids=["a DOI", "a DOI that goes on", "a cut title", "another work", "no Latin letter", "its DOI", "a short passage"],
+)
+def test_a_quote_holds_the_whole_title_or_doi_or_is_none(passage, title, doi, quote):
+    found = _quote(passage, title, doi)
+    assert (found or "").startswith(quote or "") and (found is None) is (quote is None)
+
+
+def test_a_quote_takes_the_last_mention():
+    """The reference list stands at the end."""
+    quote = _quote(f"We extend {LONG}." + " Some text." * 60 + f" [1] Doe. {LONG}. 2019.", LONG, None)
+    assert quote is not None and quote.endswith("2019.") and "We extend" not in quote
+
+
+def _names(papers: list[dict]) -> list[str]:
+    return [paper["document"] for paper in papers]
+
+
+def test_a_papers_links_are_four_lists(plane):
+    asked = _placed(plane, "/a/asked.pdf", _at(0))
+    cited, _ = _paper(plane, "/b/cited.pdf", LONG, "its own text", year=2002)
+    citing, _ = _paper(plane, "/b/citing.pdf", "A Later Work", "[1] The paper at /a/asked.pdf. 2020.", year=2024)
+    near, far = _placed(plane, "/a/near.pdf", _at(10)), _placed(plane, "/c/far.pdf", _at(60))
+    passage = add_chunk(plane, f"[1] Doe. {LONG}. 2002.", source_uri="/a/asked.pdf", source_type="pdf", chunk_index=1)
+    add_relationship(plane, asked, cited, "cites", 1.0, passage)
+    link_closest(plane)
+    (reference,) = plane.execute("SELECT id FROM chunks WHERE content LIKE '%asked.pdf. 2020.'").fetchone()
+    add_relationship(plane, citing, asked, "cites", 1.0, reference)
+    add_relationship(plane, far, asked, "extends")
+
+    answer = links_of(plane, "/a/asked.pdf")
+
+    note = answer.pop("note")
+    assert "close in meaning" in note
+    assert answer == {
+        "paper": {"title": "The paper at /a/asked.pdf", "year": 2020, "document": "/a/asked.pdf"},
+        "cites": [{"title": LONG, "year": 2002, "document": "/b/cited.pdf", "passage": f"[1] Doe. {LONG}. 2002."}],
+        "cited_by": [
+            {
+                "title": "A Later Work",
+                "year": 2024,
+                "document": "/b/citing.pdf",
+                "passage": "[1] The paper at /a/asked.pdf. 2020.",
+            }
+        ],
+        "closest_in_its_folder": [
+            {"title": "The paper at /a/near.pdf", "year": 2020, "document": "/a/near.pdf", "closeness": 0.98}
+        ],
+        "closest_in_other_folders": [
+            {"title": "The paper at /c/far.pdf", "year": 2020, "document": "/c/far.pdf", "closeness": 0.5}
+        ],
+    }
+    assert near
+
+
+def test_only_the_papers_own_closest_are_shown(plane):
+    """A link goes one way: the lonely paper is not among its neighbours' own closest."""
+    lonely = _placed(plane, "/a/0.pdf", _at(90))
+    for n in range(1, 8):
+        _placed(plane, f"/a/{n}.pdf", _at(n))
+    link_closest(plane)
+    assert lonely
+    assert "/a/0.pdf" not in _names(links_of(plane, "/a/1.pdf")["closest_in_its_folder"])
+    assert _names(links_of(plane, "/a/0.pdf")["closest_in_its_folder"]) == [f"/a/{n}.pdf" for n in range(7, 2, -1)]
+
+
+def test_a_long_list_is_cut_and_says_so(conn):
+    asked, _ = _paper(conn, "/asked.pdf", LONG)
+    for n in range(20):
+        add_relationship(conn, _paper(conn, f"/{n}.pdf", f"Paper {n}", year=2000 + n)[0], asked, "cites")
+    full = links_of(conn, "/asked.pdf")
+    assert _names(full["cited_by"]) == [f"/{n}.pdf" for n in range(19, -1, -1)]
+    assert "not_shown" not in full
+
+    add_relationship(conn, _paper(conn, "/undated.pdf", "Undated", year=None)[0], asked, "cites")
+    cut = links_of(conn, "/asked.pdf")
+    assert cut["cited_by"] == full["cited_by"]
+    assert cut["not_shown"] == {"cited_by": 1}
+
+
+def test_any_of_a_papers_names_finds_it_and_the_primary_one_is_given(conn):
+    asked, _ = _paper(conn, "/main.pdf", LONG)
+    other, _ = _paper(conn, "/other.pdf", "Other")
+    conn.execute("INSERT INTO paper_paths (paper_id, path, is_primary) VALUES (?, '/copy.pdf', 0)", (asked,))
+    add_relationship(conn, other, asked, "cites")
+    assert links_of(conn, "/copy.pdf") == links_of(conn, "/main.pdf")
+    assert links_of(conn, "/copy.pdf")["paper"]["document"] == "/main.pdf"
+    assert _names(links_of(conn, "/other.pdf")["cites"]) == ["/main.pdf"]
+
+
+def test_what_cannot_be_shown_is_null(conn, monkeypatch):
+    asked, (first,) = _paper(conn, "/asked.pdf", "The Asked One", f"[1] Doe. {LONG}. 2019.")
+    fileless = register_paper(conn, "Without a File", ["Doe"], 2020)["paper_id"]
+    named, _ = _paper(conn, "/named.pdf", LONG, year=2019)
+    unnamed, _ = _paper(conn, "/unnamed.pdf", "Never Named in That Passage", year=2018)
+    add_relationship(conn, asked, fileless, "cites")
+    add_relationship(conn, asked, named, "cites", 1.0, first)
+    add_relationship(conn, asked, unnamed, "cites", 1.0, first)
+    shown = links_of(conn, "/asked.pdf")["cites"]
+    assert [(paper["document"], paper["passage"]) for paper in shown] == [
+        (None, None),
+        ("/named.pdf", f"[1] Doe. {LONG}. 2019."),
+        ("/unnamed.pdf", None),
+    ]
+
+    add_revision(conn, "/asked.pdf", "its new text", source_type="pdf")
+    assert [paper["passage"] for paper in links_of(conn, "/asked.pdf")["cites"]] == [None, None, None]
+
+
+def test_the_closest_keep_the_order_of_the_pass(plane):
+    _placed(plane, "/a/0.pdf", _at(0))
+    for n, angle in enumerate((170, 100, 10.2, 10.1), 1):  # two below 0, stored as 0; two equal to two decimals
+        _placed(plane, f"/a/{n}.pdf", _at(angle))
+    link_closest(plane)
+    assert [
+        (paper["document"], paper["closeness"]) for paper in links_of(plane, "/a/0.pdf")["closest_in_its_folder"]
+    ] == [
+        ("/a/4.pdf", 0.98),
+        ("/a/3.pdf", 0.98),
+        ("/a/2.pdf", 0.0),
+        ("/a/1.pdf", 0.0),
+    ]
+
+
+def test_a_paper_without_links_has_empty_lists_and_a_warning(plane):
+    _placed(plane, "/a/0.pdf", _at(0))
+    answer = links_of(plane, "/a/0.pdf")
+    lists = ("cites", "cited_by", "closest_in_its_folder", "closest_in_other_folders")
+    assert [answer[name] for name in lists] == [[], [], [], []]
+    assert "may not be made yet" in answer["warning"]
+
+    _placed(plane, "/b/1.pdf", _at(1))
+    link_closest(plane)
+    assert "warning" not in links_of(plane, "/a/0.pdf")
+
+
+@pytest.mark.parametrize("name", ["/nowhere.pdf", "/page.md", "", "corpus:/../x"])
+def test_a_name_that_is_no_paper_is_refused_without_repeating_it(conn, monkeypatch, tmp_path, name):
+    monkeypatch.setenv("KNOWLEDGE_BASE_CORPUS_ROOT", str(tmp_path))
+    add_chunk(conn, "a stored page that is no paper", source_uri="/page.md", source_type="markdown")
+    conn.commit()
+    with pytest.raises(NotFoundError, match="no paper is stored under this name") as refused:
+        links_of(conn, name)
+    assert str(tmp_path) not in str(refused.value)
+    assert not name or name not in str(refused.value)
