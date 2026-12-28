@@ -461,6 +461,16 @@ def _papers_that_cite(conn, count: int) -> list[int]:
     return ids
 
 
+def _stored(conn, job_id: int) -> dict:
+    job = get_job(conn, job_id)
+    assert job is not None
+    return job
+
+
+def _statuses(conn, job_ids: list[int]) -> list[str]:
+    return [_stored(conn, job_id)["status"] for job_id in job_ids]
+
+
 def _links(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM relationships WHERE relation_type = 'cites'").fetchone()[0]
 
@@ -479,10 +489,10 @@ def test_one_pass_answers_the_links_jobs_that_waited_when_it_began(tmp_path):
     with patch("knowledge_base.links._find_citations", side_effect=ask_again_meanwhile):
         _JobWorker()._tick(conn)
 
-    assert [get_job(conn, job)["status"] for job in jobs] == ["completed"] * 3
-    assert json.loads(get_job(conn, jobs[2])["result"]) == {"done_by_job": jobs[0]}
+    assert _statuses(conn, jobs) == ["completed"] * 3
+    assert json.loads(_stored(conn, jobs[2])["result"]) == {"done_by_job": jobs[0]}
     # The pass may have read before these were asked, the one for a paper whose job it answers included.
-    assert [get_job(conn, job)["status"] for job in later] == ["pending"] * 2
+    assert _statuses(conn, later) == ["pending"] * 2
     assert _links(conn) == 3
 
 
@@ -492,9 +502,9 @@ def test_a_failed_pass_answers_no_other_job(tmp_path):
     worker = _JobWorker()
     with patch("knowledge_base.links._find_citations", side_effect=RuntimeError("boom")):
         worker._tick(conn)
-    assert [get_job(conn, job)["status"] for job in jobs] == ["failed", "pending"]
+    assert _statuses(conn, jobs) == ["failed", "pending"]
     worker._tick(conn)
-    assert get_job(conn, jobs[1])["status"] == "completed"
+    assert _statuses(conn, jobs[1:]) == ["completed"]
     assert _links(conn) == 1
 
 
