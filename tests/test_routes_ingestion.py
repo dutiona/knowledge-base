@@ -152,7 +152,7 @@ def test_reingest_happy_path_passthrough_no_affected_papers(kb_conn, tmp_path):
             "knowledge_base.routes.ingestion.reingest_file",
             return_value=domain_result,
         ),
-        patch("knowledge_base.jobs.submit_job") as mock_submit,
+        patch("knowledge_base.links.submit_job") as mock_submit,
     ):
         result = json.loads(reingest(str(f)))
 
@@ -169,7 +169,7 @@ def test_reingest_maps_knowledgebase_error_to_a_tool_error(kb_conn, tmp_path):
     with (
         patch("knowledge_base.routes.ingestion._get_conn", return_value=kb_conn),
         patch("knowledge_base.routes.ingestion.reingest_file", side_effect=exc),
-        patch("knowledge_base.jobs.submit_job") as mock_submit,
+        patch("knowledge_base.links.submit_job") as mock_submit,
         pytest.raises(ToolError, match=re.escape(str(exc))),
     ):
         reingest(str(f))

@@ -67,7 +67,7 @@ graph LR
 
 **`papers.py`** -- Paper CRUD, relationship management, BibTeX export, and citation suggestion. Manages the `papers`, `relationships`, and `paper_paths` tables. Generates BibTeX keys from first-author surname + year with collision avoidance. Citation suggestion uses three strategies: DOI matching (highest precision), title word-ratio overlap, and author+year heuristic matching.
 
-**`links.py`** -- Citations between stored papers, found in their stored text (#557): a paper's title, or failing that its DOI, in a passage of another; and each paper's closest papers by the mean of its passages' vectors (#181). One pass covers every paper; it reads without a lock and writes in one short transaction. The links job and `knowledge-base-ingest link-papers` run it.
+**`links.py`** -- Citations between stored papers, found in their stored text (#557): a paper's title, or failing that its DOI, in a passage of another; and each paper's closest papers by the mean of its passages' vectors (#181). One pass covers every paper; it reads without a lock, and each of the two rules writes in one short transaction of its own. The links job and `knowledge-base-ingest link-papers` run it.
 
 **`conclusions.py`** -- Evidence-chained conclusions with supersession. Each conclusion links to source chunk IDs as evidence. Supersession creates a new conclusion and atomically marks the old one, forming traceable chains. Chain traversal walks both backward (predecessors) and forward (successors).
 

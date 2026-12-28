@@ -20,7 +20,7 @@ exception reads `Error calling tool '<name>'`; its detail goes only to the serve
 failure the same way, as a tool error whose text says why; a successful result is never an `{"error": ...}` object
 (a benchmark's per-space `error` entry belongs to a successful result). A failed call leaves no transaction open:
 what it had not yet committed is rolled back; a step it had already committed (a paper registered before its
-similarity job failed to queue) stays.
+links job failed to queue) stays.
 
 A document's `source_uri` names it in every result. It is an opaque identifier, never parsed as a URL:
 
