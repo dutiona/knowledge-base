@@ -1,4 +1,4 @@
-"""The golden set's data (#250): format v2 with its rules, and the query vectors with their embedder's identity.
+"""The golden set's data (#250): format v3 with its rules, and the query vectors with their embedder's identity.
 
 Nothing here opens the snapshot's text or computes a rank: ``replay.py`` does. The format, the writing procedure and
 how the vectors are made are described in ``fixtures/README.md``.
@@ -105,9 +105,9 @@ def _judgment_faults(raw: object) -> list[str]:
         faults.append("a judgment's doc is not <public folder>/<file>")  # the refused document is never printed
     if not (isinstance(raw["content_hash"], str) and _HASH.fullmatch(raw["content_hash"])):
         faults.append("a content_hash is not 16 hex characters")
-    if raw["relevance"] not in (0, 1, 2):
+    if not (_is_whole(raw["relevance"]) and raw["relevance"] in (0, 1, 2)):
         faults.append("relevance is 0, 1 or 2")
-    if not (isinstance(raw.get("part", 1), int) and raw.get("part", 1) >= 1):
+    if not (_is_whole(raw.get("part", 1)) and raw.get("part", 1) >= 1):
         faults.append("part is a positive integer")
     if "span" in raw and not (raw["relevance"] == 2 and _is_span(raw["span"])):
         faults.append(
@@ -162,8 +162,8 @@ def _faults(raw: dict) -> list[str]:
     if raw["category"] == "unanswerable" and judgments:
         faults.append("an unanswerable question takes no judgment")
     if raw["category"] == "same_subject":
-        full = {judgment.get("part", 1): judgment["doc"] for judgment in judgments if judgment["relevance"] == 2}
-        if len(full) < 2 or len(set(full.values())) < 2:
+        full = [(judgment.get("part", 1), judgment["doc"]) for judgment in judgments if judgment["relevance"] == 2]
+        if len({part for part, _doc in full}) < 2 or len({doc for _part, doc in full}) < 2:
             faults.append("same_subject needs two parts answered by two documents")
     return faults
 

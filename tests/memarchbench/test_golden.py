@@ -1,4 +1,4 @@
-"""The golden set's data (#250): format v2 and its publication guard, the query vectors, and the committed files."""
+"""The golden set's data (#250): format v3 and its publication guard, the query vectors, and the committed files."""
 
 from __future__ import annotations
 
@@ -74,6 +74,10 @@ TWO_PARTS = [
     [
         ({"schema": 2}, "schema"),
         ({"parts": 0}, "parts"),
+        ({"judgments": [{**FULL, "part": True}]}, "part is a positive integer"),
+        ({"judgments": [{**FULL, "relevance": True}]}, "relevance"),
+        ({"judgments": [{**FULL, "relevance": 2.0}]}, "relevance"),
+        ({"judgments": [{**FULL, "relevance": 0, "span": [0, 3]}]}, "span"),
         ({"parts": "two"}, "parts"),
         ({"parts": True}, "parts"),
         ({"judgments": [{**FULL, "part": 2}]}, "part is beyond"),
@@ -101,6 +105,22 @@ def test_a_broken_line_is_refused_by_its_id_and_rule(tmp_path, changes, rule):
     with pytest.raises(ValueError, match=rf"q0001: .*{rule}") as refused:
         golden.load_questions(_write(tmp_path, _line(**changes)))
     assert PRIVATE not in str(refused.value)  # a refused document is never printed
+
+
+def test_a_line_without_its_parts_is_refused(tmp_path):
+    line = _line()
+    del line["parts"]
+    with pytest.raises(ValueError, match="q0001: missing parts"):
+        golden.load_questions(_write(tmp_path, line))
+
+
+def test_same_subject_is_judged_whatever_the_order_of_its_judgments(tmp_path):
+    """Part 2 is answered by b.pdf and also by a.pdf's passage: two documents still answer the two parts."""
+    other = {"doc": "agent-memory/b.pdf", "content_hash": "f" * 16, "relevance": 2, "part": 2}
+    judgments = [{**FULL, "part": 1}, other, {**FULL, "part": 2}]
+    for order in (judgments, [judgments[0], judgments[2], judgments[1]]):
+        (question,) = golden.load_questions(_write(tmp_path, _line(category="same_subject", parts=2, judgments=order)))
+        assert question.parts == 2
 
 
 def test_every_broken_rule_is_listed_at_once(tmp_path):

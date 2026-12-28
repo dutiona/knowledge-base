@@ -6,7 +6,7 @@ file holds the format and the procedures, and repeats none of those numbers.
 
 | File | Holds |
 | --- | --- |
-| `golden_queries.jsonl` | the questions and their judgments, format v2 below |
+| `golden_queries.jsonl` | the questions and their judgments, format v3 below |
 | `golden_vectors.jsonl` | one query vector per question, and the identity of the embedder that made them |
 | `golden_baseline.json` | the snapshot's sha256, where the run was recorded, and the recorded ranks |
 
@@ -35,7 +35,8 @@ One JSON object per line. An unknown field is refused, and so is anything that c
   judgments are all lost stays a part of the question.
 - `span`, on a judgment of relevance 2 only: where the answer lies in the passage's stored text, as two character
   offsets, at most 600 apart. Offsets are not text. It is the shortest stretch that states the part's answer; a 2
-  without a span was given for the passage as a whole, as every 1 is. The loader checks a span's shape, and the
+  without a span was given for the passage as a whole, as every 1 is: so it is when the answer is spread, as over the
+  rows of a table. The loader checks a span's shape, and the
   snapshot-side test that it lies inside its passage. Spans are there to follow a full answer over a new cut of its
   paper ([#250](https://github.com/dutiona/knowledge-base/issues/250)); nothing reads them yet.
 - An `unanswerable` question has no judgment and is not scored. Any other question is scored: *judged* when every part
