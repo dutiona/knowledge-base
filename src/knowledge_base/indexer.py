@@ -44,7 +44,7 @@ def _drain_jobs(
     job_ids: list[int],
     timeout: float = 300.0,
 ) -> list[dict]:
-    """Block until the specified *job_ids* are no longer pending/running; return the failed ones."""
+    """Block until the specified *job_ids* are no longer pending/running; return those that failed or did not end."""
     if not job_ids:
         return []
     placeholders = ",".join("?" for _ in job_ids)
@@ -60,10 +60,14 @@ def _drain_jobs(
     else:
         logger.warning("Job drain timed out after %.0fs", timeout)
     rows = conn.execute(
-        f"SELECT id, job_type, paper_id, error FROM jobs WHERE id IN ({placeholders}) AND status = 'failed'",  # noqa: S608  # placeholders are only '?' marks; values bound via params
+        f"SELECT * FROM jobs WHERE status <> 'completed' AND id IN ({placeholders})",  # noqa: S608  # placeholders are only '?' marks; values bound via params
         job_ids,
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [
+        {"id": r["id"], "job_type": r["job_type"], "paper_id": r["paper_id"]}
+        | {"error": r["error"] if r["status"] == "failed" else f"not finished, still {r['status']}"}
+        for r in rows
+    ]
 
 
 def _read_only(args: argparse.Namespace) -> bool:

@@ -259,20 +259,30 @@ class _JobWorker:
                 on_progress=on_progress,
             )
         elif job["job_type"] == LINKS_JOB:
-            from .auto_relate import auto_relate
+            from .auto_relate import auto_relate, is_enabled
             from .links import link_citations
 
-            # One pass covers every paper, so a waiting job leaves nothing for this one to do.
-            waiting = conn.execute(
-                "SELECT 1 FROM jobs WHERE job_type = ? AND status = 'pending'", (LINKS_JOB,)
-            ).fetchone()
-            citations = {"citations": "left to a waiting job"} if waiting else link_citations(conn)
-            return citations | auto_relate(
+            # One pass covers every paper, so it answers the jobs that wait as it begins, and no later one: it may have
+            # read before the change that asks for that one. The similarity scan is per paper: while it is on, each job
+            # runs.
+            answered = (
+                []
+                if is_enabled(conn)
+                else conn.execute(
+                    "SELECT id FROM jobs WHERE job_type = ? AND status = 'pending'", (LINKS_JOB,)
+                ).fetchall()
+            )
+            result = link_citations(conn) | auto_relate(
                 conn,
                 job["paper_id"],
                 on_progress=on_progress,
                 only_compare_higher=params.get("only_compare_higher", False),
             )
+            conn.executemany(
+                "UPDATE jobs SET status = 'completed', result = ?, completed_at = datetime('now') WHERE id = ?",
+                [(json.dumps({"done_by_job": job["id"]}), row["id"]) for row in answered],
+            )
+            return result
         else:
             raise ValueError(f"Unknown job type: {job['job_type']}")
 

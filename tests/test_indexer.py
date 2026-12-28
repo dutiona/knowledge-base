@@ -478,7 +478,8 @@ def test_drain_jobs_times_out(tmp_path):
     conn.execute("INSERT INTO papers (id, title) VALUES (1, 'Test')")
     conn.execute("INSERT INTO jobs (id, paper_id, job_type, params) VALUES (42, 1, 'extract_structure', '{}')")
     conn.commit()
-    _drain_jobs(conn, job_ids=[42], timeout=0.1)  # should not hang
+    (unfinished,) = _drain_jobs(conn, job_ids=[42], timeout=0.1)  # should not hang, nor pass for done
+    assert (unfinished["id"], unfinished["error"]) == (42, "not finished, still pending")
 
 
 # ---------------------------------------------------------------------------

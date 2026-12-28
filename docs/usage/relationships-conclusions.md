@@ -19,7 +19,7 @@ Eight typed edges connect papers:
 
 ## Citations
 
-The store finds which of its papers cite which, from their stored text, with no model and no request to a service. A paper cites a stored paper when that paper's title stands in one of its passages, or failing that its DOI. Each link has the passage that shows it as evidence, the last one of the paper, where the reference list is.
+The store finds which of its papers cite which, from their stored text, with no model and no request to a service. A paper cites a stored paper when that paper's title stands in one of its passages, or failing that its DOI. Each link made this way has the passage that shows it as evidence: the last one of the paper that does, since the reference list stands at the end.
 
 When it runs, for all registered papers at once:
 
@@ -41,13 +41,13 @@ The rule:
 
 - Titles and passages are compared by their letters and digits only, so case, hyphens, line breaks and markup do not count.
 - A title under 30 letters and digits also needs its first author's surname close by. One under 12 is never matched, only its DOI is.
-- The cited paper is at most one year younger than the citing one. A paper whose title contains the other's, such as an extended version, is not taken as cited.
+- The cited paper is at most one year younger than the citing one, when the store knows both years. A paper whose title contains the other's, such as an extended version, is not taken as cited.
 
 **What it misses:** a reference whose title is printed otherwise than the store has it, such as a preprint's earlier title or an abbreviation. How many it misses has not been counted.
 
 **Nothing is deleted.** The store does not record whether a person or the pass made a link, so the pass only adds. `citations_unsupported` counts the stored citations that the text does not show today: those that a person added for another reason, and those that a corrected title or a new text no longer supports. No tool removes a link; with the server stopped, SQL does: `DELETE FROM relationships WHERE id = ...`, the id being the one `get_relationships_tool` gives.
 
-A link that is there keeps its confidence. Its evidence changes only when that passage has left the paper's current text.
+A link that is there keeps its confidence. Its evidence changes only when it has none, or when that passage has left the paper's current text.
 
 ## Adding Relationships
 

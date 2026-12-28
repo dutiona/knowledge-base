@@ -57,12 +57,15 @@ class _Paper:
     files: list[list[tuple[int, str, str]]] = field(default_factory=list)
 
     def names(self, folded: str) -> bool:
-        """Whether *folded* text holds this paper's title, beside its first author when the title is short."""
-        at = folded.find(self.title)
-        if at < 0 or len(self.title) >= _TITLE_ALONE:
-            return at >= 0
-        around = folded[max(0, at - _AUTHOR_WINDOW) : at + len(self.title) + _AUTHOR_WINDOW]
-        return bool(self.surname) and self.surname in around
+        """Whether *folded* text holds this paper's title, somewhere beside its first author when the title is short."""
+        if len(self.title) >= _TITLE_ALONE:
+            return self.title in folded
+        at = folded.find(self.title) if self.surname else -1
+        while at >= 0:
+            if self.surname in folded[max(0, at - _AUTHOR_WINDOW) : at + len(self.title) + _AUTHOR_WINDOW]:
+                return True
+            at = folded.find(self.title, at + 1)
+        return False
 
 
 def _papers(conn: sqlite3.Connection) -> list[_Paper]:
@@ -122,7 +125,9 @@ def _find_citations(conn: sqlite3.Connection) -> dict[tuple[int, int], int]:
         folded = "".join(text for passages in citing.files for _id, _raw, text in passages)
         raw = "\n".join(text for passages in citing.files for _id, text, _folded in passages)
         for cited in papers:
-            if cited.id == citing.id or not cited.title or cited.title in citing.title or citing.title in cited.title:
+            if cited.id == citing.id or not cited.title or cited.title in citing.title:
+                continue
+            if citing.title and citing.title in cited.title:
                 continue
             if citing.year and cited.year and cited.year > citing.year + 1:
                 continue
@@ -142,7 +147,7 @@ def link_citations(conn: sqlite3.Connection) -> dict[str, int]:
     Nothing is deleted: the table does not say whether a link was made here or by a person. ``citations_unsupported``
     counts the stored ones that the text does not show today. A link that is there keeps its confidence, and its
     evidence too while that passage is in the paper's current text. The reading takes seconds and holds no lock; the
-    writing is one short transaction, which leaves out what was deleted meanwhile.
+    writing is one short transaction, which leaves out what was deleted or replaced meanwhile.
     """
     found = _find_citations(conn)
     conn.execute("BEGIN IMMEDIATE")
@@ -155,8 +160,9 @@ def link_citations(conn: sqlite3.Connection) -> dict[str, int]:
         }
         conn.executemany(
             "INSERT INTO relationships (source_paper_id, target_paper_id, relation_type, evidence_chunk_id)"
-            " SELECT :citing, :cited, 'cites', :passage WHERE EXISTS (SELECT 1 FROM papers WHERE id = :citing)"
-            " AND EXISTS (SELECT 1 FROM papers WHERE id = :cited) AND EXISTS (SELECT 1 FROM chunks WHERE id = :passage)"
+            " SELECT :citing, :cited, 'cites', :passage WHERE EXISTS (SELECT 1 FROM papers WHERE id = :cited)"
+            " AND EXISTS (SELECT 1 FROM passages p JOIN paper_paths f ON f.path = p.source_uri"
+            " WHERE p.id = :passage AND f.paper_id = :citing)"
             " ON CONFLICT (source_paper_id, target_paper_id, relation_type) DO UPDATE"
             " SET evidence_chunk_id = excluded.evidence_chunk_id"
             " WHERE relationships.evidence_chunk_id IS NULL OR relationships.evidence_chunk_id NOT IN"

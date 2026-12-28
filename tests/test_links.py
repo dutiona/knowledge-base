@@ -62,6 +62,7 @@ def test_a_title_in_a_passage_is_a_citation_with_the_last_passage_as_evidence(co
         ("Cling, an interpreter. " + "x" * 193 + "Vasilev", True),
         ("Cling, an interpreter. " + "x" * 194 + "Vasilev", False),  # one character too far
         ("We used Cling: an interpreter.", False),
+        ("We used Cling: an interpreter. " + "x" * 300 + " Vasilev. Cling: an interpreter. 2012.", True),
     ],
 )
 def test_a_short_title_needs_its_first_author_nearby(conn, text, found):
@@ -108,6 +109,13 @@ def test_a_paper_does_not_cite_itself_nor_another_version_of_itself(conn):
     _paper(conn, "/a.pdf", LONG, LONG)
     _paper(conn, "/b.pdf", f"{LONG}: Extended Version", f"{LONG}: Extended Version")
     assert link_citations(conn)["citations"] == 0
+
+
+def test_a_paper_whose_title_has_no_latin_letter_still_cites(conn):
+    """Its title folds to nothing, and nothing is part of every title."""
+    _paper(conn, "/cited.pdf", LONG, "its own text")
+    _paper(conn, "/citing.pdf", "数学形態学", f"[1] {LONG}")
+    assert link_citations(conn)["citations"] == 1
 
 
 def test_a_title_cut_by_a_border_is_found_in_the_first_of_the_two_passages(conn):
@@ -181,7 +189,7 @@ def test_a_citation_that_a_corrected_title_no_longer_supports_stays_and_is_count
     assert _cites(conn) == {(citing, cited): ids[0]}
 
 
-@pytest.mark.parametrize("gone", ["paper", "passage"])
+@pytest.mark.parametrize("gone", ["paper", "passage", "passage of this paper"])
 def test_what_is_deleted_between_the_reading_and_the_writing_is_left_out(conn, monkeypatch, gone):
     cited, _ = _paper(conn, "/cited.pdf", LONG, "its own text")
     _, ids = _citing(conn, f"[1] {LONG}")
@@ -192,6 +200,10 @@ def test_what_is_deleted_between_the_reading_and_the_writing_is_left_out(conn, m
         if gone == "paper":
             conn.execute("DELETE FROM paper_paths WHERE paper_id = ?", (cited,))
             conn.execute("DELETE FROM papers WHERE id = ?", (cited,))
+        elif gone == "passage of this paper":  # another document holds the same text, so the chunk stays
+            conn.execute(
+                "UPDATE chunk_occurrences SET source_uri = '/cited.pdf', chunk_index = 9 WHERE chunk_id = ?", ids
+            )
         else:
             conn.execute("UPDATE papers SET abstract_chunk_id = NULL")
             conn.execute("DELETE FROM chunk_occurrences WHERE chunk_id = ?", (ids[0],))

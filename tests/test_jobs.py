@@ -461,18 +461,40 @@ def _papers_that_cite(conn, count: int) -> list[int]:
     return ids
 
 
-def test_waiting_links_jobs_run_one_pass(tmp_path):
+def _links(conn) -> int:
+    return conn.execute("SELECT COUNT(*) FROM relationships WHERE relation_type = 'cites'").fetchone()[0]
+
+
+def test_one_pass_answers_the_links_jobs_that_waited_when_it_began(tmp_path):
     conn, _ = _setup(tmp_path)
-    jobs = [submit_job(conn, paper, "auto_relate", {"paper_id": paper}) for paper in _papers_that_cite(conn, 3)]
+    papers = _papers_that_cite(conn, 4)
+    jobs = [submit_job(conn, paper, "auto_relate", {"paper_id": paper}) for paper in papers[:3]]
+    find, later = links._find_citations, []
 
-    worker = _JobWorker()
-    with patch("knowledge_base.links._find_citations", wraps=links._find_citations) as find:
-        for _ in jobs:
-            worker._tick(conn)
+    def ask_again_meanwhile(conn):
+        found = find(conn)
+        later.append(submit_job(conn, papers[3], "auto_relate", {"paper_id": papers[3]}))
+        return found
 
-    assert find.call_count == 1
+    with patch("knowledge_base.links._find_citations", side_effect=ask_again_meanwhile):
+        _JobWorker()._tick(conn)
+
     assert [get_job(conn, job)["status"] for job in jobs] == ["completed"] * 3
-    assert conn.execute("SELECT COUNT(*) FROM relationships WHERE relation_type = 'cites'").fetchone()[0] == 2
+    assert json.loads(get_job(conn, jobs[2])["result"]) == {"done_by_job": jobs[0]}
+    assert get_job(conn, later[0])["status"] == "pending"  # the pass may have read before it was asked
+    assert _links(conn) == 3
+
+
+def test_a_failed_pass_answers_no_other_job(tmp_path):
+    conn, _ = _setup(tmp_path)
+    jobs = [submit_job(conn, paper, "auto_relate") for paper in _papers_that_cite(conn, 2)]
+    worker = _JobWorker()
+    with patch("knowledge_base.links._find_citations", side_effect=RuntimeError("boom")):
+        worker._tick(conn)
+    assert [get_job(conn, job)["status"] for job in jobs] == ["failed", "pending"]
+    worker._tick(conn)
+    assert get_job(conn, jobs[1])["status"] == "completed"
+    assert _links(conn) == 1
 
 
 def test_a_running_links_job_does_not_stand_for_a_later_request(tmp_path):
