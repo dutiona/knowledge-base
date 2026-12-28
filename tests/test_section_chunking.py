@@ -204,3 +204,23 @@ def test_a_table_keeps_its_title(above):
     ((chunk, pages),) = [(chunk, pages) for chunk, pages in chunks if "|x|" in chunk]
     assert chunk.startswith(pair)
     assert pages[0] == 1
+
+
+def test_a_title_under_its_heading_stays_with_its_table():
+    """No blank line between the heading and the title: the title is still found."""
+    text = "## A\nTable 1: Results\n\n|A|B|\n|---|---|\n|x|1|\n\n" + "Some text. " * 10
+    assert _chunk_by_section(text, max_section_size=30)[0][0] == "## A\nTable 1: Results\n\n|A|B|\n|---|---|\n|x|1|"
+
+
+def test_a_title_repeated_in_the_text_before_stays_with_its_table():
+    text = "## A\n\nSee Table 1: Results\n\nTable 1: Results\n\n|A|B|\n|---|---|\n|x|1|"
+    chunks = [chunk for chunk, _ in _chunk_by_section(text, max_section_size=50)]
+    assert chunks == ["## A\n\nSee Table 1: Results", "Table 1: Results\n\n|A|B|\n|---|---|\n|x|1|"]
+
+
+def test_blank_paragraphs_do_not_shorten_the_pages():
+    text = "a" * 10 + "\n\n" * 15 + "b" * 10 + "\n\n" + "c" * 30
+    assert _chunk_by_section(text, max_section_size=30, page_map={0: 0, 40: 1})[0] == (
+        "a" * 10 + "\n\n" + "b" * 10,
+        [0, 1],
+    )

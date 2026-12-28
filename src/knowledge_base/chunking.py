@@ -176,40 +176,34 @@ def _paragraph_split(
             paragraphs.append((para, offset))
         offset += len(para) + 2  # +2 for "\n\n"
 
-    kinds = [("table" if _TABLE_LINE_RE.match(p.strip()) else "prose", p.strip()) for p, _ in paragraphs]
+    kinds: list[tuple[str, str]] = []
+    for para, _ in paragraphs:
+        body = "\n".join(line for line in para.strip().split("\n") if not _HEADING_RE.match(line)) or para
+        kinds.append(("table" if _TABLE_LINE_RE.match(body) else "prose", body))
     joined = _join_table_titles(kinds, 0)
-    units: list[tuple[str, int]] = []
+
+    units: list[tuple[str, int, int]] = []  # (text, start, end)
     glued = False  # to the paragraph before
-    for i, (para, para_offset) in enumerate(paragraphs):
+    for i, (para, start) in enumerate(paragraphs):
         title_moved = not joined[i][1]
-        title_below = title_moved and i > 0 and joined[i - 1][1].endswith(kinds[i][1])
+        title_below = title_moved and i > 0 and kinds[i - 1][0] == "table" and joined[i - 1][1].endswith(kinds[i][1])
         opened = bool(units) and len(units[-1][0]) < max_size and _only_headings(units[-1][0])
         if glued or title_below or opened:
-            units[-1] = (f"{units[-1][0]}\n\n{para}", units[-1][1])
+            units[-1] = (f"{units[-1][0]}\n\n{para}", units[-1][1], start + len(para))
         else:
-            units.append((para, para_offset))
+            units.append((para, start, start + len(para)))
         glued = title_moved and not title_below
 
-    result: list[tuple[str, list[int]]] = []
-    buf = ""
-    buf_offset = base_offset
-
-    def _flush() -> None:
-        stripped = buf.strip()
-        if stripped:
-            sanitized = sanitize_image_refs(stripped, image_dir)
-            pages = pages_for_range(buf_offset, buf_offset + len(buf), page_map)
-            result.append((sanitized, pages))
-
-    for unit, unit_offset in units:
-        if buf and len(buf) + 2 + len(unit) <= max_size:
-            buf = f"{buf}\n\n{unit}"
+    chunks: list[tuple[str, int, int]] = []
+    for unit, start, end in units:
+        if chunks and len(chunks[-1][0]) + 2 + len(unit) <= max_size:
+            chunks[-1] = (f"{chunks[-1][0]}\n\n{unit}", chunks[-1][1], end)
         else:
-            _flush()
-            buf, buf_offset = unit, unit_offset
-
-    _flush()
-    return result
+            chunks.append((unit, start, end))
+    return [
+        (sanitize_image_refs(chunk.strip(), image_dir), pages_for_range(start, end, page_map))
+        for chunk, start, end in chunks
+    ]
 
 
 def _split_prose_table_segments(body_lines: list[str]) -> list[tuple[str, str]]:
