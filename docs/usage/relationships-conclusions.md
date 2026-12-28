@@ -13,9 +13,9 @@ Eight typed edges connect papers:
 | `compares`    | Evaluates against the target paper's approach       |
 | `applies`     | Uses the target paper's method in a new domain      |
 | `implements`  | Provides an implementation of the target paper      |
-| `similar`     | Content similarity via embeddings (auto-discovered) |
+| `similar`     | Close in meaning as a whole ([made by the store](auto-relationships.md)) |
 
-`cites` links are found in the papers' text, and can be added by hand too. The other types but `similar` are manually assigned. `similar` is auto-discovered via chunk embedding cosine similarity, off by default -- see [Auto-Relationship Discovery](auto-relationships.md) for details.
+`cites` links are found in the papers' text, and can be added by hand too. `similar` links go from a paper to its [closest papers](auto-relationships.md), and each pass makes them anew. The other types are added by hand.
 
 ## Citations
 
@@ -24,18 +24,19 @@ The store finds which of its papers cite which, from their stored text, with no 
 When it runs, for all registered papers at once:
 
 - after `register_paper_tool` with a `source_uri`, and after an `ingest` or a `reingest` of a paper's file, as a background job; the `ingest` and `reingest` commands wait for it;
-- when you run `knowledge-base-ingest link-papers`, with the server stopped. Do so after registering many papers with `skip_auto_relate`, or after `correct-papers`.
+- when you run `knowledge-base-ingest link-papers`, with the server stopped. Do so after registering many papers with `skip_links`, or after `correct-papers`.
 
 ```console
 $ knowledge-base-ingest link-papers
 {
   "citations": 529,
   "citations_added": 12,
-  "citations_unsupported": 0
+  "citations_unsupported": 0,
+  "closest_links": 2075
 }
 ```
 
-It reads the text first, a few seconds for some hundred papers, and holds no lock meanwhile; the writing takes a fraction of a second.
+The same pass makes the closest papers. It reads first, and holds no lock meanwhile; the writing takes a fraction of a second.
 
 The rule:
 
