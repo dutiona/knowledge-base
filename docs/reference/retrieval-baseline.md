@@ -13,7 +13,7 @@ the recorded run.
 <!-- golden:begin -->
 Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.9.
 
-**0 of 84 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
+**0 of 94 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
 Questions the corpus cannot answer, kept unscored: 4.
 
@@ -31,17 +31,17 @@ Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
 ### Hard questions
 
-56 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
+66 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fts | 0.214 | 0.286 | 0.339 | 0.357 | 0.429 | 0.473 | 0.289 | 0.431 |
-| vec | 0.232 | 0.286 | 0.411 | 0.375 | 0.455 | 0.545 | 0.339 | 0.393 |
-| hybrid | 0.286 | 0.321 | 0.393 | 0.420 | 0.482 | 0.554 | 0.362 | 0.423 |
+| fts | 0.197 | 0.258 | 0.303 | 0.318 | 0.379 | 0.417 | 0.249 | 0.369 |
+| vec | 0.242 | 0.303 | 0.424 | 0.364 | 0.447 | 0.538 | 0.317 | 0.352 |
+| hybrid | 0.273 | 0.333 | 0.394 | 0.386 | 0.470 | 0.530 | 0.329 | 0.382 |
 
-Answers in the first 20 of the keyword or the vector leg: 26 of 56.
+Answers in the first 20 of the keyword or the vector leg: 32 of 66.
 
-No judged passage in the first 20 of any leg: q0101, q0103, q0108, q0129, q0141.
+No judged passage in the first 20 of any leg: q0101, q0103, q0108, q0129, q0141, q0162, q0168.
 <!-- golden:end -->
 
 ## What the numbers mean
