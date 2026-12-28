@@ -22,6 +22,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from knowledge_base.routes import papers as papers_routes
+from tests.conftest import add_chunk
 
 
 # ---------------------------------------------------------------------------
@@ -394,3 +395,22 @@ def test_get_paper_paths_tool_empty_for_no_path(kb_conn):
         paths = json.loads(papers_routes.get_paper_paths_tool(paper_id))
 
     assert paths == []
+
+
+def test_a_registered_paper_shows_whom_it_cites(kb_conn):
+    """#557, end to end: two registrations, the job, and the link with its passage."""
+    from knowledge_base.jobs import _JobWorker
+
+    title = "A Generic Library for Digital Topology and Its Uses"
+    reference = f"[1] Doe. {title}. 2019."
+    add_chunk(kb_conn, "The text of the cited paper.", source_uri="/cited.pdf", source_type="pdf")
+    add_chunk(kb_conn, reference, source_uri="/citing.pdf", source_type="pdf")
+    kb_conn.commit()
+    with _patch_conn(kb_conn), patch("knowledge_base.jobs._ensure_worker_running"):
+        cited = json.loads(papers_routes.register_paper_tool(title, source_uri="/cited.pdf"))["paper_id"]
+        citing = json.loads(papers_routes.register_paper_tool("The citing one", source_uri="/citing.pdf"))["paper_id"]
+        _JobWorker()._tick(kb_conn)
+        (link,) = json.loads(papers_routes.get_relationships_tool(citing))
+
+    assert (link["source_paper_id"], link["target_paper_id"], link["relation_type"]) == (citing, cited, "cites")
+    assert link["evidence_content"] == reference

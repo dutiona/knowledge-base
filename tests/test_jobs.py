@@ -9,6 +9,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from knowledge_base import links
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.jobs import (
     _JobWorker,
@@ -18,6 +19,7 @@ from knowledge_base.jobs import (
     submit_job,
 )
 from knowledge_base.papers import register_paper
+from tests.conftest import add_chunk
 
 
 def _setup(tmp_path):
@@ -444,3 +446,75 @@ def test_a_request_floor_failure_stores_no_host_in_the_job(tmp_path, caplog, fak
     assert "did not resolve" in job["error"]
     assert "llm.example.test" not in caplog.text
     assert "llm.example.test" not in json.dumps(job["result"])
+
+
+# --- #557: the links between papers ---
+
+
+def _papers_that_cite(conn, count: int) -> list[int]:
+    """*count* registered papers, each naming the first one in its text."""
+    title = "A Generic Library for Digital Topology and Its Uses"
+    ids = []
+    for i in range(count):
+        add_chunk(conn, f"Paper {i}. [1] {title}", source_uri=f"/p{i}.pdf", source_type="pdf")
+        ids.append(register_paper(conn, title if i == 0 else f"Paper number {i}", source_uri=f"/p{i}.pdf")["paper_id"])
+    return ids
+
+
+def _stored(conn, job_id: int) -> dict:
+    job = get_job(conn, job_id)
+    assert job is not None
+    return job
+
+
+def _statuses(conn, job_ids: list[int]) -> list[str]:
+    return [_stored(conn, job_id)["status"] for job_id in job_ids]
+
+
+def _links(conn) -> int:
+    return conn.execute("SELECT COUNT(*) FROM relationships WHERE relation_type = 'cites'").fetchone()[0]
+
+
+def test_one_pass_answers_the_links_jobs_that_waited_when_it_began(tmp_path):
+    conn, _ = _setup(tmp_path)
+    papers = _papers_that_cite(conn, 4)
+    jobs = [submit_job(conn, paper, "auto_relate", {"paper_id": paper}) for paper in papers[:3]]
+    find, later = links._find_citations, []
+
+    def ask_again_meanwhile(conn):
+        found = find(conn)
+        later.extend(submit_job(conn, paper, "auto_relate", {"paper_id": paper}) for paper in papers[2:])
+        return found
+
+    with patch("knowledge_base.links._find_citations", side_effect=ask_again_meanwhile):
+        _JobWorker()._tick(conn)
+
+    assert _statuses(conn, jobs) == ["completed"] * 3
+    assert json.loads(_stored(conn, jobs[2])["result"]) == {"done_by_job": jobs[0]}
+    # The pass may have read before these were asked, the one for a paper whose job it answers included.
+    assert _statuses(conn, later) == ["pending"] * 2
+    assert _links(conn) == 3
+
+
+def test_a_failed_pass_answers_no_other_job(tmp_path):
+    conn, _ = _setup(tmp_path)
+    jobs = [submit_job(conn, paper, "auto_relate") for paper in _papers_that_cite(conn, 2)]
+    worker = _JobWorker()
+    with patch("knowledge_base.links._find_citations", side_effect=RuntimeError("boom")):
+        worker._tick(conn)
+    assert _statuses(conn, jobs) == ["failed", "pending"]
+    worker._tick(conn)
+    assert _statuses(conn, jobs[1:]) == ["completed"]
+    assert _links(conn) == 1
+
+
+@pytest.mark.parametrize("status", ["pending", "running"])
+def test_a_links_job_does_not_stand_for_a_later_request(tmp_path, status):
+    """The pass under way may answer it, and have read the paper before the change. A job of another type does."""
+    conn, _ = _setup(tmp_path)
+    (paper,) = _papers_that_cite(conn, 1)
+    for job_type, same in (("auto_relate", False), ("extract_structure", True)):
+        first = submit_job(conn, paper, job_type)
+        conn.execute("UPDATE jobs SET status = ? WHERE id = ?", (status, first))
+        conn.commit()
+        assert (submit_job(conn, paper, job_type) == first) is same

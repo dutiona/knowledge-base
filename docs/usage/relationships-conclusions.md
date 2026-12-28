@@ -9,13 +9,45 @@ Eight typed edges connect papers:
 | `extends`     | Builds upon the target paper's work                 |
 | `contradicts` | Presents conflicting findings                       |
 | `replicates`  | Reproduces or validates results                     |
-| `cites`       | References the target paper                         |
+| `cites`       | References the target paper ([found in its text](#citations)) |
 | `compares`    | Evaluates against the target paper's approach       |
 | `applies`     | Uses the target paper's method in a new domain      |
 | `implements`  | Provides an implementation of the target paper      |
 | `similar`     | Content similarity via embeddings (auto-discovered) |
 
-The first seven types are manually assigned. `similar` is auto-discovered via chunk embedding cosine similarity, off by default -- see [Auto-Relationship Discovery](auto-relationships.md) for details.
+`cites` links are found in the papers' text, and can be added by hand too. The other types but `similar` are manually assigned. `similar` is auto-discovered via chunk embedding cosine similarity, off by default -- see [Auto-Relationship Discovery](auto-relationships.md) for details.
+
+## Citations
+
+The store finds which of its papers cite which, from their stored text, with no model and no request to a service. A paper cites a stored paper when that paper's title stands in one of its passages, or failing that its DOI. Each link made this way has the passage that shows it as evidence: the last one of the paper that does, since the reference list stands at the end.
+
+When it runs, for all registered papers at once:
+
+- after `register_paper_tool` with a `source_uri`, and after an `ingest` or a `reingest` of a paper's file, as a background job; the `ingest` and `reingest` commands wait for it;
+- when you run `knowledge-base-ingest link-papers`, with the server stopped. Do so after registering many papers with `skip_auto_relate`, or after `correct-papers`.
+
+```console
+$ knowledge-base-ingest link-papers
+{
+  "citations": 529,
+  "citations_added": 12,
+  "citations_unsupported": 0
+}
+```
+
+It reads the text first, a few seconds for some hundred papers, and holds no lock meanwhile; the writing takes a fraction of a second.
+
+The rule:
+
+- Titles and passages are compared by their letters and digits only, so case, hyphens, line breaks and markup do not count.
+- A title under 30 letters and digits also needs its first author's surname close by. One under 12 is never matched, only its DOI is.
+- The cited paper is at most one year younger than the citing one, when the store knows both years. A paper whose title contains the other's, such as an extended version, is not taken as cited.
+
+**What it misses:** a reference whose title is printed otherwise than the store has it, such as a preprint's earlier title or an abbreviation. How many it misses has not been counted.
+
+**Nothing is deleted.** The store does not record whether a person or the pass made a link, so the pass only adds. `citations_unsupported` counts the stored citations that the text does not show today: those that a person added for another reason, and those that a corrected title or a new text no longer supports. No tool removes a link; with the server stopped, SQL does: `DELETE FROM relationships WHERE id = ...`, the id being the one `get_relationships_tool` gives.
+
+A link that is there keeps its confidence. Its evidence changes only when it has none, or when that passage has left the paper's current text.
 
 ## Adding Relationships
 
@@ -71,7 +103,7 @@ Results include both paper titles and, when an evidence_chunk_id is set, the evi
 
 ## Auto-Suggestion
 
-The `suggest_relationships_tool` analyzes a paper's text to suggest citation relationships with other registered papers:
+The `suggest_relationships_tool` analyzes a paper's text to suggest citation relationships with other registered papers. It stores nothing, and its rules are looser than those of the [citations](#citations) above: read a suggestion before you add it.
 
 ```json
 {

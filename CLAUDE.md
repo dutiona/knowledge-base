@@ -109,6 +109,7 @@ Read these when the task touches the corresponding area:
 | Embedding model swap                                            | `src/knowledge_base/embed_swap.py`        | `docs/design/architecture-overview.md`    |
 | Prediction-error detection                                      | `src/knowledge_base/prediction_errors.py` | `docs/usage/prediction-errors.md`         |
 | Query log and verdicts                                          | `src/knowledge_base/query_log.py`         | `docs/usage/searching.md`                 |
+| Citations between stored papers                                 | `src/knowledge_base/links.py`             | `docs/usage/relationships-conclusions.md` |
 | Auto-relationship discovery                                     | `src/knowledge_base/auto_relate.py`       | `docs/usage/auto-relationships.md`        |
 | Cross-encoder reranking                                         | `src/knowledge_base/reranker.py`          | `docs/usage/searching.md`                 |
 | DB schema & migrations                                          | `src/knowledge_base/db.py`                | `docs/reference/schema.md`                |

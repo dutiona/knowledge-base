@@ -72,6 +72,7 @@ src/knowledge_base/
   extraction.py    # LLM-powered structured extraction (map-reduce)
   vision.py        # Vision-based figure extraction from PDFs
   papers.py        # Paper CRUD, relationships, BibTeX export
+  links.py         # Citations between stored papers, found in their text
   conclusions.py   # Evidence-chained conclusions with supersession
   embed_swap.py    # Atomic embedding model swap
   embeddings.py    # Embedding providers (openai_compat, ollama, onnx)

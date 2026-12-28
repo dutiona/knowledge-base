@@ -23,6 +23,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from knowledge_base.exceptions import NotFoundError, ValidationError
+from knowledge_base.papers import register_paper
 from knowledge_base.routes.ingestion import (
     configure_browser_tool,
     configure_chunking,
@@ -30,6 +31,7 @@ from knowledge_base.routes.ingestion import (
     ingest_url,
     reingest,
 )
+from tests.conftest import fake_embedding_provider
 
 # ---------------------------------------------------------------------------
 # ingest()
@@ -103,6 +105,24 @@ def test_ingest_directory_aggregates_per_file_results(kb_conn, tmp_path):
     assert result["chunks_added"] == 8  # 5 + 3 + 0
     assert result["chunks_skipped"] == 6  # 2 + 0 + 4
     assert result["details"] == per_file
+
+
+@pytest.mark.parametrize("registered", [True, False])
+@pytest.mark.parametrize("folder", [True, False])
+def test_ingest_queues_one_links_pass_when_a_file_is_a_papers(kb_conn, tmp_path, registered, folder):
+    for name in ("a.md", "b.md"):
+        (tmp_path / name).write_text(f"# {name}\n\nThe text of {name}.\n")
+        if registered:
+            register_paper(kb_conn, f"The paper {name}", source_uri=str(tmp_path / name))
+    with (
+        patch("knowledge_base.routes.ingestion._get_conn", return_value=kb_conn),
+        patch("knowledge_base.jobs._ensure_worker_running"),
+        fake_embedding_provider(),
+    ):
+        ingest(str(tmp_path if folder else tmp_path / "a.md"))
+
+    jobs = [row["job_type"] for row in kb_conn.execute("SELECT job_type FROM jobs")]
+    assert jobs == (["auto_relate"] if registered else [])
 
 
 # ---------------------------------------------------------------------------

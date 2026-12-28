@@ -14,6 +14,7 @@ from .._conn import _get_conn
 from ..auth import calling_machine
 from ..exceptions import NotFoundError, ValidationError
 from ..ingest import ingest_directory, ingest_file, ingest_text as _ingest_text, reingest_file
+from ..links import request_links
 from ..web import configure_browser, ingest_url as _ingest_url
 from . import embedder_failure, tool
 
@@ -30,6 +31,7 @@ def ingest(
 
     A file whose text changed becomes its document's current revision; searches return the earlier one only
     with include_superseded=true. ``reingest`` replaces the text instead, and keeps no history.
+    When a file is a registered paper's, a background job finds the citations between papers again.
 
     Args:
         path: Absolute path to a file or directory, inside the corpus folder if one is declared.
@@ -46,6 +48,7 @@ def ingest(
 
     if p.is_dir():
         results = ingest_directory(conn, p)
+        request_links(conn, (r["file"] for r in results if "error" not in r))
         total_added = sum(r["chunks_added"] for r in results)
         total_skipped = sum(r["chunks_skipped"] for r in results)
         total_superseded = sum(r.get("chunks_superseded", 0) for r in results)
@@ -61,6 +64,7 @@ def ingest(
         )
     else:
         result = ingest_file(conn, p, source_type, session_id=session_id)
+        request_links(conn, [result["file"]])
         return json.dumps(result)
 
 
