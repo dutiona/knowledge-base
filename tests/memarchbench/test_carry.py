@@ -377,3 +377,50 @@ def test_the_commands_open_the_snapshot_they_are_given(tmp_path, monkeypatch):
     assert opened == ["named", recorded]
     with pytest.raises(SystemExit):
         commands._snapshot("absent")
+
+
+def test_the_commands_carry_a_set_to_a_named_snapshot_and_record_adopts_it(tmp_path, monkeypatch, capsys):
+    """carry, then record, as typed: on two snapshot files that hold the same passage."""
+    import argparse
+    import hashlib
+    import json
+
+    from tests.memarchbench import __main__ as commands
+    from tests.memarchbench import replay
+    from tests.memarchbench.test_replay import FOLDER, QUERY, _open, _vectors
+    from tests.memarchbench.test_replay import _store as snapshot_file
+
+    names = {}
+    for name in ("recorded", "new"):
+        (content_hash,) = snapshot_file(tmp_path / f"{name}.db", [f"{FOLDER}/a.pdf"])
+        names[name] = hashlib.sha256((tmp_path / f"{name}.db").read_bytes()).hexdigest()
+        (tmp_path / f"{name}.db").rename(tmp_path / f"{names[name]}.db")
+    line = {"schema": 3, "id": "q0001", "query": QUERY, "source": "seeded", "type": "single_hop"}
+    line |= {"category": "paraphrase", "judged_by": "model", "parts": 1}
+    line["judgments"] = [{"doc": "agent-memory/a.pdf", "content_hash": content_hash, "relevance": 2, "part": 1}]
+    committed, baseline, page = tmp_path / "set.jsonl", tmp_path / "baseline.json", tmp_path / "page.md"
+    committed.write_text(json.dumps(line) + "\n")
+    baseline.write_text(json.dumps({"snapshot_sha256": names["recorded"], "recorded_on": {}, "runs": {}}))
+    page.write_text(f"{commands.BEGIN}old\n{commands.END}")
+    vectors = _vectors(_open(tmp_path / f"{names['new']}.db"), QUERY)
+    load = golden.load_questions
+    monkeypatch.setattr(replay, "snapshot_path", lambda sha256: tmp_path / f"{sha256}.db")
+    monkeypatch.setattr(replay, "BASELINE", baseline)
+    monkeypatch.setattr(golden, "GOLDEN_SET", committed)
+    monkeypatch.setattr(golden, "load_questions", lambda path=committed: load(path))
+    monkeypatch.setattr(golden, "load_vectors", lambda: vectors)
+    monkeypatch.setattr(commands, "GOLDEN", tmp_path / "golden")
+    monkeypatch.setattr(commands, "PAGE", page)
+
+    commands.carry(argparse.Namespace(snapshot=names["new"], renamed=[], grades=[]))
+    assert "judgments: 1 kept, 0 by span, 0 whole, 0 to grade, 0 listed" in capsys.readouterr().out
+    assert committed.read_text() == json.dumps(line) + "\n" and not (tmp_path / "golden").exists()
+
+    commands.record(argparse.Namespace(snapshot=names["new"]))
+    assert json.loads(baseline.read_text())["snapshot_sha256"] == names["new"]
+
+    with pytest.raises(SystemExit):  # a judgment whose document is gone: nothing is written
+        gone = line | {"judgments": [{**line["judgments"][0], "doc": "agent-memory/gone.pdf"}]}
+        committed.write_text(json.dumps(gone) + "\n")
+        commands.carry(argparse.Namespace(snapshot=names["new"], renamed=[], grades=[]))
+    assert committed.read_text() == json.dumps(gone) + "\n" and not (tmp_path / "golden").exists()
