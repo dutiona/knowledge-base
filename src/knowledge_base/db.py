@@ -977,9 +977,9 @@ def purge_deleted_content(conn: sqlite3.Connection) -> None:
     """Remove deleted text from the database file: FTS segments, vec0 slots, free pages and the WAL (#592).
 
     SQLite keeps a deleted row's bytes in free pages, FTS5 keeps a deleted term in its segments until they
-    are rebuilt, sqlite-vec keeps a deleted vector in its chunk blob, and in WAL mode ``VACUUM`` writes the
-    clean pages to the WAL while the main file keeps the old ones until a checkpoint. The caller holds the
-    database through :func:`held_exclusively`, or this takes it.
+    are rebuilt, sqlite-vec before 0.1.7 left a deleted vector in its chunk blob, and in WAL mode ``VACUUM``
+    writes the clean pages to the WAL while the main file keeps the old ones until a checkpoint. The caller holds
+    the database through :func:`held_exclusively`, or this takes it.
     """
     if conn.execute("PRAGMA locking_mode").fetchone()[0] != "exclusive":
         with held_exclusively(conn):

@@ -43,7 +43,8 @@ sh utils/scripts/check-shared-adrs.sh  # ADR-0015 and ADR-0017 match memory-engi
 git diff --quiet origin/master...HEAD -- Containerfile .containerignore pyproject.toml uv.lock .python-version || (
     git archive --format=tar HEAD | podman build --pull=newer --layers=false --memory=32g \
         --cpu-period=100000 --cpu-quota=1600000 -t knowledge-base:verify - || exit
-    podman run --rm --network=none knowledge-base:verify python -c "import knowledge_base.server"; rc=$?
+    podman run --rm --network=none knowledge-base:verify python -c \
+        "import knowledge_base.server; from knowledge_base.db import get_connection; get_connection()"; rc=$?
     podman rmi knowledge-base:verify && exit $rc
 )
 ```
@@ -64,6 +65,7 @@ without a Linux wheel, or a Containerfile edit, passes every other step and fail
 bounds it to 16 CPUs (rootless podman is delegated only the cpu, memory and pids controllers, so `--cpuset-cpus` fails)
 and `--memory` to 32 GiB. It keeps no intermediate layers, and it removes its image whether or not the smoke passes. Its
 paths are the build inputs no other step exercises: add one when the Containerfile copies a new file.
+Its check opens a database because an import does not load sqlite-vec's library, which one arm64 wheel had wrong (#773).
 
 ## Architecture
 
