@@ -38,7 +38,8 @@ One JSON object per line. An unknown field is refused, and so is anything that c
   without a span was given for the passage as a whole, as every 1 is: so it is when the answer is spread, as over the
   rows of a table. The loader checks a span's shape, and the
   snapshot-side test that it lies inside its passage. Spans are there to follow a full answer over a new cut of its
-  paper ([#250](https://github.com/dutiona/knowledge-base/issues/250)); nothing reads them yet.
+  paper ([#250](https://github.com/dutiona/knowledge-base/issues/250)); `carry` reads them
+  (`docs/reference/retrieval-baseline.md`, "When the store changes").
 - An `unanswerable` question has no judgment and is not scored. Any other question is scored: *judged* when every part
   has a grade-2 passage, *missed* otherwise (it can never be covered, and it is kept). A draft is not committed.
 - `judged_by`: `model` or `owner`. A line judged by a model is **provisional**: the set may compare two versions of
@@ -142,5 +143,5 @@ identity recorded in the first line of `golden_vectors.jsonl`:
 
     uv run knowledge-base-ingest --db rebuilt.db ingest <corpus root>
 
-A rebuild holds the same passages in other bytes. It is adopted by writing its sha256 in `golden_baseline.json` by
-hand, once every judgment resolves on it and `python -m tests.memarchbench record` changes no rank.
+A rebuild holds the same passages in other bytes. It is adopted with `python -m tests.memarchbench record --snapshot
+<sha256>`, which writes its name with the run, once every judgment resolves on it and no rank changes.

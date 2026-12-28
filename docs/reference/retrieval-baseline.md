@@ -79,20 +79,25 @@ carried to the new store before a baseline can be recorded on it
 ([#784](https://github.com/dutiona/knowledge-base/issues/784)).
 
 1. Place the new snapshot beside the recorded one (`tests/memarchbench/fixtures/README.md`) and keep the recorded one.
-2. `python -m tests.memarchbench embed --snapshot <sha256>`, when the new store has another embedder.
-3. `python -m tests.memarchbench carry --snapshot <sha256>`. It prints how many judgments it kept, carried by their
+2. `python -m tests.memarchbench carry --snapshot <sha256>`. It prints how many judgments it kept, carried by their
    span, carried whole, sent to grading and listed. A judgment whose document is no longer in the store stops it:
    name a renamed document with `--renamed <old folder/file>=<new folder/file>`.
-4. Have the two readers grade the batches it wrote under `~/.local/share/knowledge-base/golden/<sha256>/`, with the
+3. Have the two readers grade the batches it wrote under `~/.local/share/knowledge-base/golden/<sha256>/`, with the
    prompts of the set, and keep each reader's answer in a file.
-5. `python -m tests.memarchbench carry --snapshot <sha256> --grades <reader 1's files> --grades <reader 2's files>`
-   writes the set for the new store: `--grades` once for each reader, with that reader's file for each batch. A pair of grades two apart is written with the lower one and listed in `for-owner.md`, for the owner.
-6. `python -m tests.memarchbench record --snapshot <sha256>`, then commit the set, the recorded run and this page.
+4. `python -m tests.memarchbench carry --snapshot <sha256> --grades <reader 1's files> --grades <reader 2's files>`
+   writes the set for the new store: `--grades` once for each reader, with that reader's file for each batch. A pair of grades two apart is written with the lower one and listed in `for-owner.md`, for the owner. One reader
+   alone writes no set.
+5. `python -m tests.memarchbench record --snapshot <sha256>`, then commit the set, the recorded run and this page.
+
+Both stores must hold the embedder the query vectors were made with: `carry` refuses another one. A change of
+embedder is not carried yet; `embed --snapshot` makes the vectors for a new one, and the pools then have to be graded
+as for a new set.
 
 **What is carried.** Only what is certain: a judgment follows when its judged text is still in a passage of the same
 document, character for character but for runs of white space. A full answer (grade 2) follows its span, into every
 passage that holds it; any other judgment follows only a passage that holds the whole judged passage. Nothing else is
-guessed: it is graded again. So are the passages that are new in a question's pool. A passage the recorded pool
+guessed: it is graded again, in the new passages of its document that share its words. So are the passages that
+are new in a question's pool. A passage the recorded pool
 already held is not: it was graded when the set was made.
 
 **What it costs.** On a re-cut of 45 of the 260 papers, 281 of the 288 judgments were carried, 7 went to grading, and

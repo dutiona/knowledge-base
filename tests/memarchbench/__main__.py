@@ -16,6 +16,9 @@ from pathlib import Path
 
 import tempfile
 
+from knowledge_base.db import require_active_space
+from knowledge_base.settings import IDENTITY_FIELDS
+
 from . import carry as carrying
 from . import golden, replay, scores
 
@@ -92,6 +95,10 @@ def record(args: argparse.Namespace) -> None:
 def carry(args: argparse.Namespace) -> None:
     (_recorded, old), (sha256, new) = _snapshot(), _snapshot(args.snapshot)
     questions, vectors = golden.load_questions(), golden.load_vectors()
+    for conn in (old, new):  # one set of query vectors searches both: a change of embedder is not carried yet
+        space = require_active_space(conn)
+        if {field: space[field] for field in IDENTITY_FIELDS} != vectors[0]:
+            raise SystemExit("carry needs both snapshots to hold the embedder the query vectors were made with")
     recorded = {question.id: question for question in questions}
     pools = (lambda q: replay.pool(new, q, vectors), lambda q: replay.pool(old, recorded[q.id], vectors))
     parts = GOLDEN / "parts.json"

@@ -132,6 +132,48 @@ def test_a_span_that_white_space_lengthens_beyond_the_limit_leaves_a_full_answer
     assert (judgment.content_hash, judgment.relevance, judgment.span) == (hash_of(spread), 2, None)
 
 
+def test_a_short_passage_that_changed_still_has_a_home_to_grade(tmp_path):
+    """Ten words, one changed: no run of eight words survives, and the judgment must not vanish."""
+    short = "one two three four five six seven eight nine ten"
+    changed = short.replace("four", "fifth")
+    old = _store(tmp_path, "old", {DOC: [short]})
+    new = _store(tmp_path, "new", {DOC: [changed, "wholly unrelated words about another subject entirely"]})
+    followed = carry.follow(old, new, [_question(golden.Judgment(DOC, hash_of(short), 2))])
+    assert followed.to_grade == {"q1": [hash_of(changed)]} and followed.unplaced == []
+
+
+def test_a_judgment_whose_words_are_all_gone_is_said_and_not_dropped_quietly(tmp_path):
+    old = _store(tmp_path, "old", {DOC: ["alpha beta gamma delta"]})
+    new = _store(tmp_path, "new", {DOC: ["wholly unrelated words"]})
+    followed = carry.follow(old, new, [_question(golden.Judgment(DOC, hash_of("alpha beta gamma delta"), 1))])
+    assert followed.unplaced == ["q1: a judgment of agent-memory/a.pdf finds no new passage that holds its words"]
+    assert followed.counts["to grade"] == 1
+
+
+def test_a_passage_cut_inside_a_word_follows_into_the_passage_that_holds_it(tmp_path):
+    """A passage cut by size starts and ends mid-word; the new cut holds the same characters inside whole words."""
+    window = OLD[5:-7]
+    old, new = _store(tmp_path, "old", {DOC: [window]}), _store(tmp_path, "new", {DOC: [OLD]})
+    followed = carry.follow(old, new, [_question(golden.Judgment(DOC, hash_of(window), 1))])
+    assert [j.content_hash for j in followed.questions[0].judgments] == [hash_of(OLD)]
+
+
+def test_an_empty_judged_text_matches_nowhere(tmp_path):
+    old, new = _store(tmp_path, "old", {DOC: [" \n "]}), _store(tmp_path, "new", {DOC: [OLD]})
+    followed = carry.follow(old, new, [_question(golden.Judgment(DOC, hash_of(" \n "), 1))])
+    assert followed.questions[0].judgments == () and followed.counts["whole"] == 0
+
+
+def test_a_superseded_revision_holds_nothing(tmp_path):
+    """The document was ingested again: its earlier passages are history, and search no longer returns them."""
+    old = _store(tmp_path, "old", {DOC: [OLD]})
+    new = _store(tmp_path, "new", {DOC: [OLD]})
+    new.execute("UPDATE documents SET head = head + 1")
+    new.commit()
+    followed = carry.follow(old, new, [_question(_full())])
+    assert followed.counts["kept"] == 0 and followed.counts["listed"] == 1
+
+
 def test_every_judgment_is_kept_carried_to_grade_or_listed(tmp_path):
     old = _store(tmp_path, "old", {DOC: [OLD, "kept as it is"], "agent-memory/gone.pdf": ["a passage of a paper"]})
     new = _store(tmp_path, "new", {DOC: [OLD.replace("adjoint", "adjunct"), "kept as it is"]})
@@ -146,6 +188,7 @@ def test_every_judgment_is_kept_carried_to_grade_or_listed(tmp_path):
 # What goes to the readers, and their answers
 # ---------------------------------------------------------------------------
 
+NO_POOL = (lambda _q: [], lambda _q: [])
 NEW_TEXT = "A passage the new cut made, about the adjoint pair and its filters."
 SEEN = "A passage the recorded pool already held, graded when the set was made."
 
@@ -165,6 +208,32 @@ def _wanted(tmp_path, *judgments, parts: int = 1, category: str = "paraphrase"):
 def test_the_readers_get_what_could_not_follow_and_what_is_new_in_the_pool(tmp_path):
     _followed, wanted, read_again = _wanted(tmp_path, _full())
     assert wanted == {"q1": {hash_of(read_again): DOC, hash_of(NEW_TEXT): DOC}}  # not the seen one, not the private one
+
+
+def test_a_passage_the_recorded_snapshot_held_is_no_home_and_a_carried_one_is_not_asked_again(tmp_path):
+    """The judged passage was cut in two; its unchanged neighbour shares its words, and one half took a carried 2."""
+    neighbour = ANSWER + " This neighbour overlapped the judged passage and was there before."
+    first, second = (
+        BEFORE + ANSWER,
+        "Openings and closings are then built from the two, and they are idempotent, again.",
+    )
+    old = _store(tmp_path, "old", {DOC: [OLD, neighbour]})
+    new = _store(tmp_path, "new", {DOC: [first, second, neighbour]})
+    followed = carry.follow(old, new, [_question(_full(), _partial())])
+    wanted = carry.wanted(new, followed, lambda _q: [], lambda _q: [])
+    assert wanted == {"q1": {hash_of(second): DOC}}  # not the neighbour, graded then; not the half that took the 2
+
+
+def test_one_reader_alone_writes_no_set_and_a_reader_may_not_contradict_itself(tmp_path):
+    read_again = OLD.replace("adjoint", "adjunct")
+    old, new = _store(tmp_path, "old", {DOC: [OLD]}), _store(tmp_path, "new", {DOC: [read_again]})
+    one = _answers(tmp_path, "one", f"q1 {hash_of(read_again)} 2")
+    other = _answers(tmp_path, "other", f"q1 {hash_of(read_again)} 0")
+
+    text, said = carry.run(old, new, [_question(_full())], NO_POOL, tmp_path / "golden", answers=[[one, other]])
+    assert text is None and "2 readers" in said[-1]
+    with pytest.raises(ValueError, match="twice, differently"):
+        carry.run(old, new, [_question(_full())], NO_POOL, tmp_path / "golden", answers=[[one, other], [one]])
 
 
 def test_a_question_the_corpus_cannot_answer_is_never_pooled(tmp_path):
@@ -241,8 +310,6 @@ def test_the_committed_set_is_written_as_it_is_read():
 # ---------------------------------------------------------------------------
 # The whole carry, as the command runs it
 # ---------------------------------------------------------------------------
-
-NO_POOL = (lambda _q: [], lambda _q: [])
 
 
 def test_a_store_that_did_not_change_gives_the_same_set_and_writes_no_batch(tmp_path):

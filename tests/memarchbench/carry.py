@@ -22,6 +22,8 @@ from . import golden
 _WORD = re.compile(r"[^\W_]+")
 #: A new passage shares the old one's subject when it holds a run of this many of its words.
 _SHARED_RUN = 8
+#: The set is graded by two readers, and the lower grade stands: one reader alone writes no set.
+READERS = 2
 
 
 @dataclass(frozen=True)
@@ -33,13 +35,19 @@ class Followed:
     to_grade: dict[str, list[str]]
     #: One line for each judgment whose document holds no passage in the new snapshot.
     listed: list[str]
+    #: One line for each judgment to grade that no new passage of its document shares a word with: its text is gone.
+    unplaced: list[str]
     #: How many judgments were kept, followed by their span, followed whole, sent to grading and listed.
     counts: dict[str, int]
 
 
 def _anywhere(text: str) -> re.Pattern[str]:
-    """*text*, to be found character for character, a run of white space matching any other."""
-    return re.compile(r"\s+".join(map(re.escape, text.split())))
+    """*text*, to be found character for character, a run of white space matching any other.
+
+    It may start or end inside a word: a passage cut by size does, and the new passage then holds it within a word.
+    """
+    words = text.split()
+    return re.compile(r"\s+".join(map(re.escape, words)) if words else r"(?!)")  # nothing to find matches nowhere
 
 
 def _runs(text: str) -> set[tuple[str, ...]]:
@@ -50,9 +58,9 @@ def _runs(text: str) -> set[tuple[str, ...]]:
 def _passages(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
     """The text passages of every document of *conn*, by the document's key, as ``(content_hash, text)``."""
     held: dict[str, list[tuple[str, str]]] = {}
-    rows = conn.execute(
-        "SELECT o.source_uri, c.content_hash, c.content FROM chunk_occurrences o JOIN chunks c ON c.id = o.chunk_id"
-        " WHERE o.source_type <> 'figure' ORDER BY o.source_uri, o.chunk_index"
+    rows = conn.execute(  # the view holds each document's current revision only, as search does
+        "SELECT source_uri, content_hash, content FROM passages WHERE source_type <> 'figure'"
+        " ORDER BY source_uri, chunk_index"
     )
     for uri, content_hash, text in rows:
         held.setdefault(golden.doc_key(uri), []).append((content_hash, text))
@@ -77,6 +85,8 @@ def follow(
     if private := [key for key in renamed.values() if not golden._is_public(key)]:
         raise ValueError(f"{len(private)} renamed documents are not <public folder>/<file>")  # never printed
     held = _passages(new)
+    before = {content_hash for (content_hash,) in old.execute("SELECT content_hash FROM chunks")}
+    unplaced: list[str] = []
     counts = {"kept": 0, "by span": 0, "whole": 0, "to grade": 0, "listed": 0}
     followed, to_grade, listed = [], {}, []
     for question in questions:
@@ -113,13 +123,22 @@ def follow(
                         span = None  # white space made it longer than a span may be
                     take(dataclasses.replace(there, content_hash=content_hash, span=span))
                 continue
+            # Its text moved to passages the recorded snapshot did not hold: those that share a run of its words,
+            # else the one that shares the most words, so that a short or much changed passage still has a home.
             counts["to grade"] += 1
-            runs = _runs(text)
-            again.update(content_hash for content_hash, new_text in passages if runs & _runs(new_text))
+            fresh = [(content_hash, new_text) for content_hash, new_text in passages if content_hash not in before]
+            runs, words = _runs(text), set(_WORD.findall(text.lower()))
+            homes = [content_hash for content_hash, new_text in fresh if runs & _runs(new_text)]
+            if not homes and fresh:
+                shared, nearest = max((len(words & set(_WORD.findall(t.lower()))), h) for h, t in fresh)
+                homes = [nearest] if shared else []
+            if not homes:
+                unplaced.append(f"{question.id}: a judgment of {doc} finds no new passage that holds its words")
+            again.update(homes)
         followed.append(dataclasses.replace(question, judgments=tuple(carried.values())))
         if again:
             to_grade[question.id] = sorted(again)
-    return Followed(followed, to_grade, listed, counts)
+    return Followed(followed, to_grade, listed, unplaced, counts)
 
 
 #: A question's pool: the passages to look at for it, as ``(content_hash, text)``; ``replay.pool`` is one.
@@ -138,9 +157,7 @@ def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool, recorded_poo
 
     def holder(content_hash: str) -> str | None:
         rows = new.execute(
-            "SELECT o.source_uri FROM chunk_occurrences o JOIN chunks c ON c.id = o.chunk_id WHERE c.content_hash = ?"
-            " ORDER BY o.source_uri",
-            (content_hash,),
+            "SELECT source_uri FROM passages WHERE content_hash = ? ORDER BY source_uri", (content_hash,)
         )
         return next((key for (uri,) in rows if golden._is_public(key := golden.doc_key(uri))), None)
 
@@ -151,9 +168,12 @@ def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool, recorded_poo
         judged = {judgment.content_hash for judgment in question.judgments}
         seen = {content_hash for content_hash, _text in recorded_pool(question)}
         fresh = [content_hash for content_hash, _text in pool(question) if content_hash not in judged | seen]
-        held = {
-            content_hash: holder(content_hash) for content_hash in [*followed.to_grade.get(question.id, []), *fresh]
-        }
+        parts = dict.fromkeys(judged, 0)
+        for judgment in question.judgments:
+            parts[judgment.content_hash] += 1
+        # A passage that already holds a carried judgment for every part has nothing left to grade.
+        homes = [h for h in followed.to_grade.get(question.id, []) if parts.get(h, 0) < question.parts]
+        held = {content_hash: holder(content_hash) for content_hash in [*homes, *fresh]}
         if public := {content_hash: doc for content_hash, doc in sorted(held.items()) if doc}:
             out[question.id] = public
     return out
@@ -210,10 +230,12 @@ def take(followed: Followed, asked: Wanted, answers: list[list[Path]]) -> Taken:
     """
     readers = []
     for files in answers:
-        grades = {}
+        grades: dict[tuple[str, str], list[int]] = {}
         for path in files:
             for name, content_hash, first, second in _GRADE_LINE.findall(path.read_text()):
-                grades[name, content_hash] = [int(first)] + ([int(second)] if second else [])
+                given = [int(first)] + ([int(second)] if second else [])
+                if grades.setdefault((name, content_hash), given) != given:
+                    raise ValueError(f"{path.name} grades {name} {content_hash} twice, differently")
         readers.append(grades)
     questions, for_owner, missing = [], [], 0
     for question in followed.questions:
@@ -271,6 +293,9 @@ def run(
     """
     followed = follow(old, new, questions, renamed)
     said = ["judgments: " + ", ".join(f"{count} {what}" for what, count in followed.counts.items())]
+    said += followed.unplaced
+    if answers and len(answers) != READERS:
+        return None, [*said, f"the set takes {READERS} readers' answers, --grades once for each: nothing was written"]
     if followed.listed:
         return None, [*said, *followed.listed, "nothing was written: name a renamed document with --renamed OLD=NEW"]
     asked = wanted(new, followed, *pools)
