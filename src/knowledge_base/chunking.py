@@ -165,42 +165,45 @@ def _paragraph_split(
     page_map: dict[int, int],
     image_dir: Path | None,
 ) -> list[tuple[str, list[int]]]:
-    """Split text at paragraph boundaries, respecting atomic tables."""
-    paragraphs = text.split("\n\n")
-    result: list[tuple[str, list[int]]] = []
-    buf = ""
-    buf_offset = base_offset
-    # Track cursor through the original text for accurate page provenance
-    cursor = 0
+    """Split text at paragraph boundaries, respecting atomic tables.
 
-    def _flush() -> None:
-        nonlocal buf, buf_offset
-        stripped = buf.strip()
-        if stripped:
-            sanitized = sanitize_image_refs(stripped, image_dir)
-            pages = pages_for_range(buf_offset, buf_offset + len(buf), page_map)
-            result.append((sanitized, pages))
-        buf = ""
+    A table and its title, or a heading and what follows it, are never parted.
+    """
+    paragraphs: list[tuple[str, int]] = []  # (paragraph, char_offset), the blank ones left out
+    offset = base_offset
+    for para in text.split("\n\n"):
+        if para.strip():
+            paragraphs.append((para, offset))
+        offset += len(para) + 2  # +2 for "\n\n"
 
-    for i, para in enumerate(paragraphs):
-        # Advance cursor past the "\n\n" separator (except for the first paragraph)
-        para_offset = base_offset + cursor
-        if not para.strip():
-            cursor += len(para) + 2  # +2 for "\n\n"
-            continue
-        candidate = (buf + "\n\n" + para) if buf else para
-        if buf and len(candidate) > max_size:
-            _flush()
-            buf_offset = para_offset
-            buf = para
+    kinds: list[tuple[str, str]] = []
+    for para, _ in paragraphs:
+        body = "\n".join(line for line in para.strip().split("\n") if not _HEADING_RE.match(line)) or para
+        kinds.append(("table" if _TABLE_LINE_RE.match(body) else "prose", body))
+    joined = _join_table_titles(kinds, 0)
+
+    units: list[tuple[str, int, int]] = []  # (text, start, end)
+    glued = False  # to the paragraph before
+    for i, (para, start) in enumerate(paragraphs):
+        title_moved = not joined[i][1]
+        title_below = title_moved and i > 0 and kinds[i - 1][0] == "table" and joined[i - 1][1].endswith(kinds[i][1])
+        opened = bool(units) and len(units[-1][0]) < max_size and _only_headings(units[-1][0])
+        if glued or title_below or opened:
+            units[-1] = (f"{units[-1][0]}\n\n{para}", units[-1][1], start + len(para))
         else:
-            if not buf:
-                buf_offset = para_offset
-            buf = candidate
-        cursor += len(para) + (2 if i < len(paragraphs) - 1 else 0)
+            units.append((para, start, start + len(para)))
+        glued = title_moved and not title_below
 
-    _flush()
-    return result
+    chunks: list[tuple[str, int, int]] = []
+    for unit, start, end in units:
+        if chunks and len(chunks[-1][0]) + 2 + len(unit) <= max_size:
+            chunks[-1] = (f"{chunks[-1][0]}\n\n{unit}", chunks[-1][1], end)
+        else:
+            chunks.append((unit, start, end))
+    return [
+        (sanitize_image_refs(chunk.strip(), image_dir), pages_for_range(start, end, page_map))
+        for chunk, start, end in chunks
+    ]
 
 
 def _split_prose_table_segments(body_lines: list[str]) -> list[tuple[str, str]]:
@@ -419,62 +422,32 @@ def chunk_by_section(
     # Split at H1/H2 boundaries
     sections = _split_at_pattern(text, _SECTION_HEADING_RE)
 
-    if not sections:
-        # No headings — single chunk or paragraph split if oversized
-        stripped = text.strip()
-        if len(stripped) <= max_section_size:
-            sanitized = sanitize_image_refs(stripped, image_dir)
-            pages = pages_for_range(0, len(text), pm)
-            return [(sanitized, pages)]
-        return _paragraph_split(text, max_section_size, 0, pm, image_dir)
+    # Oversized — try splitting at H3 boundaries
+    parts: list[tuple[str, int]] = []
+    for section_text, sec_offset in sections:
+        if len(section_text.strip()) <= max_section_size:
+            parts.append((section_text, sec_offset))
+        else:
+            subsections = _split_at_pattern(section_text, _SUBSECTION_HEADING_RE)
+            parts.extend((sub_text, sec_offset + sub_offset) for sub_text, sub_offset in subsections)
 
     result: list[tuple[str, list[int]]] = []
-
-    for section_text, sec_offset in sections:
-        stripped = section_text.strip()
-        if not stripped:
+    opening, start = "", 0
+    for i, (part, offset) in enumerate(parts, 1):
+        if not opening:
+            start = offset
+        opened = opening + part
+        # A heading with no text of its own opens the next passage, as in chunk_markdown.
+        if i < len(parts) and len(opened) < max_section_size and _only_headings(opened):
+            opening = opened
             continue
-
-        # Skip sections that are heading-only (no body text)
-        lines = stripped.split("\n", 1)
-        body = lines[1].strip() if len(lines) > 1 else ""
-        if _SECTION_HEADING_RE.match(stripped) and not body:
-            continue
-
-        # Small enough — emit as-is
-        if len(stripped) <= max_section_size:
-            sanitized = sanitize_image_refs(stripped, image_dir)
-            pages = pages_for_range(sec_offset, sec_offset + len(section_text), pm)
-            result.append((sanitized, pages))
-            continue
-
-        # Oversized — try splitting at H3 boundaries
-        subsections = _split_at_pattern(section_text, _SUBSECTION_HEADING_RE)
-
-        if len(subsections) <= 1:
-            # No H3 sub-headings — paragraph fallback
-            result.extend(_paragraph_split(section_text, max_section_size, sec_offset, pm, image_dir))
-            continue
-
-        # Process H3 sub-sections
-        for sub_text, sub_rel_offset in subsections:
-            sub_stripped = sub_text.strip()
-            if not sub_stripped:
-                continue
-            # Skip preamble that is just the parent H2 heading with no body
-            sub_lines = sub_stripped.split("\n", 1)
-            sub_body = sub_lines[1].strip() if len(sub_lines) > 1 else ""
-            if _SECTION_HEADING_RE.match(sub_stripped) and not sub_body:
-                continue
-            sub_offset = sec_offset + sub_rel_offset
-
-            if len(sub_stripped) <= max_section_size:
-                sanitized = sanitize_image_refs(sub_stripped, image_dir)
-                pages = pages_for_range(sub_offset, sub_offset + len(sub_text), pm)
-                result.append((sanitized, pages))
-            else:
-                # Still too large — paragraph fallback
-                result.extend(_paragraph_split(sub_text, max_section_size, sub_offset, pm, image_dir))
+        opening = ""
+        if len(part.strip()) <= max_section_size:
+            sanitized = sanitize_image_refs(opened.strip(), image_dir)
+            result.append((sanitized, pages_for_range(start, offset + len(part), pm)))
+        else:
+            # Still too large — paragraph fallback
+            result.extend(_paragraph_split(opened, max_section_size, start, pm, image_dir))
 
     return result
 
