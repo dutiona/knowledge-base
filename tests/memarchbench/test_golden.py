@@ -18,13 +18,14 @@ HASH = "0123456789abcdef"
 
 def _line(**changes) -> dict:
     line = {
-        "schema": 2,
+        "schema": 3,
         "id": "q0001",
         "query": "how do expression templates avoid temporaries",
         "source": "seeded",
         "type": "single_hop",
         "category": "paraphrase",
         "judged_by": "model",
+        "parts": 1,
         "judgments": [{"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2}],
     }
     line.update(changes)
@@ -41,7 +42,18 @@ def test_a_valid_line_loads(tmp_path):
     (question,) = golden.load_questions(_write(tmp_path, _line()))
     assert (question.id, question.category, question.judged_by) == ("q0001", "paraphrase", "model")
     assert question.judgments == (golden.Judgment("agent-memory/a.pdf", HASH, 2, 1),)
+    assert question.parts == 1
     assert question.scored
+
+
+def test_a_full_answer_may_say_where_it_lies_and_a_passage_may_answer_two_parts(tmp_path):
+    both = [
+        {"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2, "part": 1, "span": [12, 240]},
+        {"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 1, "part": 2},
+    ]
+    (question,) = golden.load_questions(_write(tmp_path, _line(parts=2, judgments=both)))
+    assert question.parts == 2
+    assert [(judgment.part, judgment.span) for judgment in question.judgments] == [(1, (12, 240)), (2, None)]
 
 
 def test_an_unanswerable_question_has_no_judgment_and_is_not_scored(tmp_path):
@@ -50,6 +62,7 @@ def test_an_unanswerable_question_has_no_judgment_and_is_not_scored(tmp_path):
 
 
 PRIVATE = "private-notes/a-title-nobody-may-read.pdf"
+FULL = {"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2}
 TWO_PARTS = [
     {"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2, "part": 1},
     {"doc": "agent-memory/a.pdf", "content_hash": "f" * 16, "relevance": 2, "part": 2},
@@ -59,12 +72,24 @@ TWO_PARTS = [
 @pytest.mark.parametrize(
     ("changes", "rule"),
     [
-        ({"schema": 1}, "schema"),
+        ({"schema": 2}, "schema"),
+        ({"parts": 0}, "parts"),
+        ({"parts": "two"}, "parts"),
+        ({"parts": True}, "parts"),
+        ({"judgments": [{**FULL, "part": 2}]}, "part is beyond"),
+        ({"judgments": [{**FULL, "span": [3]}]}, "span"),
+        ({"judgments": [{**FULL, "span": [3, 3]}]}, "span"),
+        ({"judgments": [{**FULL, "span": [9, 3]}]}, "span"),
+        ({"judgments": [{**FULL, "span": [-1, 3]}]}, "span"),
+        ({"judgments": [{**FULL, "span": [0, 601]}]}, "span"),
+        ({"judgments": [{**FULL, "span": [0.0, 3]}]}, "span"),
+        ({"judgments": [{**FULL, "relevance": 1, "span": [0, 3]}]}, "span"),
+        ({"parts": 2, "judgments": [{**FULL, "part": 2}, {**FULL, "part": 2, "relevance": 1}]}, "twice"),
         ({"quote": "a verbatim span"}, "unknown field"),
         ({"judgments": [{"doc": PRIVATE, "content_hash": HASH, "relevance": 2}]}, "public folder"),
         ({"judgments": [{"doc": "agent-memory/a.pdf", "content_hash": "0123", "relevance": 2}]}, "content_hash"),
         ({"judgments": [{"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2}] * 2}, "twice"),
-        ({"category": "same_subject", "judgments": TWO_PARTS}, "two documents"),
+        ({"category": "same_subject", "parts": 2, "judgments": TWO_PARTS}, "two documents"),
         ({"category": "unanswerable"}, "no judgment"),
         ({"source": "query_log"}, "source"),
         ({"type": "lookup"}, "type"),
@@ -79,7 +104,7 @@ def test_a_broken_line_is_refused_by_its_id_and_rule(tmp_path, changes, rule):
 
 
 def test_every_broken_rule_is_listed_at_once(tmp_path):
-    path = _write(tmp_path, _line(schema=1), _line(), _line(id="q0002", source="query_log"))
+    path = _write(tmp_path, _line(schema=2), _line(), _line(id="q0002", source="query_log"))
     with pytest.raises(ValueError) as refused:
         golden.load_questions(path)
     assert [line.split(":")[0] for line in str(refused.value).splitlines()] == ["q0001", "q0001", "q0002"]

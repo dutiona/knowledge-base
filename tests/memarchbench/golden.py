@@ -47,7 +47,9 @@ CATEGORIES = (
     "section_words",
     "unanswerable",
 )
-_FIELDS = {"schema", "id", "query", "source", "type", "category", "judged_by", "judgments"}
+_FIELDS = {"schema", "id", "query", "source", "type", "category", "judged_by", "parts", "judgments"}
+#: A longer span is the whole passage under another name.
+SPAN_LIMIT = 600
 _HASH = re.compile(r"[0-9a-f]{16}")
 #: How close the embedder must come to a vector the store holds before its query vectors are trusted.
 _SAME_EMBEDDER = 0.999
@@ -59,6 +61,8 @@ class Judgment:
     content_hash: str
     relevance: int
     part: int = 1
+    #: Where a full answer lies in the passage's stored text, as two offsets; None when it was given for the whole.
+    span: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,8 @@ class Question:
     category: str
     judged_by: str
     judgments: tuple[Judgment, ...]
+    #: How many facts the answer needs. Recorded, so a part whose judgments are all lost does not vanish.
+    parts: int = 1
 
     @property
     def scored(self) -> bool:
@@ -91,8 +97,9 @@ def _judgment_faults(raw: object) -> list[str]:
         "content_hash",
         "relevance",
         "part",
+        "span",
     }:
-        return ["a judgment takes doc, content_hash, relevance and part"]
+        return ["a judgment takes doc, content_hash, relevance, part and span"]
     faults = []
     if not _is_public(raw["doc"]):
         faults.append("a judgment's doc is not <public folder>/<file>")  # the refused document is never printed
@@ -102,7 +109,22 @@ def _judgment_faults(raw: object) -> list[str]:
         faults.append("relevance is 0, 1 or 2")
     if not (isinstance(raw.get("part", 1), int) and raw.get("part", 1) >= 1):
         faults.append("part is a positive integer")
+    if "span" in raw and not (raw["relevance"] == 2 and _is_span(raw["span"])):
+        faults.append(
+            f"a span is [start, end] on a judgment of relevance 2, 0 <= start < end, at most {SPAN_LIMIT} apart"
+        )
     return faults
+
+
+def _is_whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_span(value: object) -> bool:
+    if not (isinstance(value, list) and len(value) == 2 and all(map(_is_whole, value))):
+        return False
+    start, end = value
+    return 0 <= start < end <= start + SPAN_LIMIT
 
 
 def _faults(raw: dict) -> list[str]:
@@ -111,8 +133,10 @@ def _faults(raw: dict) -> list[str]:
         faults.append(f"unknown field {', '.join(unknown)}")
     if missing := sorted(_FIELDS - set(raw)):
         return [*faults, f"missing {', '.join(missing)}"]
-    if raw["schema"] != 2:
-        faults.append("schema must be 2")
+    if raw["schema"] != 3:
+        faults.append("schema must be 3")
+    if not (_is_whole(raw["parts"]) and raw["parts"] >= 1):
+        return [*faults, "parts is a positive integer"]
     if raw["source"] != "seeded":
         faults.append("source must be seeded: a real query joins once its release rule exists")
     if raw["type"] not in TYPES:
@@ -130,9 +154,11 @@ def _faults(raw: dict) -> list[str]:
         faults.extend(fault for fault in _judgment_faults(judgment) if fault not in faults)
     if faults:
         return faults
-    hashes = [judgment["content_hash"] for judgment in judgments]
-    if len(set(hashes)) != len(hashes):
-        faults.append("a passage is judged twice")
+    judged = [(judgment["content_hash"], judgment.get("part", 1)) for judgment in judgments]
+    if len(set(judged)) != len(judged):
+        faults.append("a passage is judged twice for one part")
+    if any(part > raw["parts"] for _hash, part in judged):
+        faults.append("a judgment's part is beyond the question's parts")
     if raw["category"] == "unanswerable" and judgments:
         faults.append("an unanswerable question takes no judgment")
     if raw["category"] == "same_subject":
@@ -156,8 +182,9 @@ def load_questions(path: Path = GOLDEN_SET) -> list[Question]:
         seen.add(name)
         faults.extend(f"{name}: {fault}" for fault in found)
         if not found:
-            kept = {key: raw[key] for key in ("id", "query", "type", "category", "judged_by")}
-            questions.append(Question(**kept, judgments=tuple(Judgment(**j) for j in raw["judgments"])))
+            kept = {key: raw[key] for key in ("id", "query", "type", "category", "judged_by", "parts")}
+            judgments = (Judgment(**{**j, "span": tuple(j["span"]) if "span" in j else None}) for j in raw["judgments"])
+            questions.append(Question(**kept, judgments=tuple(judgments)))
     if faults:
         raise ValueError("\n".join(faults))
     return questions
