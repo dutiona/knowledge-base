@@ -412,6 +412,8 @@ that another paper has, the command exits 1, names the papers by id and the fiel
 Otherwise the whole list is applied at once, and it prints `{"corrected": 1}`. Passages, vectors, search results and paper
 ids stay as they are, and nothing is embedded.
 
+A corrected title can show citations that the old one hid: run [`link-papers`](relationships-conclusions.md#citations) after it.
+
 To go back, exchange `before` and `after` in each entry and run the list again. The text is stored
 [redacted](#redaction), and what redaction removed does not come back.
 

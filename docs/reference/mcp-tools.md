@@ -58,6 +58,9 @@ Ingest a file or directory into the research index.
 `page_text`, what became of the file's pages: see
 [A Page File for Damaged Pages](../usage/ingesting-documents.md#a-page-file-for-damaged-pages).
 
+When a file is a registered paper's, a background job finds the
+[citations](../usage/relationships-conclusions.md#citations) between papers again.
+
 **Returns (directory):**
 
 ```json
@@ -359,7 +362,7 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 | `doi`              | `str \| None`       | no       | `None`  | Digital Object Identifier                                        |
 | `bibtex`           | `str \| None`       | no       | `None`  | Raw BibTeX entry, stored redacted for export                     |
 | `source_uri`       | `str \| None`       | no       | `None`  | An already-ingested file, by its path or by the `source_uri` that results cite: links its chunks to this paper |
-| `skip_auto_relate` | `bool`              | no       | `False` | If true, skip auto-scheduling similarity scan (for bulk imports) |
+| `skip_auto_relate` | `bool`              | no       | `False` | If true, skip the job that links papers (for bulk imports; run `knowledge-base-ingest link-papers` after them) |
 
 **Returns:**
 
@@ -367,7 +370,7 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 { "paper_id": 1 }
 ```
 
-When `source_uri` is provided and `skip_auto_relate` is false (default), an `auto_relate` background job is automatically scheduled. It creates nothing while the scan is off, the default.
+When `source_uri` is provided and `skip_auto_relate` is false (default), an `auto_relate` background job is automatically scheduled. It finds the [citations](../usage/relationships-conclusions.md#citations) between all stored papers. Its similarity scan creates nothing while it is off, the default.
 
 Registering the same file again makes a second record. To correct the record of a registered paper, use
 [`knowledge-base-ingest correct-papers`](../usage/ingesting-documents.md#correcting-a-papers-record).
