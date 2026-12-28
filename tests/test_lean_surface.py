@@ -317,7 +317,7 @@ def test_a_session_goes_from_a_search_to_a_papers_links_and_on(kb_http, stub_emb
 def test_an_unknown_paper_is_an_error_that_says_what_to_give(kb_http):
     refused = _call(kb_http, "related_papers", {"document": "/nowhere/marker-51c.pdf"})
     assert refused["isError"] is True
-    assert "a paper's name is the source_uri of a search result, given as it is" in _text(refused)
+    assert "A search result's source_uri, given as it is, works when" in _text(refused)
     assert "marker-51c" not in _text(refused)
 
 

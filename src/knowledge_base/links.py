@@ -306,8 +306,8 @@ _NO_CLOSEST = (
     "do not mean that nothing is related."
 )
 _NO_SUCH_PAPER = (
-    "no registered paper has this document name, and only registered papers have links; a paper's name is the "
-    "source_uri of a search result, given as it is"
+    "no registered paper has this document name. A search result's source_uri, given as it is, works when that "
+    "document is a registered paper; notes, web pages and other documents have no links"
 )
 
 
