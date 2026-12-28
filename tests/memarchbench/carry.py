@@ -248,3 +248,39 @@ def lines(questions: list[golden.Question]) -> str:
         fields |= {"category": question.category, "judged_by": question.judged_by, "parts": question.parts}
         out.append(json.dumps(fields | {"judgments": judgments}, ensure_ascii=False))
     return "".join(f"{line}\n" for line in out)
+
+
+def run(
+    old: sqlite3.Connection,
+    new: sqlite3.Connection,
+    questions: list[golden.Question],
+    pools: tuple[Pool, Pool],
+    folder: Path,
+    *,
+    renamed: dict[str, str] | None = None,
+    answers: list[Path] | None = None,
+    parts: dict[str, list[str]] | None = None,
+) -> tuple[str | None, list[str]]:
+    """Carry *questions* from *old* to *new*: the new set's text, or None while something is left to do, and what to
+    say. *pools* are the new snapshot's pool and the recorded one's; batches and the owner's list go under *folder*.
+
+    Without *answers* the readers' batches are written, and the set comes back only when nothing is to grade. With
+    them it comes back when every wanted passage has its grades. A judgment whose document is gone stops everything.
+    """
+    followed = follow(old, new, questions, renamed)
+    said = ["judgments: " + ", ".join(f"{count} {what}" for what, count in followed.counts.items())]
+    if followed.listed:
+        return None, [*said, *followed.listed, "nothing was written: name a renamed document with --renamed OLD=NEW"]
+    asked = wanted(new, followed, *pools)
+    count = sum(map(len, asked.values()))
+    if asked and not answers:
+        batches(new, followed, asked, folder, parts or {})
+        return None, [*said, f"{count} passages to grade, in {len(asked)} questions: their batches are in {folder}"]
+    taken = take(followed, asked, answers or [])
+    if taken.missing:
+        return None, [*said, f"{taken.missing} of {count} passages lack a grade from every reader: nothing was written"]
+    if taken.for_owner:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "for-owner.md").write_text("".join(f"{line}\n" for line in taken.for_owner))
+        said.append(f"{len(taken.for_owner)} grades two apart, written with the lower one: {folder / 'for-owner.md'}")
+    return lines(taken.questions), [*said, f"{count} passages graded"]

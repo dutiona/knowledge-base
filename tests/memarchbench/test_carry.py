@@ -234,3 +234,74 @@ def test_a_missing_answer_is_counted(tmp_path):
 def test_the_committed_set_is_written_as_it_is_read():
     """Writing what was loaded gives the committed file back, byte for byte: a carry changes only what it carries."""
     assert carry.lines(golden.load_questions()) == golden.GOLDEN_SET.read_text()
+
+
+# ---------------------------------------------------------------------------
+# The whole carry, as the command runs it
+# ---------------------------------------------------------------------------
+
+NO_POOL = (lambda _q: [], lambda _q: [])
+
+
+def test_a_store_that_did_not_change_gives_the_same_set_and_writes_no_batch(tmp_path):
+    old, new = _store(tmp_path, "old", {DOC: [OLD]}), _store(tmp_path, "new", {DOC: [OLD]})
+    questions = [_question(_full())]
+
+    text, said = carry.run(old, new, questions, NO_POOL, tmp_path / "golden")
+
+    assert text == carry.lines(questions)
+    assert said[0] == "judgments: 1 kept, 0 by span, 0 whole, 0 to grade, 0 listed"
+    assert not (tmp_path / "golden").exists()
+
+
+def test_a_judgment_whose_document_is_gone_stops_everything(tmp_path):
+    old, new = _store(tmp_path, "old", {DOC: [OLD]}), _store(tmp_path, "new", {"agent-memory/b.pdf": [OLD]})
+
+    text, said = carry.run(old, new, [_question(_full())], NO_POOL, tmp_path / "golden")
+
+    assert text is None and "--renamed" in said[-1]
+    assert not (tmp_path / "golden").exists()
+
+
+def test_what_is_to_grade_is_batched_first_and_written_once_every_answer_is_in(tmp_path):
+    read_again = OLD.replace("adjoint", "adjunct")
+    old, new = _store(tmp_path, "old", {DOC: [OLD]}), _store(tmp_path, "new", {DOC: [read_again]})
+    questions, folder = [_question(_full())], tmp_path / "golden"
+
+    text, said = carry.run(old, new, questions, NO_POOL, folder)
+    assert text is None and "1 passages to grade" in said[-1]
+    assert read_again in (folder / "one" / "pools.md").read_text()
+
+    first = _answers(tmp_path, "first", f"q1 {hash_of(read_again)} 2")
+    text, said = carry.run(old, new, questions, NO_POOL, folder, answers=[first, _answers(tmp_path, "second")])
+    assert text is None and "lack a grade" in said[-1]
+
+    second = _answers(tmp_path, "second", f"q1 {hash_of(read_again)} 0")
+    text, said = carry.run(old, new, questions, NO_POOL, folder, answers=[first, second])
+    (question,) = golden.load_questions(_written(tmp_path, text))
+    assert [(j.content_hash, j.relevance) for j in question.judgments] == [(hash_of(read_again), 0)]
+    assert (folder / "for-owner.md").read_text() == f"q1 {hash_of(read_again)} part 1: the readers say 0 and 2\n"
+
+
+def _written(tmp_path, text: str):
+    path = tmp_path / "set.jsonl"
+    path.write_text(text.replace('"id": "q1"', '"id": "q0001"'))
+    return path
+
+
+def test_the_commands_open_the_snapshot_they_are_given(tmp_path, monkeypatch):
+    from tests.memarchbench import __main__ as commands
+    from tests.memarchbench import replay
+
+    opened = []
+    monkeypatch.setattr(replay, "snapshot_path", lambda sha256: tmp_path / f"{sha256}.db")
+    monkeypatch.setattr(replay, "open_snapshot", lambda path, sha256: opened.append(sha256) or sha256)
+    (tmp_path / "named.db").touch()
+    recorded = __import__("json").loads(replay.BASELINE.read_text())["snapshot_sha256"]
+    (tmp_path / f"{recorded}.db").touch()
+
+    assert commands._snapshot("named") == ("named", "named")
+    assert commands._snapshot() == (recorded, recorded)
+    assert opened == ["named", recorded]
+    with pytest.raises(SystemExit):
+        commands._snapshot("absent")
