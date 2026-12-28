@@ -1,14 +1,20 @@
-"""The links between stored papers: the citation rule measured on 2026-12-26 (#557)."""
+"""The links between stored papers: the citation rule measured on 2026-12-26 (#557), and the closest papers (#181)."""
 
 from __future__ import annotations
 
+import math
+from contextlib import closing
+from unittest.mock import patch
+
+import numpy as np
 import pytest
 
 from knowledge_base import links
-from knowledge_base.db import get_connection, init_schema
-from knowledge_base.links import link_citations
+from knowledge_base.db import get_connection, init_schema, insert_chunk_vec
+from knowledge_base.exceptions import KnowledgeBaseError
+from knowledge_base.links import link_citations, link_closest
 from knowledge_base.papers import add_relationship, correct_paper, register_paper
-from tests.conftest import add_chunk, add_revision
+from tests.conftest import _hold, add_chunk, add_revision
 
 LONG = "A Generic Library for Digital Topology and Its Uses"  # over 30 folded characters: enough alone
 SHORT = "Cling: An Interpreter"  # 12 to 29: needs its first author
@@ -221,3 +227,198 @@ def test_authors_stored_as_plain_text_are_read(conn):
     conn.execute("UPDATE papers SET authors = 'Vassil Vasilev; Axel Naumann' WHERE id = ?", (cited,))
     _citing(conn, "V. Vasilev. Cling: an interpreter.")
     assert link_citations(conn)["citations"] == 1
+
+
+# ---------------------------------------------------------------------------
+# The closest papers (#181). Vectors have two dimensions, given as angles in degrees: the closest is the next angle.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def plane(tmp_path):
+    with closing(get_connection(tmp_path / "plane.db")) as conn:
+        conn.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("INSERT INTO config (key, value) VALUES ('embed_model', 'test'), ('embed_dim', '2')")
+        conn.commit()
+        init_schema(conn)
+        yield conn
+
+
+def _at(degrees: float, length: float = 1.0) -> list[float]:
+    return [length * math.cos(math.radians(degrees)), length * math.sin(math.radians(degrees))]
+
+
+def _placed(conn, uri: str, *vectors: list[float]) -> int:
+    """A registered paper with one passage for each vector."""
+    paper, ids = _paper(conn, uri, f"The paper at {uri}", *(f"{uri} passage {i}" for i in range(len(vectors))))
+    for chunk_id, vector in zip(ids, vectors, strict=True):
+        insert_chunk_vec(conn, chunk_id, vector)
+    conn.commit()
+    return paper
+
+
+def _closest(conn, paper: int) -> list[tuple[int, float]]:
+    return [
+        (row["target_paper_id"], row["confidence"])
+        for row in conn.execute(
+            "SELECT target_paper_id, confidence FROM relationships"
+            " WHERE relation_type = 'similar' AND source_paper_id = ? ORDER BY confidence DESC, id",
+            (paper,),
+        )
+    ]
+
+
+def _ids(links: list[tuple[int, float]]) -> list[int]:
+    return [paper for paper, _ in links]
+
+
+def test_a_paper_gets_its_five_closest_in_its_folder_and_three_in_others(plane):
+    first = _placed(plane, "/topology/0.pdf", _at(0))
+    same = [_placed(plane, f"/topology/{n}.pdf", _at(10 * n)) for n in range(1, 8)]
+    other = [
+        _placed(plane, f"/{folder}/x.pdf", _at(angle)) for folder, angle in zip("abcd", (5, 15, 25, 35), strict=True)
+    ]
+
+    assert link_closest(plane)["closest_links"] == 8 * 8 + 4 * 3  # those of other folders have no neighbour in theirs
+
+    links = _closest(plane, first)
+    assert _ids(links) == [other[0], same[0], other[1], same[1], other[2], same[2], same[3], same[4]]
+    assert links[1][1] == pytest.approx(math.cos(math.radians(10)))
+    assert first not in _ids(_closest(plane, same[6]))  # the seventh is not among the five of its neighbour's
+
+
+def test_a_link_goes_one_way(plane):
+    lonely = _placed(plane, "/a/0.pdf", _at(90))
+    crowd = [_placed(plane, f"/a/{n}.pdf", _at(n)) for n in range(1, 8)]
+    link_closest(plane)
+    assert _ids(_closest(plane, lonely)) == crowd[:1:-1]
+    assert all(lonely not in _ids(_closest(plane, paper)) for paper in crowd)
+
+
+def test_folders_of_one_name_under_two_parents_are_two(plane):
+    here = _placed(plane, "/a/papers/0.pdf", _at(0))
+    for n in range(1, 5):
+        _placed(plane, f"/b/papers/{n}.pdf", _at(n))
+    link_closest(plane)
+    assert len(_closest(plane, here)) == 3
+
+
+def test_the_folder_is_the_primary_files(plane):
+    moved = _placed(plane, "/a/0.pdf", _at(0))
+    plane.execute("INSERT INTO paper_paths (paper_id, path, is_primary) VALUES (?, '/b/copy.pdf', 0)", (moved,))
+    for n in range(1, 5):
+        _placed(plane, f"/a/{n}.pdf", _at(n))
+    link_closest(plane)
+    assert len(_closest(plane, moved)) == 4
+
+
+def test_only_the_current_text_counts_and_no_figure(plane, monkeypatch):
+    paper = _placed(plane, "/a/0.pdf", _at(0))
+    near, far = _placed(plane, "/a/1.pdf", _at(1)), _placed(plane, "/a/2.pdf", _at(60))
+    figure = add_chunk(plane, "a figure", source_uri="/a/0.pdf", source_type="figure", chunk_index=9)
+    insert_chunk_vec(plane, figure, _at(90, 50))
+    plane.commit()
+    link_closest(plane)
+    assert _closest(plane, paper) == [
+        (near, pytest.approx(math.cos(math.radians(1)))),
+        (far, pytest.approx(math.cos(math.radians(60)))),
+    ]
+
+    monkeypatch.setattr("tests.conftest.TEST_EMBED_DIM", 2)
+    add_revision(plane, "/a/0.pdf", "its new text, at 45 degrees", source_type="pdf")
+    link_closest(plane)
+    assert _ids(_closest(plane, paper)) == [far, near]
+
+
+def test_a_passage_counts_by_its_direction_and_once(plane):
+    """Neither its vector's length nor a second file of the paper that holds it gives it more weight."""
+    paper = _placed(plane, "/a/0.pdf", _at(0, 100), _at(90))
+    other = _placed(plane, "/a/1.pdf", _at(45))
+    plane.execute("INSERT INTO paper_paths (paper_id, path, is_primary) VALUES (?, '/a/copy.pdf', 0)", (paper,))
+    (held,) = plane.execute("SELECT id FROM chunks WHERE content = '/a/0.pdf passage 0'").fetchone()
+    _hold(plane, held, source_uri="/a/copy.pdf", source_type="pdf", chunk_index=0, ingested_at="2026-02-01 00:00:00")
+    plane.commit()
+    link_closest(plane)
+    assert _closest(plane, paper) == [(other, pytest.approx(1.0))]
+
+
+def test_a_closeness_is_stored_between_0_and_1(plane):
+    paper, equal, opposite = (_placed(plane, f"/a/{n}.pdf", v) for n, v in enumerate((_at(33), _at(33), _at(213))))
+    link_closest(plane)
+    (first, top), (second, bottom) = _closest(plane, paper)
+    assert (first, second, bottom) == (equal, opposite, 0.0)
+    assert 1.0 - 1e-6 < top <= 1.0
+
+
+@pytest.mark.parametrize("vectors", [(), ([0.0, 0.0],), (_at(20), _at(200))])
+def test_a_paper_without_a_direction_has_no_link_and_is_no_neighbour(plane, vectors):
+    paper = _placed(plane, "/a/0.pdf", *vectors)
+    a, b = _placed(plane, "/a/1.pdf", _at(0)), _placed(plane, "/a/2.pdf", _at(1))
+    assert link_closest(plane) == {"closest_links": 2}
+    assert _closest(plane, paper) == []
+    assert _ids(_closest(plane, a)) == [b]
+
+
+def test_equal_closeness_goes_by_paper_and_every_run_gives_the_same_links(plane):
+    papers = [_placed(plane, f"/a/{n}.pdf", _at(12)) for n in range(9)]
+    link_closest(plane)
+    first = [_ids(_closest(plane, paper)) for paper in papers]
+    link_closest(plane)
+    assert [_ids(_closest(plane, paper)) for paper in papers] == first
+    assert first[0] == papers[1:6]
+
+
+def test_a_pass_replaces_every_similar_link_and_no_other(plane):
+    a, b, c = (_placed(plane, f"/a/{n}.pdf", _at(n)) for n in range(3))
+    _placed(plane, "/b/far.pdf")
+    add_relationship(plane, a, b, "similar", 0.123)
+    add_relationship(plane, a, 4, "similar", 0.9)
+    add_relationship(plane, a, c, "cites")
+    link_closest(plane)
+    assert _ids(_closest(plane, a)) == [b, c]
+    assert _closest(plane, a)[0][1] > 0.9
+    assert _cites(plane) == {(a, c): None}
+
+
+def test_vectors_stored_as_int8_are_read(plane):
+    paper, far, near = (_placed(plane, f"/a/{n}.pdf", _at(angle)) for n, angle in enumerate((0, 80, 10)))
+    plane.execute("CREATE VIRTUAL TABLE small USING vec0(embedding int8[2], +chunk_id INTEGER)")
+    for row in plane.execute("SELECT chunk_id, embedding FROM chunks_vec").fetchall():
+        small = (np.frombuffer(row["embedding"], dtype=np.float32) * 127).round().astype(np.int8).tobytes()
+        plane.execute(
+            "INSERT INTO small (rowid, embedding, chunk_id) VALUES (?, vec_int8(?), ?)",
+            (row["chunk_id"], small, row["chunk_id"]),
+        )
+    plane.execute("UPDATE embed_spaces SET table_name = 'small', element_type = 'int8' WHERE status = 'active'")
+    plane.commit()
+    link_closest(plane)
+    assert _closest(plane, paper) == [
+        (near, pytest.approx(math.cos(math.radians(10)), abs=0.01)),
+        (far, pytest.approx(math.cos(math.radians(80)), abs=0.01)),
+    ]
+
+
+@pytest.mark.parametrize("change", ["space", "paper"])
+def test_a_change_between_the_reading_and_the_writing(plane, change):
+    a, b, c = (_placed(plane, f"/a/{n}.pdf", _at(n)) for n in range(3))
+    link_closest(plane)
+    before, find = _closest(plane, a), links._find_closest
+
+    def change_meanwhile(conn):
+        found = find(conn)
+        if change == "space":
+            conn.execute("UPDATE embed_spaces SET table_name = 'another' WHERE status = 'active'")
+        else:
+            conn.execute("DELETE FROM relationships")
+            conn.execute("DELETE FROM papers WHERE id = ?", (b,))
+        conn.commit()
+        return found
+
+    with patch.object(links, "_find_closest", side_effect=change_meanwhile):
+        if change == "space":
+            with pytest.raises(KnowledgeBaseError, match="run it again"):
+                link_closest(plane)
+            assert _closest(plane, a) == before
+        else:
+            assert link_closest(plane) == {"closest_links": 2}
+            assert _ids(_closest(plane, a)) == [c]
