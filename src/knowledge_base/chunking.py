@@ -428,15 +428,6 @@ def chunk_by_section(
     # Split at H1/H2 boundaries
     sections = _split_at_pattern(text, _SECTION_HEADING_RE)
 
-    if not sections:
-        # No headings — single chunk or paragraph split if oversized
-        stripped = text.strip()
-        if len(stripped) <= max_section_size:
-            sanitized = sanitize_image_refs(stripped, image_dir)
-            pages = pages_for_range(0, len(text), pm)
-            return [(sanitized, pages)]
-        return _paragraph_split(text, max_section_size, 0, pm, image_dir)
-
     # Oversized — try splitting at H3 boundaries
     parts: list[tuple[str, int]] = []
     for section_text, sec_offset in sections:
