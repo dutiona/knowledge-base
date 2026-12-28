@@ -126,7 +126,15 @@ current schema and never writes to the file. On a machine without it, the tests 
 under `GOLDEN_SNAPSHOT=required`, which the Verify list of `AGENTS.md` sets, they fail.
 
 Keep every snapshot a committed set was judged on: it is the text behind the hashes, and the only way to carry the
-judgments over to a store that cuts the papers differently.
+judgments over to a store that cuts the papers differently. `python -m tests.memarchbench carry` does it
+(`docs/reference/retrieval-baseline.md`, "When the store changes").
+
+Two more things stay outside the repository, under `~/.local/share/knowledge-base/golden/`: the batches `carry` writes
+for the readers, in a folder named after the new snapshot, which hold the text of passages; and `parts.json`, the
+wording of the two facts of each two-part question (`{"q0105": ["…", "…"]}`), which the readers are shown.
+
+A judgment of relevance 0 is a passage that was graded and rejected. `carry` writes them, so that the next carry knows
+which passages were already looked at; they count for nothing in the scores.
 
 **Rebuilding it.** The corpus is private, so only its holder can rebuild: its folder holds a `manifest.csv` that names
 every PDF by sha256 and stays beside the snapshot. At the release that built the snapshot (v0.2.0-rc.5), under the
