@@ -10,15 +10,16 @@ file holds the format and the procedures, and repeats none of those numbers.
 | `golden_vectors.jsonl` | one query vector per question, and the identity of the embedder that made them |
 | `golden_baseline.json` | the snapshot's sha256, where the run was recorded, and the recorded ranks |
 
-## Format v2
+## Format v3
 
 One JSON object per line. An unknown field is refused, and so is anything that could publish private text: the loader
 (`golden.load_questions`) lists every broken rule by question id.
 
 ```json
-{"schema": 2, "id": "q0031", "query": "…", "source": "seeded", "type": "comparison", "category": "same_subject",
- "judged_by": "model",
- "judgments": [{"doc": "agent-memory/gavish2014optimal.pdf", "content_hash": "0123456789abcdef", "relevance": 2, "part": 1}]}
+{"schema": 3, "id": "q0031", "query": "…", "source": "seeded", "type": "comparison", "category": "same_subject",
+ "judged_by": "model", "parts": 2,
+ "judgments": [{"doc": "agent-memory/gavish2014optimal.pdf", "content_hash": "0123456789abcdef", "relevance": 2, "part": 1,
+                "span": [212, 431]}]}
 ```
 
 - `type`: `single_hop`, `multi_hop`, `comparison` or `temporal`.
@@ -28,7 +29,15 @@ One JSON object per line. An unknown field is refused, and so is anything that c
 - `judgments`: the passages that answer, never their text. `doc` is the last two components of the passage's source
   URI and must be in a folder of published papers (`golden.PUBLIC_FOLDERS`); `content_hash` is the store's 16-character
   hash of the passage; `relevance` is 2 (answers the part fully), 1 (in part) or 0 (rejected); `part` (default 1) is
-  the fact the passage gives. Passages of one part are alternatives; an answer needs every part.
+  the fact the passage gives. Passages of one part are alternatives; an answer needs every part. One passage may be
+  judged once for each part.
+- `parts`: how many facts the answer needs. It is recorded, and not read off the judgments, so that a part whose
+  judgments are all lost stays a part of the question.
+- `span`, on a judgment of relevance 2 only: where the answer lies in the passage's stored text, as two character
+  offsets, at most 600 apart. Offsets are not text. It is the shortest stretch that states the part's answer; a 2
+  without a span was given for the passage as a whole, as every 1 is. The loader checks a span's shape, and the
+  snapshot-side test that it lies inside its passage. Spans are there to follow a full answer over a new cut of its
+  paper ([#250](https://github.com/dutiona/knowledge-base/issues/250)); nothing reads them yet.
 - An `unanswerable` question has no judgment and is not scored. Any other question is scored: *judged* when every part
   has a grade-2 passage, *missed* otherwise (it can never be covered, and it is kept). A draft is not committed.
 - `judged_by`: `model` or `owner`. A line judged by a model is **provisional**: the set may compare two versions of
@@ -88,6 +97,14 @@ its passage, it measures the search and not the question. The first one's miss s
 questions themselves: their passages answer them, and the grader does not invent answers.
 
 Every question of both sets is `judged_by: model`: provisional until the owner has judged it.
+
+### The spans
+
+Of the 85 judgments of relevance 2, 67 have a span. A model reader was shown the question, the part and the passage,
+and quoted the shortest stretch that answers; the quote became a span only when it stands in the passage character for
+character and is at most 600 characters long (2 gave none: the answer is spread over more than that). A second
+model reader was then shown the question, the part and the quote alone, and said whether it answers: for 16 it
+said no. Those judgments keep their grade and have no span; they are listed for the next grading. No grade was changed.
 
 ## The query vectors
 
