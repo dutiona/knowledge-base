@@ -235,6 +235,11 @@ def _split_prose_table_segments(body_lines: list[str]) -> list[tuple[str, str]]:
     return segments
 
 
+def _only_headings(text: str) -> bool:
+    """Whether every line of *text* that is not blank is a heading."""
+    return all(_HEADING_RE.match(line) for line in text.splitlines() if line.strip())
+
+
 def chunk_markdown(
     text: str,
     max_chunk_size: int = CHUNK_SIZE,
@@ -304,28 +309,34 @@ def chunk_markdown(
             merge_buffer += section_text
             continue
 
-        # Flush previous buffer if non-empty
-        if merge_buffer:
+        # A heading with no text of its own opens this section's first passage: alone, it answers no search (#745).
+        # A run of headings as long as a chunk is a contents page: a passage of its own.
+        opening, start = "", sec_offset
+        if merge_buffer and len(merge_buffer) < max_chunk_size and _only_headings(merge_buffer):
+            opening, start, merge_buffer = merge_buffer, merge_offset, ""
+        elif merge_buffer:
             _flush_buffer()
 
         # Check if section fits in one chunk
         if len(section_text) <= max_chunk_size:
             # Start new merge buffer if section is tiny
             if len(section_text) < max_chunk_size // 4:
-                merge_buffer = section_text
-                merge_offset = sec_offset
+                merge_buffer = opening + section_text
+                merge_offset = start
                 merge_level = level
             else:
-                sanitized = sanitize_image_refs(section_text.strip(), image_dir)
-                pages = pages_for_range(sec_offset, sec_offset + len(section_text), pm)
+                sanitized = sanitize_image_refs((opening + section_text).strip(), image_dir)
+                pages = pages_for_range(start, sec_offset + len(section_text), pm)
                 result.append((sanitized, pages))
             continue
 
         # Oversized section — split carefully, preserving document order
         lines = section_text.split("\n")
-        heading_line = lines[0] if level is not None else ""
+        heading_line = opening + lines[0] if level is not None else ""
         body_lines = lines[1:] if heading_line else lines
-        sec_pages = pages_for_range(sec_offset, sec_offset + len(section_text), pm)
+        if not any(line.strip() for line in body_lines):  # a paragraph set as a heading is the text
+            heading_line, body_lines = opening, lines
+        sec_pages = pages_for_range(start, sec_offset + len(section_text), pm)
 
         # Walk lines in order, alternating between prose and table segments
         segments = _split_prose_table_segments(body_lines)

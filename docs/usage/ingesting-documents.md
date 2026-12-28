@@ -2,7 +2,7 @@
 
 ## PDF Ingestion
 
-Use the `ingest` tool with a path to a PDF file. PDFs are processed through pymupdf4llm, which produces structured markdown preserving headings, tables, and image references. The output is chunked using header-aware splitting: sections stay together when possible, oversized sections are split at prose/table boundaries, and tiny sections are merged with their children.
+Use the `ingest` tool with a path to a PDF file. PDFs are processed through pymupdf4llm, which produces structured markdown preserving headings, tables, and image references. The output is chunked using header-aware splitting: sections stay together when possible, oversized sections are split at prose/table boundaries, and tiny sections are merged with their children. A short heading with no text of its own opens the passage that follows it, if there is one.
 
 ```json
 { "name": "ingest", "arguments": { "path": "/home/user/papers/attention.pdf" } }

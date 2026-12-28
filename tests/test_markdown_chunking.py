@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from knowledge_base.chunking import chunk_markdown as _chunk_markdown
 from knowledge_base.chunking import chunk_text as _chunk_text
 
@@ -191,3 +193,57 @@ def test_chunk_markdown_offset_exact_with_preamble():
 
     b_chunk = next((c, p) for c, p in result if "Section B" in c)
     assert 2 in b_chunk[1], f"Section B should be on page 2: {b_chunk[1]}"
+
+
+def test_a_paragraph_set_as_a_heading_is_kept():
+    """A PDF can set a whole paragraph as a heading: a section too long for one chunk, with no text under its line."""
+    words = [f"word{i}" for i in range(180)]  # 1,300 characters on one heading line
+    chunks = [chunk for chunk, _ in _chunk_markdown(f"## {' '.join(words)}\n\n## Next\nText.\n", max_chunk_size=1000)]
+    stored = " ".join(chunks)
+    assert [word for word in words if word not in stored] == []
+    assert chunks[0].startswith("## word0 ")
+    assert chunks[-1] == "## Next\nText."
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("## Next\nShort text.\n", id="tiny"),
+        pytest.param("## Next\n" + "Some text. " * 40, id="one chunk"),
+        pytest.param("## Next\n" + "Some text. " * 200, id="split"),
+        pytest.param("## Next\n| a | b |\n|---|---|\n" + "| 1 | 2 |\n" * 120, id="split, a table first"),
+        pytest.param("## " + "word " * 240 + "\n", id="a paragraph set as a heading"),
+        pytest.param("### Next\n" + "Some text. " * 90, id="deeper, too long to merge"),
+        pytest.param("# Next\n" + "Some text. " * 40, id="shallower"),
+    ],
+)
+@pytest.mark.parametrize("headings", ["## 4 Results\n\n", "# Part\n\n## 4 Results\n\n## 4.1 Speed\n\n"])
+def test_a_heading_without_text_opens_the_next_passage(headings, section):
+    """A heading alone answers no search (#745): it goes before the next passage, and the others stay as they are."""
+    first, *others = [chunk for chunk, _ in _chunk_markdown(section)]
+    opened, *after = [chunk for chunk, _ in _chunk_markdown(headings + section)]
+    assert opened.startswith(headings.strip())
+    assert opened.removeprefix(headings.strip()).lstrip() == first
+    assert after == others
+
+
+@pytest.mark.parametrize("body", ["Some text. " * 60, "Some text. " * 200], ids=["one chunk", "split"])
+def test_a_heading_without_text_gives_its_page(body):
+    """The passage a heading opens starts on the heading's page and still ends on the section's last one."""
+    heading, section = "## 4 Results\n\n", f"## Next\n{body}"
+    page_map = {0: 0, len(heading): 1, len(heading + section) - 5: 2}
+    assert _chunk_markdown(heading + section, page_map=page_map)[0][1] == [0, 1, 2]
+
+
+def test_a_last_heading_is_kept():
+    """Nothing follows a heading that ends its document: it stays a passage, so its text is not lost."""
+    chunks = [chunk for chunk, _ in _chunk_markdown("## Section\nText.\n\n## Last\n")]
+    assert chunks == ["## Section\nText.", "## Last"]
+
+
+def test_a_long_run_of_headings_is_cut():
+    """A contents page set as headings does not become one passage of any length before the text after it."""
+    headings = [f"## {i} Title of a chapter" for i in range(200)]  # 5,000 characters
+    chunks = [chunk for chunk, _ in _chunk_markdown("\n\n".join(headings) + "\n\n## Text\nSome text.\n")]
+    assert [line for chunk in chunks for line in chunk.splitlines() if line] == [*headings, "## Text", "Some text."]
+    assert max(map(len, chunks)) < 2000
