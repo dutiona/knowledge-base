@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from contextlib import closing
 from unittest.mock import patch
 
@@ -193,6 +194,23 @@ def test_a_citation_that_a_corrected_title_no_longer_supports_stays_and_is_count
     conn.commit()
     assert link_citations(conn) == {"citations": 0, "citations_added": 0, "citations_unsupported": 1}
     assert _cites(conn) == {(citing, cited): ids[0]}
+
+
+def test_a_failed_write_changes_no_link_and_leaves_no_transaction_open(conn):
+    _paper(conn, "/cited.pdf", LONG, "its own text")
+    _citing(conn, f"[1] {LONG}")
+    # Raised after the row is written, as a full disk would, so only a rollback takes the row away.
+    conn.execute(
+        "CREATE TRIGGER fails AFTER INSERT ON relationships WHEN NEW.relation_type = 'cites'"
+        " BEGIN SELECT RAISE(FAIL, 'the write failed'); END"
+    )
+    conn.commit()
+
+    with pytest.raises(sqlite3.Error, match="the write failed"):
+        link_citations(conn)
+
+    assert not conn.in_transaction
+    assert _cites(conn) == {}
 
 
 @pytest.mark.parametrize("gone", ["paper", "passage", "passage of this paper"])
