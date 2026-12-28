@@ -73,27 +73,26 @@ class _Paper:
     #: Each file's passages as (chunk id, lower-cased text, folded text), the primary file last.
     files: list[list[tuple[int, str, str]]] = field(default_factory=list)
 
-    def names(self, folded: str) -> bool:
-        """Whether *folded* text holds this paper's title, somewhere beside its first author when the title is short."""
-        if len(self.title) >= _TITLE_ALONE:
-            return self.title in folded
-        at = folded.find(self.title) if self.surname else -1
-        while at >= 0:
+    def place(self, folded: str) -> int:
+        """The last place of this paper's title in *folded* text, or -1; a short title counts beside its author only."""
+        if len(self.title) < _TITLE_MIN or (len(self.title) < _TITLE_ALONE and not self.surname):
+            return -1
+        at = folded.rfind(self.title)
+        while at >= 0 and len(self.title) < _TITLE_ALONE:
             if self.surname in folded[max(0, at - _AUTHOR_WINDOW) : at + len(self.title) + _AUTHOR_WINDOW]:
-                return True
-            at = folded.find(self.title, at + 1)
-        return False
+                break
+            at = folded.rfind(self.title, 0, at + len(self.title) - 1)
+        return at
+
+
+def _paper_of(row: sqlite3.Row) -> _Paper:
+    doi = (row["doi"] or "").strip().lower()
+    return _Paper(row["id"], _fold(row["title"]), _first_surname(row["authors"]), row["year"], doi)
 
 
 def _papers(conn: sqlite3.Connection) -> list[_Paper]:
     papers = {
-        row["id"]: _Paper(
-            row["id"],
-            _fold(row["title"]),
-            _first_surname(row["authors"]),
-            row["year"],
-            (row["doi"] or "").strip().lower(),
-        )
+        row["id"]: _paper_of(row)
         for row in conn.execute("SELECT id, title, authors, year, doi FROM papers ORDER BY id")
     }
     files: dict[tuple[int, str], list[tuple[int, str, str]]] = defaultdict(list)
@@ -113,10 +112,10 @@ def _evidence(citing: _Paper, cited: _Paper) -> int | None:
     inside = border = None
     for passages in citing.files:
         for chunk_id, _raw, folded in passages:
-            if cited.names(folded):
+            if cited.place(folded) >= 0:
                 inside = chunk_id
         for (chunk_id, _raw, before), (_id, _next, after) in pairwise(passages):
-            if cited.names(before[-_BORDER:] + after[:_BORDER]):
+            if cited.place(before[-_BORDER:] + after[:_BORDER]) >= 0:
                 border = chunk_id
     return border if inside is None else inside
 
@@ -154,7 +153,7 @@ def _find_citations(conn: sqlite3.Connection) -> dict[tuple[int, int], int]:
             if citing.year and cited.year and cited.year > citing.year + 1:
                 continue
             evidence = None
-            if len(cited.title) >= _TITLE_MIN and cited.title in folded:
+            if cited.title in folded:
                 evidence = _evidence(citing, cited)
             if evidence is None and len(cited.doi) >= _DOI_MIN and cited.doi in raw:
                 evidence = _doi_evidence(citing, cited.doi)
@@ -311,14 +310,13 @@ _NO_SUCH_PAPER = (
 )
 
 
-def _quote(passage: str, title: str, doi: str | None) -> str | None:
-    """The last place in *passage* that names a work by its whole title or DOI, with a little of what surrounds it."""
+def _quote(passage: str, cited: _Paper) -> str | None:
+    """The last place in *passage* that names *cited*, by the rule that makes citations, and a little around it."""
     folded = [(letter, at) for at, character in enumerate(passage) for letter in _fold(character)]
-    wanted = _fold(title)
-    first = "".join(letter for letter, _ in folded).rfind(wanted) if wanted else -1
+    first = cited.place("".join(letter for letter, _ in folded))
     if first >= 0:
-        start, end = folded[first][1], folded[first + len(wanted) - 1][1] + 1
-    elif doi and (found := list(_whole_doi(doi.strip()).finditer(passage))):
+        start, end = folded[first][1], folded[first + len(cited.title) - 1][1] + 1
+    elif len(cited.doi) >= _DOI_MIN and (found := list(_whole_doi(cited.doi).finditer(passage))):
         start, end = found[-1].span()
     else:
         return None
@@ -333,8 +331,8 @@ def links_of(conn: sqlite3.Connection, document: str) -> dict:
     """
     main_file = "(SELECT path FROM paper_paths WHERE paper_id = o.id ORDER BY is_primary DESC, id LIMIT 1)"
     asked = conn.execute(
-        f"SELECT o.id, o.title, o.year, {main_file} AS document FROM paper_paths f JOIN papers o ON o.id = f.paper_id"  # noqa: S608  # constant SQL
-        " WHERE f.path = ?",
+        f"SELECT o.id, o.title, o.authors, o.year, o.doi, {main_file} AS document"  # noqa: S608  # constant SQL
+        " FROM paper_paths f JOIN papers o ON o.id = f.paper_id WHERE f.path = ?",
         (document,),
     ).fetchone()
     if asked is None:
@@ -342,11 +340,11 @@ def links_of(conn: sqlite3.Connection, document: str) -> dict:
     # One statement, because a pass replaces the similar links in one transaction. The passage is of the citing paper's
     # current text, or absent.
     rows = conn.execute(
-        "SELECT r.relation_type AS type, r.source_paper_id = :paper AS outgoing, r.confidence, o.id, o.title, o.year,"  # noqa: S608  # constant SQL
-        f" {main_file} AS document, cited.title AS cited_title, cited.doi AS cited_doi,"
+        "SELECT r.relation_type AS type, r.source_paper_id = :paper AS outgoing, r.confidence,"  # noqa: S608  # constant SQL
+        f" o.id, o.title, o.authors, o.year, o.doi, {main_file} AS document,"
         " (SELECT p.content FROM passages p JOIN paper_paths f ON f.path = p.source_uri"
         "  WHERE p.id = r.evidence_chunk_id AND f.paper_id = r.source_paper_id LIMIT 1) AS passage"
-        " FROM relationships r JOIN papers cited ON cited.id = r.target_paper_id"
+        " FROM relationships r"
         " JOIN papers o ON o.id = iif(r.source_paper_id = :paper, r.target_paper_id, r.source_paper_id)"
         " WHERE (r.relation_type = 'cites' AND :paper IN (r.source_paper_id, r.target_paper_id))"
         " OR (r.relation_type = 'similar' AND r.source_paper_id = :paper)"
@@ -367,7 +365,8 @@ def links_of(conn: sqlite3.Connection, document: str) -> dict:
         paper = {name: row[name] for name in ("title", "year", "document")}
         if row["type"] == "similar":
             return paper | {"closeness": round(row["confidence"], 2)}
-        return paper | {"passage": row["passage"] and _quote(row["passage"], row["cited_title"], row["cited_doi"])}
+        cited = _paper_of(row if row["outgoing"] else asked)
+        return paper | {"passage": row["passage"] and _quote(row["passage"], cited)}
 
     answer: dict = {"paper": {name: asked[name] for name in ("title", "year", "document")}}
     answer |= {name: [shown(row) for row in papers[:_MOST_LISTED]] for name, papers in lists.items()}

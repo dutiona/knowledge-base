@@ -471,8 +471,12 @@ brary for **Digital Topology** and its Uses. In Proceedings of Something Long En
 The Fifth Work of This List. Publisher and Sons, Paris, 2005."""
 
 
+def _work(title: str, doi: str | None = None, surname: str = "doe") -> links._Paper:
+    return links._Paper(1, links._fold(title), surname, 2019, doi or "")
+
+
 def test_a_quote_shows_the_reference_and_little_else():
-    quote = _quote(_REFERENCES, LONG, None)
+    quote = _quote(_REFERENCES, _work(LONG))
     assert quote is not None
     assert "A Géneric Li-\nbrary for **Digital Topology** and its Uses. In Proceedings" in quote  # as it is written
     assert "J. Doe" in quote and "2019" in quote and "Fifth" not in quote
@@ -493,14 +497,25 @@ def test_a_quote_shows_the_reference_and_little_else():
     ids=["a DOI", "a DOI that goes on", "a cut title", "another work", "no Latin letter", "its DOI", "a short passage"],
 )
 def test_a_quote_holds_the_whole_title_or_doi_or_is_none(passage, title, doi, quote):
-    found = _quote(passage, title, doi)
+    found = _quote(passage, _work(title, doi))
     assert (found or "").startswith(quote or "") and (found is None) is (quote is None)
 
 
 def test_a_quote_takes_the_last_mention():
     """The reference list stands at the end."""
-    quote = _quote(f"We extend {LONG}." + " Some text." * 60 + f" [1] Doe. {LONG}. 2019.", LONG, None)
+    quote = _quote(f"We extend {LONG}." + " Some text." * 60 + f" [1] Doe. {LONG}. 2019.", _work(LONG))
     assert quote is not None and quote.endswith("2019.") and "We extend" not in quote
+
+
+def test_a_quote_follows_the_rule_that_made_the_citation():
+    """A short title counts beside its author only, and one that says nothing never does: its DOI does."""
+    short = f"[1] Vasilev. {SHORT}. 2012. " + "x" * 300 + f" [2] Smith. Beyond {SHORT}. 2020."
+    quote = _quote(short, _work(SHORT, surname="vasilev"))
+    assert quote is not None and "Vasilev" in quote and "Smith" not in quote
+    table = "We used pandas to clean the table. " + "x" * 300 + " [4] McKinney. doi 10.1145/abc.68."
+    quote = _quote(table, _work("pandas", "10.1145/abc.68", "mckinney"))
+    assert quote is not None and "McKinney" in quote and "We used" not in quote
+    assert _quote(table, _work("pandas", surname="mckinney")) is None
 
 
 def _names(papers: list[dict]) -> list[str]:
@@ -510,7 +525,7 @@ def _names(papers: list[dict]) -> list[str]:
 def test_a_papers_links_are_four_lists(plane):
     asked = _placed(plane, "/a/asked.pdf", _at(0))
     cited, _ = _paper(plane, "/b/cited.pdf", LONG, "its own text", year=2002)
-    citing, _ = _paper(plane, "/b/citing.pdf", "A Later Work", "[1] The paper at /a/asked.pdf. 2020.", year=2024)
+    citing, _ = _paper(plane, "/b/citing.pdf", "A Later Work", "[1] Doe. The paper at /a/asked.pdf. 2020.", year=2024)
     near, far = _placed(plane, "/a/near.pdf", _at(10)), _placed(plane, "/c/far.pdf", _at(60))
     passage = add_chunk(plane, f"[1] Doe. {LONG}. 2002.", source_uri="/a/asked.pdf", source_type="pdf", chunk_index=1)
     add_relationship(plane, asked, cited, "cites", 1.0, passage)
@@ -531,7 +546,7 @@ def test_a_papers_links_are_four_lists(plane):
                 "title": "A Later Work",
                 "year": 2024,
                 "document": "/b/citing.pdf",
-                "passage": "[1] The paper at /a/asked.pdf. 2020.",
+                "passage": "[1] Doe. The paper at /a/asked.pdf. 2020.",
             }
         ],
         "closest_in_its_folder": [
