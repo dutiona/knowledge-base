@@ -247,3 +247,82 @@ def test_a_long_run_of_headings_is_cut():
     chunks = [chunk for chunk, _ in _chunk_markdown("\n\n".join(headings) + "\n\n## Text\nSome text.\n")]
     assert [line for chunk in chunks for line in chunk.splitlines() if line] == [*headings, "## Text", "Some text."]
     assert max(map(len, chunks)) < 2000
+
+
+def _table(cell: str, rows: int = 12) -> str:
+    return "\n".join(["|A|B|", "|---|---|", *[f"|{cell}|{i}|" for i in range(rows)]])
+
+
+PROSE = " ".join(f"word{i}" for i in range(300))  # 2,600 characters: its section is always split
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Table 1: Results",
+        "**TABLE IV** Results",
+        "_Table A.2._ Results",
+        "Table 5 | Results",
+        "Tableau 2 – Résultats",
+        "Table 2 – continued",
+        "Table 1. results",
+    ],
+)
+def test_a_table_keeps_its_title(title):
+    """A paper prints a title above or below its table: either way it is stored with the table (#764)."""
+    plain = [chunk for chunk, _ in _chunk_markdown(f"## R\n{PROSE}\n\n{_table('x')}\n\n\n{PROSE}\n")]
+    table = next(i for i, chunk in enumerate(plain) if "|x|" in chunk)
+    above = [chunk for chunk, _ in _chunk_markdown(f"## R\n{PROSE}\n\n{title} \n\n{_table('x')}\n\n\n{PROSE}\n")]
+    assert above == [*plain[:table], f"{title}\n\n{_table('x')}", *plain[table + 1 :]]
+    below = [chunk for chunk, _ in _chunk_markdown(f"## R\n{PROSE}\n\n{_table('x')}\n\n\n{title} \n\n{PROSE}\n")]
+    assert below[: table + 1] == [*plain[:table], f"{_table('x')}\n\n{title}"]
+    assert set(PROSE.split()) <= set(" ".join(below[table + 1 :]).split())
+
+
+@pytest.mark.parametrize("above", [True, False], ids=["above", "below"])
+def test_tables_in_a_row_keep_their_own_titles(above):
+    """A title between two tables is the upper one's when that one has none yet."""
+    pairs = [(f"Table {i}: Title {i}", _table(f"cell{i}", 40)) for i in (1, 2, 3)]
+    body = "\n\n\n".join("\n\n".join(pair if above else reversed(pair)) for pair in pairs)
+    chunks = [chunk for chunk, _ in _chunk_markdown(f"## R\n{body}\n")]
+    assert len(chunks) == 3
+    for i, chunk in enumerate(chunks, 1):
+        assert [j for j in (1, 2, 3) if f"Title {j}" in chunk] == [j for j in (1, 2, 3) if f"cell{j}" in chunk] == [i]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Table 3 shows the results.",
+        "**Table 3** shows the results.",
+        "Table 2.24 lists the types.",
+        "Table 30, Requirements",
+        "TABLE I",
+        "Tables are long.",
+        "Figure 3: A curve.",
+    ],
+)
+def test_a_line_that_is_no_table_title_stays_in_the_text(line):
+    for body in (f"{PROSE}\n\n{line} \n\n{_table('x')}\n", f"{_table('x')}\n\n\n{line} \n\n{PROSE}\n"):
+        chunks = [chunk for chunk, _ in _chunk_markdown(f"## R\n{body}")]
+        assert [chunk for chunk in chunks if line in chunk and "|x|" in chunk] == []
+        assert any(line in chunk for chunk in chunks)
+
+
+def test_a_short_rest_goes_with_the_title():
+    """A page number with a running header, or one short sentence, is no passage of its own once the title is gone."""
+    header, title, sentence = "12 \n\n\n\nA running header", "Table 1: Results", "A short sentence."
+    table = _table("x", 200)
+    for body in (f"{header} \n\n{title} \n\n{table}\n", f"{table}\n\n\n{title} \n\n{sentence}\n"):
+        ((chunk, _),) = _chunk_markdown(f"## R\n{body}")
+        assert title in chunk
+        assert header in chunk or sentence in chunk
+    long_rest = "Some text. " * 30  # 330 characters
+    chunks = [chunk for chunk, _ in _chunk_markdown(f"## R\n{long_rest}\n\n{title}\n\n{table}\n")]
+    assert chunks == [f"## R\n{long_rest.strip()}", f"{title}\n\n{table}"]
+
+
+def test_a_heading_opens_a_titled_table():
+    heading, title, table = "## R\n\n", "Table 1: Results", _table("x", 200)
+    text, page_map = f"{heading}{title}\n\n{table}\n", {0: 0, len(heading): 1}
+    assert _chunk_markdown(text, page_map=page_map) == [(f"## R\n{title}\n\n{table}", [0, 1])]

@@ -35,6 +35,11 @@ CHUNK_OVERLAP = 200
 
 _HEADING_RE = re.compile(r"^(#{1,6}) ", re.MULTILINE)
 _TABLE_LINE_RE = re.compile(r"^\|.*\|", re.MULTILINE)
+# "Table 3: ...", "**TABLE IV**", "_Tableau 2._ ..."; "Table 3 shows ..." is a sentence.
+_TABLE_TITLE_RE = re.compile(
+    r"[*_~`]*(?i:table|tableau)\s+[*_~`]*(?>[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?|[A-Z]+)"
+    r"(?![A-Za-z\d,]|[*_~`]*\s+[a-z])(?=\W*\w)"
+)
 IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 
 _SECTION_HEADING_RE = re.compile(r"^(#{1,2}) ", re.MULTILINE)
@@ -235,6 +240,34 @@ def _split_prose_table_segments(body_lines: list[str]) -> list[tuple[str, str]]:
     return segments
 
 
+def _join_table_titles(segments: list[tuple[str, str]], tiny: int) -> list[tuple[str, str]]:
+    """Move each table's title, the paragraph right above or below it, into the table's segment.
+
+    A title between two tables is the upper one's when that one has none yet. What the title leaves of its own segment
+    goes with it when shorter than *tiny*: a page number or a running header is no passage.
+    """
+    joined: list[tuple[str, str]] = []
+    untitled = False  # the segment before is a table without a title
+    for kind, text in segments:
+        if kind == "prose" and untitled:
+            title, _, rest = text.strip().partition("\n\n")
+            if _TABLE_TITLE_RE.match(title):
+                if len(rest) < tiny and not _TABLE_TITLE_RE.match(rest.rpartition("\n\n")[2].lstrip()):
+                    title, rest = text.strip(), ""
+                joined[-1] = ("table", f"{joined[-1][1]}\n\n{title}")
+                text = rest
+        elif kind == "table" and joined and joined[-1][0] == "prose":
+            rest, _, title = joined[-1][1].rstrip().rpartition("\n\n")
+            if _TABLE_TITLE_RE.match(title.lstrip()):
+                if len(rest.strip()) < tiny:
+                    title, rest = joined[-1][1].strip(), ""
+                joined[-1] = ("prose", rest)
+                text = f"{title.lstrip()}\n\n{text}"
+        untitled = kind == "table" and text.startswith("|")
+        joined.append((kind, text))
+    return joined
+
+
 def _only_headings(text: str) -> bool:
     """Whether every line of *text* that is not blank is a heading."""
     return all(_HEADING_RE.match(line) for line in text.splitlines() if line.strip())
@@ -339,7 +372,7 @@ def chunk_markdown(
         sec_pages = pages_for_range(start, sec_offset + len(section_text), pm)
 
         # Walk lines in order, alternating between prose and table segments
-        segments = _split_prose_table_segments(body_lines)
+        segments = _join_table_titles(_split_prose_table_segments(body_lines), max_chunk_size // 4)
 
         heading_emitted = False
         for seg_type, seg_text in segments:
