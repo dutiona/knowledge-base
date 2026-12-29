@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from knowledge_base.chunking import _is_label
 from knowledge_base.chunking import chunk_markdown as _chunk_markdown
 from knowledge_base.chunking import chunk_text as _chunk_text
 
@@ -367,6 +369,9 @@ def test_each_table_under_one_title_keeps_its_own_label():
     [
         "The results are given below.",
         "The results are:",
+        "The data are in Table 2 (see the appendix.)",
+        "Source: the authors",
+        "**Note.** Standard errors in parentheses",
         "xii",
         "42",
         "- an item",
@@ -388,9 +393,15 @@ def test_a_line_that_is_no_label_is_left_above_its_table(line):
     assert passages == [chunk for chunk, _ in _chunk_markdown(text)]  # as without the rule
 
 
+def test_a_heading_is_no_label():
+    assert _is_label("Results", frozenset()) and not _is_label("### Results", frozenset())
+
+
+@pytest.mark.parametrize("roman", [False, True])
 @pytest.mark.parametrize("header", ["Page {} of 40", "**{} generic programming**", "Published as a conference paper"])
-def test_a_running_header_is_no_label(header):
-    pages = [f"{header.format(n)}\n\n{_table(f'v{n}')}\n\n{_PROSE}" for n in (8, 9, 10)]
+def test_a_running_header_is_no_label(header, roman):
+    numbers = ("viii", "ix", "x") if roman else (8, 9, 10)
+    pages = [f"{header.format(n)}\n\n{_table(f'v{n}')}\n\n{_PROSE}" for n in numbers]
     assert [passage[0] for passage in _table_passages(*pages)] == ["|"] * 3
 
 
@@ -429,5 +440,6 @@ def test_a_label_above_a_titled_table():
 def test_a_label_costs_no_word():
     page = f"{' '.join(f'a{n}' for n in range(400))}\n\nMean reversion predictor\n\n{_table('v')}\n\n{_PROSE}"
     text, page_map = _pages(page, _PROSE, _PROSE)
-    stored = " ".join(chunk for chunk, _ in _chunk_markdown(text, page_map=page_map)).split()
-    assert set(text.split()) <= set(stored)
+    passages = [chunk for chunk, _ in _chunk_markdown(text, page_map=page_map)]
+    assert any(passage.startswith("Mean reversion predictor\n\n|A|B|") for passage in passages)
+    assert Counter(text.split()) <= Counter(" ".join(passages).split())  # windows overlap: a word can only be more

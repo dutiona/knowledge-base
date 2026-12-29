@@ -43,7 +43,9 @@ _TABLE_TITLE_RE = re.compile(
 )
 # What a table's label is told by (#819): see _is_label and _running_lines.
 _EMPHASIS_RE = re.compile(r"[*_~`]+")
-_NO_LABEL_RE = re.compile(r"\s*(?:#|\||!\[|```|~~~|[-*+]\s|\d+[.)]\s|>|<|\*\*-----)")
+_NO_LABEL_RE = re.compile(
+    r"\s*(?:#|\||!\[|```|~~~|[-*+]\s|\d+[.)]\s|>|<|\*\*-----|[*_]*(?i:sources?|notes?)[*_]*\s*[:.])"
+)
 _LABEL_MAX_CHARS = 100
 _RUNNING_MAX_CHARS = 120
 _RUNNING_PAGES = 3
@@ -257,8 +259,8 @@ def _bare(line: str) -> str:
 
 
 def _shape(line: str) -> str:
-    """What a running line keeps from page to page: its words, each number as ``#``."""
-    return re.sub(r"\d+", "#", _bare(line).lower())
+    """What a running line keeps from page to page: its words, each number, a Roman one too, as ``#``."""
+    return re.sub(r"\d+|\b[ivxlcdm]+\b", "#", _bare(line).lower())
 
 
 def _running_lines(text: str, page_map: dict[int, int] | None) -> frozenset[str] | None:
@@ -279,14 +281,15 @@ def _running_lines(text: str, page_map: dict[int, int] | None) -> frozenset[str]
 
 
 def _is_label(paragraph: str, running: frozenset[str]) -> bool:
-    """Whether *paragraph*, right above a table, says what the table holds: short, no sentence, no running line."""
+    """Whether *paragraph*, right above a table, says what the table holds: short, no sentence, no running line, and no
+    note or source, which belongs to the table above it."""
     line = paragraph.strip()
     bare = _bare(line)
     return (
         "\n" not in line
         and len(bare) <= _LABEL_MAX_CHARS
         and re.search(r"[^\W\d_]{3}", bare) is not None
-        and not bare.endswith((".", ":", ";", ",", "!", "?"))
+        and not bare.rstrip(")]\"'”’»").endswith((".", ":", ";", ",", "!", "?"))
         and _NO_LABEL_RE.match(line) is None
         and re.fullmatch(r"(?i)[ivxlcdm]+", bare) is None
         and _shape(line) not in running
