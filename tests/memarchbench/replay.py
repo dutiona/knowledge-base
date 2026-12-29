@@ -20,6 +20,7 @@ import pytest
 from knowledge_base import migrate
 from knowledge_base.db import get_connection, require_active_space, space_query_instruction
 from knowledge_base.search import search
+from knowledge_base.search_names import spell
 from knowledge_base.utils import compute_file_hash
 
 from . import golden
@@ -169,7 +170,7 @@ def quotes(conn: sqlite3.Connection, text: str) -> list[str]:
 
     A word is a run of letters or digits and a run is one quoted FTS5 phrase, so no operator reaches the query.
     """
-    words = _WORD.findall(text)
+    words = _WORD.findall(spell(conn, text))  # as the index writes them
     found = []
     for start in range(len(words) - 7):
         phrase = " ".join(words[start : start + 8])

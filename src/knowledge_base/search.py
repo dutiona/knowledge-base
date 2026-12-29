@@ -18,6 +18,7 @@ from .embed_swap import declared_provider_config, get_space, supplied_query_vect
 from .embeddings import embed_query, truncate_embedding
 from .exceptions import KnowledgeBaseError, ValidationError
 from .keywords import build_fts_query, compile_fts_query, extract_keywords
+from .search_names import spell
 from .utils import DeadlineExceeded, deadline_left
 from .utils import serialize_f32 as _serialize_f32
 
@@ -338,11 +339,8 @@ def search(
     vec_results: list[tuple[int, float]] = []
 
     if mode in ("hybrid", "fts"):
-        if keyword_prefilter:
-            keywords = extract_keywords(query)
-            fts_query = build_fts_query(keywords)
-        else:
-            fts_query = compile_fts_query(query)
+        words = spell(conn, query)
+        fts_query = build_fts_query(extract_keywords(words)) if keyword_prefilter else compile_fts_query(words)
         if fts_query:
             fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy, among, include_superseded)
             trace.fts = [cid for cid, _ in fts_results]

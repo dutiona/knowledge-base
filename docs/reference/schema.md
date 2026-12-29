@@ -393,17 +393,44 @@ session to every document sharing the chunk. See
 
 {term}`FTS5` virtual table for full-text keyword search over chunk content. Content-synced with `chunks` via triggers.
 
-| Column    | Type | Description                                    |
-| --------- | ---- | ---------------------------------------------- |
-| `content` | TEXT | Indexed content (synced from `chunks.content`) |
+| Column    | Type | Description                                                                             |
+| --------- | ---- | --------------------------------------------------------------------------------------- |
+| `content` | TEXT | Indexed content: `chunks.content`, with each name of `search_names` written as a word    |
 
-**Configuration:** `content='chunks'`, `content_rowid='id'`, `tokenize='porter unicode61'`
+**Configuration:** `content='chunks_named'` (since schema v9), `content_rowid='id'`, `tokenize='porter unicode61'`
 
 **Triggers:**
 
 - `chunks_ai` -- AFTER INSERT on chunks: inserts into FTS index
 - `chunks_ad` -- AFTER DELETE on chunks: removes from FTS index
 - `chunks_au` -- AFTER UPDATE on chunks: removes old, inserts new
+
+---
+
+### search_names
+
+Schema v9 (#684). The names whose signs count in the keyword search, one lower-case name a row, such as `c++`.
+
+| Column | Type | Constraints | Description |
+| ------ | ---- | ----------- | ----------- |
+| `name` | TEXT | PRIMARY KEY | The name    |
+
+**Migration:** `migrate.add_v9_search_names()`. The README has the way back.
+
+---
+
+### chunks_named
+
+Schema v9 (#684). A view: each chunk's text as the keyword index reads it, with the names of `search_names` written as words
+(`C++` as `Cplusplus-`).
+
+| Column    | Type    | Description                                                                             |
+| --------- | ------- | --------------------------------------------------------------------------------------- |
+| `id`      | INTEGER | `chunks.id`                                                                             |
+| `content` | TEXT    | `chunks.content` through `spelled`, an SQL function that every knowledge-base connection registers |
+
+FTS5's `rebuild` reads it, and so does its `integrity-check` with rank 1. The triggers call the same function on the text
+they index. A connection without the function, such as the `sqlite3` shell, cannot read the view.
 
 ---
 

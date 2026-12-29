@@ -752,12 +752,15 @@ _WRITING = {
     "redact": ["redact", "--rewrite"],
     "correct-papers": ["correct-papers", "{doc}"],
     "link-papers": ["link-papers"],
+    "names": ["names", "add", "R#"],
 }
 _READ_ONLY = {
     "status": ["status"],
     "schema": ["schema"],
     "migrate": ["migrate", "--check"],
     "redact": ["redact"],
+    "names": ["names", "list"],
+    "names-dry-run": ["names", "remove", "C++", "--dry-run"],
 }
 
 
@@ -792,7 +795,7 @@ def _dump(db) -> list[str]:
 
 def test_every_command_is_classified():
     choices = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
-    assert set(choices) == set(_WRITING) | set(_READ_ONLY)
+    assert set(choices) == {argv[0] for argv in (*_WRITING.values(), *_READ_ONLY.values())}
 
 
 @pytest.mark.parametrize("argv", list(_WRITING.values()), ids=list(_WRITING))
@@ -1114,12 +1117,26 @@ def test_rebase_paths_refuses_with_its_reason(tmp_path, capsys, monkeypatch, old
 # --- #744: a command on what a store already holds refuses before it opens it ---
 
 _ON_AN_EXISTING_STORE = [
-    _WRITING[name]
-    for name in ("rebase-paths", "remove", "reingest", "re-embed", "rebind", "redact", "correct-papers", "link-papers")
+    *(
+        _WRITING[n]
+        for n in (
+            "rebase-paths",
+            "remove",
+            "reingest",
+            "re-embed",
+            "rebind",
+            "redact",
+            "correct-papers",
+            "link-papers",
+            "names",
+        )
+    ),
+    _READ_ONLY["names"],
+    _READ_ONLY["names-dry-run"],
 ]
 
 
-@pytest.mark.parametrize("argv", _ON_AN_EXISTING_STORE, ids=lambda argv: argv[0])
+@pytest.mark.parametrize("argv", _ON_AN_EXISTING_STORE, ids=" ".join)
 @pytest.mark.parametrize("stamped", [True, False], ids=["older-schema", "unversioned"])
 def test_a_store_the_command_would_first_migrate_is_refused_untouched(tmp_path, capsys, argv, stamped):
     """Only `migrate`, which makes a backup, brings an existing store to this build's schema."""
@@ -1141,7 +1158,7 @@ def test_a_store_the_command_would_first_migrate_is_refused_untouched(tmp_path, 
     assert db.read_bytes() == before
 
 
-@pytest.mark.parametrize("argv", _ON_AN_EXISTING_STORE, ids=lambda argv: argv[0])
+@pytest.mark.parametrize("argv", _ON_AN_EXISTING_STORE, ids=" ".join)
 def test_a_missing_database_is_refused_and_not_created(tmp_path, capsys, argv):
     db = tmp_path / "missing.db"
     assert _exit_of(["--db", str(db), *(a.format(doc=tmp_path / "gone.md") for a in argv)]) == 1

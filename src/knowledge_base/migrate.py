@@ -41,6 +41,7 @@ __all__ = [
     "add_v6_query_log",
     "add_v7_chunk_occurrences",
     "add_v8_revisions",
+    "add_v9_search_names",
     "backup_database",
     "get_schema_version",
     "migrate",
@@ -53,7 +54,7 @@ __all__ = [
 
 #: The schema version this build targets. A fresh DB is stamped with this; the
 #: read path validates against it.
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 #: The source types a stored passage can have.
 SOURCE_TYPE_CHECK = "CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'))"
@@ -262,6 +263,36 @@ def add_v8_revisions(conn: sqlite3.Connection) -> None:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
 
 
+def add_v9_search_names(conn: sqlite3.Connection) -> None:
+    """v9 (#684): the names whose signs count, and a keyword index that reads them as words; commits nothing.
+
+    The triggers write the index; the view ``chunks_named`` is what its ``rebuild`` and its ``integrity-check`` read.
+    """
+    for name in ("chunks_ai", "chunks_ad", "chunks_au"):
+        conn.execute(f"DROP TRIGGER {name}")
+    conn.execute("DROP TABLE chunks_fts")
+    conn.execute("CREATE TABLE search_names (name TEXT PRIMARY KEY) WITHOUT ROWID")
+    conn.executemany("INSERT INTO search_names (name) VALUES (?)", [("c++",), ("c#",), ("f#",)])
+    names = "(SELECT group_concat(name, ' ') FROM search_names)"  # read at each write, never written into a trigger
+    conn.execute(f"CREATE VIEW chunks_named AS SELECT id, spelled(content, {names}) AS content FROM chunks")  # noqa: S608  # our own SQL
+    conn.execute(
+        "CREATE VIRTUAL TABLE chunks_fts USING fts5("
+        "content, content='chunks_named', content_rowid='id', tokenize='porter unicode61')"
+    )
+    add = f"INSERT INTO chunks_fts(rowid, content) VALUES (new.id, spelled(new.content, {names}));"  # noqa: S608
+    remove = (
+        "INSERT INTO chunks_fts(chunks_fts, rowid, content)"  # noqa: S608
+        f" VALUES ('delete', old.id, spelled(old.content, {names}));"
+    )
+    for name, event, body in (
+        ("chunks_ai", "INSERT", add),
+        ("chunks_ad", "DELETE", remove),
+        ("chunks_au", "UPDATE", f"{remove} {add}"),
+    ):
+        conn.execute(f"CREATE TRIGGER {name} AFTER {event} ON chunks BEGIN {body} END")
+    conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: (add_v2_space_columns, False),
     3: (add_v3_embed_refusals, False),
@@ -270,6 +301,7 @@ _MIGRATIONS: dict[int, Migration] = {
     6: (add_v6_query_log, False),
     7: (add_v7_chunk_occurrences, False),
     8: (add_v8_revisions, False),
+    9: (add_v9_search_names, False),
 }
 
 

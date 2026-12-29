@@ -1439,7 +1439,7 @@ def test_read_only_vacuum_into_snapshots_live_vec0_database(tmp_path):
     ro = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30, autocommit=True)
     ro.execute("VACUUM INTO ?", (str(snap),))
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
-        ro.execute("UPDATE chunks SET content = ''")
+        ro.execute("UPDATE config SET value = ''")
     ro.close()
 
     check = sqlite3.connect(f"file:{snap}?mode=ro", uri=True)
