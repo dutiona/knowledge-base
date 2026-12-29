@@ -199,7 +199,7 @@ def register_paper(
         with contextlib.suppress(OSError, ValidationError):
             file_hash = compute_file_hash(document_path(source_uri))
     fields = {"title": title, "authors": authors, "year": year, "venue": venue, "doi": doi, "bibtex": bibtex}
-    result = _insert_paper(conn, source_uri, file_hash, fields)
+    result = _insert_paper(conn, source_uri or None, file_hash, fields)
     conn.commit()
     return result
 
@@ -321,32 +321,34 @@ def register_papers(conn: sqlite3.Connection, records: list[dict]) -> int:
     Raises ``ValidationError``, naming entries by number or by file, when a record is malformed, a file is not there,
     has other bytes, was not ingested or is a paper's already, or a file or a DOI is not the record's alone.
     """
-    papers: dict[str, tuple[str, dict]] = {}  # by the document's name: the file as the list gives it, and the fields
+    papers: dict[str, tuple[int, str, dict]] = {}  # by the document's name: entry, file as listed, fields
+    faults = []
     for number, record in enumerate(records, 1):
         try:
-            file, _sha256, _title = (record[key] for key in ("file", "sha256", "title"))
-        except (KeyError, TypeError) as e:
-            raise ValidationError(f"entry {number} needs file, sha256 and title") from e
-        if not isinstance(file, str) or not file:
-            raise ValidationError(f"entry {number}: file must be a path or a name that a result cites")
-        fields = {name: record[name] for name in _CORRECTABLE if name in record}
-        _check_fields(f"entry {number}", fields)
-        name = document_name(conn, file)
+            name, file, fields = _listed_paper(conn, f"entry {number}", record)
+        except ValidationError as e:
+            faults.append(str(e))
+            continue
         if name in papers:
-            raise ValidationError(f"{file} is in the list twice")
-        papers[name] = (file, fields)
-
-    hashes, absent, changed = {}, [], []
-    for (name, (file, _)), record in zip(papers.items(), records, strict=True):
-        try:
-            hashes[name] = compute_file_hash(document_path(name))
-        except OSError:
-            absent.append(file)
+            faults.append(f"entry {number}: {file} is the file of entry {papers[name][0]}")
         else:
-            if hashes[name] != record["sha256"]:
-                changed.append(file)
-    _refuse(absent, "these files are not there")
-    _refuse(changed, "these files do not have the sha256 of the list")
+            papers[name] = (number, file, fields)
+    if faults:
+        # once each: a corpus folder that is not declared is the same fault for every entry
+        raise ValidationError(f"nothing was registered: {'; '.join(dict.fromkeys(faults))}")
+
+    files = {name: file for name, (_, file, _) in papers.items()}
+    hashes: dict[str, str | None] = dict.fromkeys(files)
+    for name in files:
+        with contextlib.suppress(OSError):
+            hashes[name] = compute_file_hash(document_path(name))
+    listed = dict(zip(files, (record["sha256"] for record in records), strict=True))
+    _refuse(
+        {
+            "without the sha256 of the list": [files[n] for n in files if hashes[n] not in (None, listed[n])],
+            "not there": [files[n] for n in files if hashes[n] is None],
+        }
+    )
 
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -354,20 +356,24 @@ def register_papers(conn: sqlite3.Connection, records: list[dict]) -> int:
         def found(query: str, value: str | None) -> bool:
             return conn.execute(query, (value,)).fetchone() is not None
 
-        files = {name: file for name, (file, _) in papers.items()}
-        unread = [f for name, f in files.items() if not found("SELECT 1 FROM passages WHERE source_uri = ?", name)]
-        _refuse(unread, "these files have no text in the store, run knowledge-base-ingest ingest on them first")
-        owned = [f for name, f in files.items() if found("SELECT 1 FROM paper_paths WHERE path = ?", name)]
-        _refuse(owned, "these files belong to a registered paper already")
-        dois = {name: _as_stored(fields).get("doi") for name, (_, fields) in papers.items()}
-        given = list(dois.values())
-        taken = [
-            files[name]
-            for name, doi in dois.items()
-            if doi is not None and (given.count(doi) > 1 or found("SELECT 1 FROM papers WHERE doi = ?", doi))
-        ]
-        _refuse(taken, "the doi of these files is another paper's, in the store or in the list")
-        for name, (_, fields) in papers.items():
+        dois = {name: _as_stored(fields).get("doi") for name, (_, _, fields) in papers.items()}
+        given = [doi for doi in dois.values() if doi is not None]
+        _refuse(
+            {
+                "with no text in the store, run knowledge-base-ingest ingest on them first": [
+                    files[n] for n in files if not found("SELECT 1 FROM passages WHERE source_uri = ?", n)
+                ],
+                "of a registered paper already": [
+                    files[n] for n in files if found("SELECT 1 FROM paper_paths WHERE path = ?", n)
+                ],
+                "with the doi of another paper, in the store or in the list": [
+                    files[n]
+                    for n, doi in dois.items()
+                    if given.count(doi) > 1 or found("SELECT 1 FROM papers WHERE doi = ?", doi)
+                ],
+            }
+        )
+        for name, (_, _, fields) in papers.items():
             _insert_paper(conn, name, hashes[name], fields)
         conn.commit()
     except BaseException:
@@ -376,9 +382,24 @@ def register_papers(conn: sqlite3.Connection, records: list[dict]) -> int:
     return len(papers)
 
 
-def _refuse(files: list[str], why: str) -> None:
-    if files:
-        raise ValidationError(f"nothing was registered, {why}: {'; '.join(files)}")
+def _listed_paper(conn: sqlite3.Connection, entry: str, record: dict) -> tuple[str, str, dict]:
+    """The document's name, the file and the fields that *record* gives; *entry* names it in a refusal."""
+    try:
+        file, _sha256, _title = (record[key] for key in ("file", "sha256", "title"))
+    except (KeyError, TypeError) as e:
+        raise ValidationError(f"{entry} needs file, sha256 and title") from e
+    if not isinstance(file, str) or not file:
+        raise ValidationError(f"{entry}: file must be a path or a name that a result cites")
+    fields = {name: record[name] for name in _CORRECTABLE if name in record}
+    _check_fields(entry, fields)
+    return document_name(conn, file), file, fields
+
+
+def _refuse(faulty: dict[str, list[str]]) -> None:
+    """Refuse a list when any of the groups of files in *faulty*, each under what is wrong with it, holds one."""
+    if any(faulty.values()):
+        groups = (f"files {what}: {'; '.join(files)}" for what, files in faulty.items() if files)
+        raise ValidationError(f"nothing was registered, {'; '.join(groups)}")
 
 
 def get_paper(

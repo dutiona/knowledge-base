@@ -1380,7 +1380,7 @@ def test_register_papers_registers_a_list_and_links_it_once(two_papers, capsys, 
 
     before = db.read_bytes()
     assert _exit_of(["--db", str(db), "register-papers", str(listed)]) == 1  # they are registered now
-    assert "belong to a registered paper already" in json.loads(capsys.readouterr().err)["error"]
+    assert "files of a registered paper already" in json.loads(capsys.readouterr().err)["error"]
     assert db.read_bytes() == before
 
 

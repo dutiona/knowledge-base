@@ -877,6 +877,12 @@ def test_every_stale_paper_is_named(registered):
     assert f"{ids['first']} (title, year); {ids['second']} (title, year)" in str(refused.value)
 
 
+def test_an_empty_source_uri_names_no_document(kb_conn, stub_document_embedder):
+    ingest_text(kb_conn, "A text without a name.", source_uri="", source_type="note")
+    paper = register_paper(kb_conn, "A paper", source_uri="")
+    assert paper["abstract_chunk_id"] is None
+
+
 # --- a list of papers to register (#815) ---
 
 
@@ -941,7 +947,7 @@ def test_two_spellings_of_a_corpus_file_are_one_file(kb_conn, stub_document_embe
     ingest_file(kb_conn, file)
     record = _record(file)
 
-    with pytest.raises(ValidationError, match="twice"):
+    with pytest.raises(ValidationError, match=r"entry 2: corpus:/a\.md is the file of entry 1"):
         register_papers(kb_conn, [record, {**record, "file": "corpus:/a.md"}])
     assert register_papers(kb_conn, [{**record, "file": "corpus:/a.md"}]) == 1
 
@@ -965,7 +971,7 @@ def _deleted(_conn, files) -> dict:
         (lambda _c, f: _record(f["new"]), r"run knowledge-base-ingest ingest on them first: .*new\.md$"),
         (_superseded, r"run knowledge-base-ingest ingest on them first: .*second\.md$"),
         (lambda _c, f: _record(f["owned"]), r"already: .*owned\.md$"),
-        (lambda _c, f: _record(f["first"]), r"first\.md.*twice"),
+        (lambda _c, f: _record(f["first"]), r"entry 2: .*first\.md is the file of entry 1"),
         (_deleted, r"not there: .*second\.md$"),
         (lambda _c, f: _record(f["second"], sha256="0" * 64), r"sha256 of the list: .*second\.md$"),
         (lambda _c, f: _record(f["second"], doi="10.1/taken"), r"doi .*: [^;]*second\.md$"),
@@ -998,6 +1004,13 @@ def test_every_faulty_file_is_named(ingested, tmp_path):
     other.write_text("Never ingested.\n")
     with pytest.raises(ValidationError, match=r"new\.md.*other\.md"):
         register_papers(conn, [_record(files["new"]), _record(other)])
+    files["second"].unlink()
+    with pytest.raises(ValidationError, match=r"sha256 of the list: .*first\.md; .*not there: .*second\.md$"):
+        register_papers(conn, [_record(files["first"], sha256="0" * 64), _record(files["second"])])
+    malformed = [_record(files["first"], year="2026"), "second", _record(files["owned"], title=" ")]
+    with pytest.raises(ValidationError, match=r"entry 1: year .*; entry 2 needs .*; entry 3: title "):
+        register_papers(conn, malformed)
+    files["second"].write_text("There again.\n")
     taken = [_record(files["first"], doi="10.1/taken"), _record(files["second"], doi="10.1/also-taken")]
     with pytest.raises(ValidationError, match=r"first\.md.*second\.md"):
         register_papers(conn, taken)
