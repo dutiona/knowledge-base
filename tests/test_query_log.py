@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from fastmcp.exceptions import ToolError
 
-from knowledge_base.db import get_connection
+from knowledge_base.db import get_connection, init_schema
 from knowledge_base.exceptions import ValidationError
 from knowledge_base.routes.search import judge_query, search_index
-from tests.conftest import GITHUB_TOKEN, names_the_embedder
+from tests.conftest import GITHUB_TOKEN, names_the_embedder, roll_back_v7
 from tests.declared_env import TEST_EMBED_MODEL
 
 DOCUMENT = "Quokkas are small marsupials of Rottnest Island."
@@ -273,3 +278,58 @@ def test_a_bad_verdict_is_refused_without_quoting_the_query(store, arguments, me
         judge_query(*arguments)
     assert arguments[1] not in str(raised.value)
     assert _verdicts(_rows(store)) == [None]
+
+
+# --- carrying the log to a new database file ---
+
+
+def _file_with_searches(path: Path, *queries: str) -> Path:
+    """A closed store whose log holds *queries*, the first of them with a verdict."""
+    with closing(get_connection(path)) as conn:
+        init_schema(conn)
+        conn.executemany(
+            "INSERT INTO query_log (query, top_k, mode, keyword_prefilter, include_superseded)"
+            " VALUES (?, 10, 'fts', 0, 1)",
+            [(q,) for q in queries],
+        )
+        conn.execute("UPDATE query_log SET judgment = 'good', judged_content_hash = 'abc' WHERE id = 1")
+        conn.commit()
+    return path
+
+
+def _log(path: Path) -> list[dict]:
+    with closing(get_connection(path)) as conn:
+        return _rows(conn)
+
+
+def _carry_as_the_readme_says(new: Path, old: Path) -> subprocess.CompletedProcess[str]:
+    """Run the very script the README gives an operator who replaces the database file."""
+    readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8")
+    (script,) = re.findall(r"python3 - <new knowledge\.db> <old knowledge\.db> <<'PY'\n(.*?)\nPY\n", readme, re.S)
+    command = [sys.executable, "-", new, old]
+    return subprocess.run(command, input=script, capture_output=True, text=True)  # noqa: S603  # this repository's script
+
+
+def test_the_readmes_script_puts_the_old_files_log_in_the_new_file(tmp_path):
+    old = _file_with_searches(tmp_path / "old.db", "quokkas", "wombats")
+    new = _file_with_searches(tmp_path / "new.db", "a trial", "another", "a third")
+    kept = _log(old)
+
+    done = _carry_as_the_readme_says(new, old)
+
+    assert (done.returncode, done.stdout) == (0, "2 searches carried over\n"), done.stderr
+    assert _log(new) == kept
+    assert _log(old) == kept
+
+
+def test_the_readmes_script_leaves_the_new_files_log_when_it_fails(tmp_path):
+    """The old file is of an earlier schema, whose log has a column less."""
+    old = _file_with_searches(tmp_path / "old.db", "quokkas")
+    with closing(get_connection(old)) as conn:
+        roll_back_v7(conn)
+    new = _file_with_searches(tmp_path / "new.db", "a trial")
+    kept = _log(new)
+
+    assert _carry_as_the_readme_says(new, old).returncode != 0
+
+    assert _log(new) == kept
