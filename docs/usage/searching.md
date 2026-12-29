@@ -7,7 +7,7 @@ The default search mode combines two retrieval strategies and merges results usi
 1. **FTS5 BM25** -- keyword matching via SQLite's full-text search with Porter stemming and Unicode tokenization.
 2. **sqlite-vec cosine** -- semantic similarity using the query's embedding against stored chunk embeddings.
 
-Each leg fetches 3x the larger of `top_k` and, with `rerank`, `rerank_top_n`, keeping only chunks that pass `source_type` and `chunk_strategy`. RRF merges them into a single ranked list; fusion keeps that whole pool, the reranker scores its first `rerank_top_n`, and `top_k` is cut last.
+Each leg fetches 3x the larger of `top_k` and, with `rerank`, `rerank_top_n`, and without the reranker never fewer than 30, keeping only chunks that pass `source_type` and `chunk_strategy`. RRF merges them into a single ranked list. Without the reranker, the fusion ranks the first 30 chunks of each leg (or `top_k` of each when that is more) and puts what the legs hold beyond after them: on one store and with the same options, the first results are the same for every request of up to 30 results, so asking for 20 adds results after the first 10 and changes none of them. Beyond 30 results, and with the reranker on, the first results can still change with the number asked for. With `rerank`, fusion keeps the whole pool, the reranker scores its first `rerank_top_n`, and `top_k` is cut last.
 
 ```json
 {

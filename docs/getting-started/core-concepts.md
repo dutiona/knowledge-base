@@ -117,7 +117,9 @@ score = sum(1 / (k + rank))  for each list containing the result, rank is 1-base
 ```
 
 where `k = 60` (smoothing constant). Each retrieval leg fetches 3x the larger of
-`top_k` and the rerank pool before merging; `top_k` is cut last.
+`top_k` and the rerank pool before merging; `top_k` is cut last. Without the
+reranker the fusion ranks the first 30 chunks of each leg, so the first results
+do not change with the number asked for, up to 30.
 
 Three modes are available via the `mode` parameter:
 
