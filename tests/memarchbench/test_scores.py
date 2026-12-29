@@ -130,6 +130,40 @@ def test_the_page_block_shows_the_hard_questions_in_a_table_of_their_own():
     assert "No judged passage in the first 20 of any leg: q3." in hard and "of any leg" not in first
 
 
+def test_a_named_set_has_its_own_heading_and_leaves_the_others_as_they_were():
+    """Questions of a named set are reported apart: the two first headings read as if those questions were not there."""
+    judged = (golden.Judgment("agent-memory/a.pdf", A, 2),)
+    first = [
+        golden.Question("q1", "a question", "single_hop", "named_terms", "model", judged),
+        golden.Question("q2", "a second", "single_hop", "table_or_footnote", "model", judged),
+    ]
+    named = [
+        golden.Question("q3", "a third", "single_hop", "table_or_footnote", "model", judged, set="tables"),
+        golden.Question("q4", "un quatrième", "single_hop", "named_terms", "model", judged, set="french-theses"),
+    ]
+    run = {"q1": {A: 1}, "q2": {A: 7}, "q3": {}, "q4": {A: 2}}
+    baseline = {
+        "snapshot_sha256": "f" * 64,
+        "recorded_on": {"machine": "arm64", "sqlite": "3.50", "sqlite_vec": "v0.1"},
+        "runs": dict.fromkeys(("corpus/fts", "corpus/vec", "corpus/hybrid"), run),
+    }
+
+    def headings(block: str) -> dict[str, str]:
+        _intro, *parts = block.split("\n### ")
+        return {part.split("\n", 1)[0]: part for part in parts}
+
+    alone, with_sets = headings(scores.render(first, baseline)), headings(scores.render(first + named, baseline))
+
+    assert list(with_sets) == [*alone, "Tables, one question a paper", "French, on three theses"]
+    assert {title: with_sets[title].rstrip() for title in alone} == {
+        title: part.rstrip() for title, part in alone.items()
+    }
+    assert "1 scored questions" in with_sets["Tables, one question a paper"]
+    assert "No judged passage in the first 20 of any leg: q3." in with_sets["Tables, one question a paper"]
+    assert "| hybrid | 1.000 | 1.000 | 1.000 |" in with_sets["French, on three theses"]
+    assert "French, on three theses" not in scores.render(first + named[:1], baseline)  # no heading for an empty set
+
+
 def test_the_recorded_run_covers_exactly_the_committed_questions():
     import json
 
