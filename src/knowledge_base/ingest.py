@@ -433,7 +433,7 @@ def _extract_pdf_markdown(
     for number, raw in pages:
         # Redact each page before its length moves the next offset, so page_map stays exact.
         page_text = scrub(raw)
-        if number is not None:
+        if number is not None and page_text.strip():  # no passage comes from a page without text
             page_map[offset] = number
         texts.append(page_text)
         offset += len(page_text) + len(_PAGE_SEPARATOR)

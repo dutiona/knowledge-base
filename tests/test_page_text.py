@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -574,3 +575,20 @@ def test_a_passage_cut_again_for_the_embedder_is_counted_when_it_runs_over_pages
     rows = [json.loads(r["metadata"]) for r in kb_conn.execute("SELECT metadata FROM passages ORDER BY chunk_index")]
     assert [(row["pages"], row.get("pages_uncertain")) for row in rows] == [([1], None)] * 2 + [([2, 3], True)] * 2
     assert result["pages_uncertain"] == 2
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("strategy", ["mechanical", "semantic"])
+@pytest.mark.parametrize("words", [10, 60, 400], ids=["merged", "whole", "cut"])
+def test_no_passage_names_a_page_without_text(kb_conn, tmp_path, strategy, words):
+    """The parser can give a page up and find no text on it (#818): it is no part of the passages around it."""
+    kb_conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', ?)", (strategy,))
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    text = {n: " ".join(f"p{n}w{i:03}" for i in range(words)) for n in (2, 4, 6)}
+    pages = ["", f"## One\n\n{text[2]}", "", f"## Two\n\n{text[4]}", " \n", text[6], ""]
+    with _parsed(list(enumerate(pages, 1))):
+        ingest_file(kb_conn, pdf)
+    rows = kb_conn.execute("SELECT content, metadata FROM passages ORDER BY chunk_index").fetchall()
+    read = [sorted({int(n) for n in re.findall(r"p(\d)w\d{3}", row["content"])}) for row in rows]
+    assert [json.loads(row["metadata"])["pages"] for row in rows] == read
