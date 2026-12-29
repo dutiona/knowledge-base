@@ -123,8 +123,9 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
   questions judged by the owner.
 - **A grade of 0 is softer than a grade of 2.** Fresh readers given only passages graded 0 found no full answer among
   200, and a partial one in about one of twelve. Coverage and Recall count full answers only; nDCG also counts the
-  partial ones, so it moves with that line. It also falls when more answers are known, because its best order then holds
-  more of them: grading 746 passages more took the first set from 0.611 to 0.495 in `hybrid`, with every rank as before.
+  partial ones, so it moves with that line. It can also fall when more answers are known, because its best order then
+  holds more of them: grading 746 passages more took the first set from 0.611 to 0.495 in `hybrid`, although search ranks
+  every passage as before.
 - **The hard set is one that search often misses, on purpose.** It was kept although two of
   the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
   nothing of a question for which no leg finds a judged passage, until one enters.

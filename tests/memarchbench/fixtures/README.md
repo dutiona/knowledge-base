@@ -153,19 +153,21 @@ without the models' grades.
 
 ### The passages of the first 48 that nobody had graded
 
-When every grade was written, 354 passages of the pools of 41 of the first questions had none (#793): neighbours of an
-answer, which the first trials did not grade, and a few that entered a run's first 10 since. On 2026-12-29 the same two
+When every grade was written, 354 passages of the pools of 41 of the first questions had none: neighbours of an answer,
+which the first trials did not grade, and a few that entered a run's first 10 since. (#793 counted 344, before names
+with signs entered the keyword search and before a part of a two-part question without a grade counted.) On 2026-12-29 the same two
 readers graded them, blind, each passage as if alone, the lower grade standing, and then what the new answers brought
 in, until no pool held an ungraded passage: nine rounds, 746 passages. After the fifth round, the 5 or 6 passages of the
 document on each side of an ungraded one were given with it, so that a chain of partial answers ended sooner; so the set
 holds some grades of passages outside the pools. The two readers gave the same grade 707 times of 822, were one
-grade apart 115 times, and never two.
+grade apart 115 times, and never two. (3 of the 746 came with their grades from other work by the same readers, #808.)
 
-They found 33 more full answers, 351 partial ones and 443 grades of 0. No earlier grade was changed. Of the 33,
+The set gained 827 lines: 821 of those grades, one part having had its own already, and the 6 of the 3 passages. They are
+33 full answers, 351 partial ones and 443 grades of 0. No earlier grade was changed. Of the 33,
 19 have a span, by the method above: 3 had no stretch of 600 characters that answers, and for 11 the second reader said
 that the quote alone does not answer.
 
-**The first 24 now rest on two rules.** Their first passages were graded beside the others of their pool, and these as if
+**The first 24 were graded in two ways.** Their first passages were graded beside the others of their pool, and these as if
 alone, which gives a 2 more easily. So a near-answer graded 1 in 2026-12-26's pools might be a 2 today.
 
 ## The query vectors
