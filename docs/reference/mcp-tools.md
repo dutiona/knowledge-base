@@ -67,6 +67,9 @@ and `files_failed` does not count it.
 `duplicate_of_paper_id` is there when every passage was stored already and another paper is registered with the same
 bytes: its number. It never names the paper that the file belongs to.
 
+A `warning` can also say that a PDF's text was stored and its extracted images were not, on a full disk for example: the
+earlier images stay, and running it again puts that right.
+
 When a file is a registered paper's, a background job finds the
 [links](../usage/auto-relationships.md) between papers again.
 

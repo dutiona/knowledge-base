@@ -494,24 +494,31 @@ def test_a_failed_ingest_gives_the_images_back(store, tmp_path, stub_document_em
         assert [folder.name for folder in images.parent.iterdir()] == [images.name]
 
 
-def test_images_that_cannot_be_replaced_stay(store, tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("again", [ingest_file, reingest_file])
+def test_images_that_cannot_be_replaced_stay_and_the_answer_says_so(store, tmp_path, again):
     path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
     with _parsed_with_image(SHARED, "figure.png"):
         ingest_file(store, path)
-    rename = Path.rename
+    images, rename = pdf_image_dir(path, store), Path.rename
 
     def failing(self, target):
         if self.name == "read":
-            raise OSError("no space left on device")
+            raise OSError(28, "No space left on device")
         return rename(self, target)
 
-    monkeypatch.setattr(Path, "rename", failing)
-    with _parsed_with_image(OWN, "other.png"):
-        assert ingest_file(store, path)["chunks_added"] == 1  # the text is stored all the same
-    images = pdf_image_dir(path, store)
+    with _parsed_with_image(OWN, "other.png"), patch.object(Path, "rename", failing):
+        result = again(store, path)
+    assert result["chunks_added"] == 1  # the text is stored all the same
+    assert result["warning"] == (
+        "the text was stored, but the images extracted with it were not (No space left on device): those of the "
+        "earlier reading stay, if there were any. Run this again on the same file once that is repaired."
+    )
     assert [file.name for file in images.iterdir()] == ["figure.png"]
     assert [folder.name for folder in images.parent.iterdir()] == [images.name]
-    assert "were not replaced" in caplog.text
+
+    with _parsed_with_image(OWN, "other.png"):
+        assert "warning" not in again(store, path)
+    assert [file.name for file in images.iterdir()] == ["other.png"]
 
 
 def test_two_readings_of_one_pdf_at_once_leave_the_images_of_the_stored_text(store, tmp_path):

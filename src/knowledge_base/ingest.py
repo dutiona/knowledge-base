@@ -446,10 +446,12 @@ def _extract_pdf_markdown(
 @contextmanager
 def _reading_images(
     conn: sqlite3.Connection, path: Path, source_type: str
-) -> Iterator[tuple[Path, Callable[[], None]]]:
+) -> Iterator[tuple[Path, Callable[[], str | None]]]:
     """A folder of its own for the images of one reading of the PDF at *path*, and what puts it in the place of the
-    earlier one, to be called once the text is stored (#850). Until then no other reading sees or loses an image, and a
-    killed one leaves a folder that nothing reads."""
+    earlier one, to be called once the text is stored (#850); it returns what to say when it cannot.
+
+    Until then no other reading sees or loses an image, and a killed one leaves a folder that nothing reads.
+    """
     kept = pdf_image_dir(path, conn)
     if source_type != "pdf":
         yield kept, lambda: None
@@ -458,16 +460,20 @@ def _reading_images(
     with tempfile.TemporaryDirectory(dir=kept.parent, prefix=f"{kept.name}.", ignore_cleanup_errors=True) as tmp:
         read, earlier = Path(tmp) / "read", Path(tmp) / "earlier"
 
-        def keep() -> None:
+        def keep() -> str | None:
             try:
                 if kept.exists():
                     kept.rename(earlier)
                 if read.exists():
                     read.rename(kept)
-            except OSError:  # a full disk, or another reading's images at this very moment; the text is stored
-                logger.warning("the images of %s were not replaced", path, exc_info=True)
+            except OSError as e:  # a full disk, or another reading's images at this very moment
                 if earlier.exists() and not kept.exists():
                     earlier.rename(kept)
+                return (
+                    f"the text was stored, but the images extracted with it were not ({e.strerror or e}): those of the "
+                    "earlier reading stay, if there were any. Run this again on the same file once that is repaired."
+                )
+            return None
 
         yield read, keep
 
@@ -916,14 +922,15 @@ def ingest_file(
             session_id=session_id,
             keep_repairs=partial(_keep_repairs, conn, name, path, notes.chosen),  # whatever type is asked for now
         )
-        if items:
-            keep_images()
+        lost_images = keep_images() if items else None
 
     result: dict = {"file": name, **stored.answer()}
     if source_type == "pdf":
         result |= _damage(stored.held.values()) | _uncertain_pages(items)
     result |= notes.answer()
-    if textless:
+    if lost_images:
+        result["warning"] = lost_images
+    elif textless:
         result["warning"] = (
             f"{'only its images were stored' if items else 'nothing was stored'}: no text was found in this file."
             f"{' A PDF without text is usually a scan, pictures of its pages.' if source_type == 'pdf' else ''}"
@@ -1124,9 +1131,10 @@ def reingest_file(
                 file_hash=file_hash,
                 keep_figures=keep_figures,
             )
-            keep_images()
             texts = set(document.values())
             result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
+            if lost_images := keep_images():
+                result["warning"] = lost_images
     if source_type == "pdf":
         result |= _damage(texts) | _uncertain_pages(items)
     result |= notes.answer()
