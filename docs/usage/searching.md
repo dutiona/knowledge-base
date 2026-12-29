@@ -27,9 +27,30 @@ Keyword search only. Uses FTS5 BM25 scoring. Useful when you want term matching 
 }
 ```
 
-The query is matched as plain terms: each distinct whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for any chunk holding at least one of the three words (a phrase can no longer be required), and an unbalanced quote or a `?` cannot break the query. The tokenizer still drops punctuation inside a term, so `C++` also matches a chunk that only contains `C`.
+The query is matched as plain terms: each distinct whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for any chunk holding at least one of the three words (a phrase can no longer be required), and an unbalanced quote or a `?` cannot break the query. The tokenizer drops the punctuation inside a term too, so `ResNet-50` is searched as the phrase `resnet 50`, but the signs of a [listed name](#names-with-signs) count: `C++` does not match a chunk that only contains `C`.
 
 When the FTS leg runs, a broken full-text index (for example a missing `chunks_fts` table) is an error, not an empty result. A blank query, or one whose every keyword `keyword_prefilter` strips, never runs it.
+
+### Names with signs
+
+The store keeps a list of names whose signs count. It starts with `C++`, `C#` and `F#`. In the keyword search such a name is a
+word of its own: `C++` finds `C++` and `C++20`, not `C`, and `C` does not find `C++`. A name inside a longer word, as in
+`libstdc++`, is left alone. `C++` also finds the word `cplusplus`.
+
+```bash
+knowledge-base-ingest names list
+knowledge-base-ingest names add Blitz++ --dry-run   # {"added": "Blitz++", "passages": 46, "dry_run": true}
+knowledge-base-ingest names add Blitz++             # server stopped; rebuilds the keyword index
+knowledge-base-ingest names remove Blitz++
+```
+
+A name is letters and digits, at least one letter, that end with `+` or `#`. Any other word is refused, and so is a common word with a sign (`the+`):
+the signs inside a word, as in `ResNet-50` or `std::enable_if`, already keep its parts together. `passages` counts the stored
+passages that hold the name, those of superseded revisions included.
+
+Adding a name has a price: once `Blitz++` is listed, a search for `Blitz` no longer finds it. The list is part of the database,
+so a backup or a copy carries it. A running server holds the [store lock](https://github.com/dutiona/knowledge-base/blob/master/README.md#the-store-lock), so stop it to change
+the list; it uses the new one from its first search after the next start. `list` and `--dry-run` run beside it.
 
 ## Vec-Only Mode
 

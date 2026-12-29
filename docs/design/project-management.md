@@ -114,7 +114,7 @@ subsystem. Example: #332 _"eval: benchmark EmbeddingGemma"_ → `area:embeddings
 | Label              | Subsystem (modules)                                                                                        | ROADMAP workstream       |
 | ------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------ |
 | `area:ingest`      | `ingest.py`, `chunking.py`, `web.py`, PDF path                                                             | Ingest                   |
-| `area:search`      | `search.py`, `keywords.py`, `reranker.py`, `prediction_errors.py`, `auto_relate.py`                        | Search                   |
+| `area:search`      | `search.py`, `keywords.py`, `reranker.py`, `prediction_errors.py`, `links.py`                                          | Search                   |
 | `area:embeddings`  | `embeddings.py`, `embed_swap.py`, quantization                                                             | Embedding                |
 | `area:extraction`  | `extraction.py`, `llm.py`, entity resolution                                                               | Extraction               |
 | `area:vision`      | `vision.py`, OmniParser, figures                                                                           | Vision                   |

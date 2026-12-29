@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+#: The job that links papers. Its stored name is that of the scan it began as: the table's CHECK allows three names,
+#: and a new one would be a schema change.
+LINKS_JOB = "auto_relate"
+
+
 def submit_job(
     conn: sqlite3.Connection,
     paper_id: int,
@@ -32,7 +37,8 @@ def submit_job(
     """Insert a pending job row, wake the worker, return job_id.
 
     If a pending/running job already exists for the same (paper_id, job_type),
-    returns the existing job_id instead of creating a duplicate.
+    returns the existing job_id instead of creating a duplicate. A links job is always a new one: the pass
+    under way may have read the paper before the change that asks for it, and one pass answers all that wait.
     """
     params_json = json.dumps(redact_json(params or {}), sort_keys=True)
 
@@ -40,8 +46,9 @@ def submit_job(
     db_path = _get_db_path(conn)
 
     existing = conn.execute(
-        "SELECT id FROM jobs WHERE paper_id = ? AND job_type = ? AND params = ? AND status IN ('pending', 'running')",
-        (paper_id, job_type, params_json),
+        "SELECT id FROM jobs WHERE paper_id = ? AND job_type = ? AND params = ? AND status IN ('pending', 'running')"
+        " AND job_type <> ?",
+        (paper_id, job_type, params_json, LINKS_JOB),
     ).fetchone()
     if existing:
         _ensure_worker_running(db_path)
@@ -252,15 +259,20 @@ class _JobWorker:
                 confirmed=True,
                 on_progress=on_progress,
             )
-        elif job["job_type"] == "auto_relate":
-            from .auto_relate import auto_relate
+        elif job["job_type"] == LINKS_JOB:
+            from .links import link_papers
 
-            return auto_relate(
-                conn,
-                job["paper_id"],
-                on_progress=on_progress,
-                only_compare_higher=params.get("only_compare_higher", False),
+            # One pass covers every paper, so it answers the jobs that wait as it begins, and no later one: it may have
+            # read before the change that asks for that one.
+            answered = conn.execute(
+                "SELECT id FROM jobs WHERE job_type = ? AND status = 'pending'", (LINKS_JOB,)
+            ).fetchall()
+            result = link_papers(conn)
+            conn.executemany(
+                "UPDATE jobs SET status = 'completed', result = ?, completed_at = datetime('now') WHERE id = ?",
+                [(json.dumps({"done_by_job": job["id"]}), row["id"]) for row in answered],
             )
+            return result
         else:
             raise ValueError(f"Unknown job type: {job['job_type']}")
 

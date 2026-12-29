@@ -28,8 +28,8 @@ def _vector(seed: int) -> list[float]:
 
 
 def _shows(data: bytes, secret: str, size: int) -> bool:
-    """Whether *data* holds any *size* consecutive bytes of *secret*."""
-    raw = secret.encode()
+    """Whether *data* holds any *size* consecutive bytes of *secret*, in any case: the index holds lower-case terms."""
+    data, raw = data.lower(), secret.lower().encode()
     return any(raw[i : i + size] in data for i in range(len(raw) - size + 1))
 
 

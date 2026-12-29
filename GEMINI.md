@@ -69,9 +69,11 @@ Source lives in `src/knowledge_base/`. Each module owns its domain:
 - `page_text.py` — the page file: another reader's text for a PDF's damaged pages, and the test it must pass
 - `redact.py` — secret redaction (memory-engine's rules); `redact_store.py` — the `redact` maintenance command
 - `search.py` — hybrid search: FTS5 BM25 + sqlite-vec cosine, merged via RRF (k=60)
+- `search_names.py` — the names whose signs count in the keyword search (`C++` is not `C`)
 - `extraction.py` — LLM extraction using map-reduce for long documents
 - `vision.py` — figure extraction from PDF pages using vision models
-- `papers.py` — paper metadata, typed relationships (7 types), BibTeX export
+- `papers.py` — paper metadata, typed relationships (8 types), BibTeX export
+- `links.py` — links between stored papers: citations in their text, closest papers by their vectors
 - `conclusions.py` — evidence-chained claims with supersession tracking
 - `embed_swap.py` — atomic embedding model replacement (staging table pattern)
 - `jobs.py` — background job queue, singleton daemon thread

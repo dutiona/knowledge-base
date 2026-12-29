@@ -44,7 +44,7 @@ def _drain_jobs(
     job_ids: list[int],
     timeout: float = 300.0,
 ) -> list[dict]:
-    """Block until the specified *job_ids* are no longer pending/running; return the failed ones."""
+    """Block until the specified *job_ids* are no longer pending/running; return those that failed or did not end."""
     if not job_ids:
         return []
     placeholders = ",".join("?" for _ in job_ids)
@@ -60,10 +60,14 @@ def _drain_jobs(
     else:
         logger.warning("Job drain timed out after %.0fs", timeout)
     rows = conn.execute(
-        f"SELECT id, job_type, paper_id, error FROM jobs WHERE id IN ({placeholders}) AND status = 'failed'",  # noqa: S608  # placeholders are only '?' marks; values bound via params
+        f"SELECT * FROM jobs WHERE status <> 'completed' AND id IN ({placeholders})",  # noqa: S608  # placeholders are only '?' marks; values bound via params
         job_ids,
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [
+        {"id": r["id"], "job_type": r["job_type"], "paper_id": r["paper_id"]}
+        | {"error": r["error"] if r["status"] == "failed" else f"not finished, still {r['status']}"}
+        for r in rows
+    ]
 
 
 def _read_only(args: argparse.Namespace) -> bool:
@@ -72,6 +76,8 @@ def _read_only(args: argparse.Namespace) -> bool:
         return args.check
     if args.command == "redact":
         return not args.rewrite
+    if args.command == "names":
+        return args.action == "list" or args.dry_run
     return args.command in ("status", "schema")
 
 
@@ -106,6 +112,14 @@ def _print_error(data: object) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _link_papers_of(conn: sqlite3.Connection, results: list[dict]) -> list[dict]:
+    """Link the papers again when an ingested file is one's (#557), and wait; returns the job that failed, if any."""
+    from .links import request_links
+
+    job_id = request_links(conn, (r["file"] for r in results if "error" not in r))
+    return [] if job_id is None else _drain_jobs(conn, [job_id])
+
+
 def cmd_ingest(args: argparse.Namespace) -> None:
     from .ingest import ingest_directory, ingest_file
 
@@ -137,43 +151,29 @@ def cmd_ingest(args: argparse.Namespace) -> None:
         )
         if failures:
             _print_error({"error": f"{len(failures)} of {len(results)} files failed", "details": failures})
-            sys.exit(1)
     else:
-        result = ingest_file(conn, p, args.source_type, session_id=args.session_id)
-        _print(result, quiet=args.quiet)
+        results, failures = [ingest_file(conn, p, args.source_type, session_id=args.session_id)], []
+        _print(results[0], quiet=args.quiet)
+
+    unlinked = _link_papers_of(conn, results)
+    if unlinked:
+        _print_error({"error": "the files are stored, but the links between papers were not made", "details": unlinked})
+    if failures or unlinked:
+        sys.exit(1)
 
 
 def cmd_reingest(args: argparse.Namespace) -> None:
     from .ingest import reingest_file
-    from .jobs import submit_job
 
     _require_current_store(args.db)
     conn = _get_conn(args.db)
     p = Path(args.path).expanduser().resolve()
     result = reingest_file(conn, p, args.source_type, session_id=args.session_id)  # refuses a missing file
 
-    # Post-reingest: invalidate stale "similar" relationships and submit
-    # auto_relate jobs for affected papers (as the reingest tool does).
-    source_uri = result["file"]  # the document's name, which the paper has too
-    affected = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchall()
-    submitted_job_ids: list[int] = []
-    failures: list[dict] = []
-    if affected:
-        for row in affected:
-            pid = row["paper_id"]
-            conn.execute(
-                "DELETE FROM relationships WHERE relation_type = 'similar' "
-                "AND (source_paper_id = ? OR target_paper_id = ?)",
-                (pid, pid),
-            )
-            jid = submit_job(conn, pid, "auto_relate", {"paper_id": pid})
-            submitted_job_ids.append(jid)
-        conn.commit()
-        failures = _drain_jobs(conn, submitted_job_ids)
-
     _print(result, quiet=args.quiet)
-    if failures:
-        _print_error({"error": f"the file is stored, but {len(failures)} background jobs failed", "details": failures})
+    unlinked = _link_papers_of(conn, [result])
+    if unlinked:
+        _print_error({"error": "the file is stored, but the links between papers were not made", "details": unlinked})
         sys.exit(1)
 
 
@@ -228,6 +228,24 @@ def cmd_rebase_paths(args: argparse.Namespace) -> None:
     _print(result, quiet=args.quiet)
 
 
+def cmd_names(args: argparse.Namespace) -> None:
+    """List the names whose signs count in the keyword search, or change the list (#684)."""
+    from .search_names import change, listed
+
+    _require_current_store(args.db)
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        if args.action == "list":
+            result: dict[str, object] = {"names": listed(conn)}
+        else:
+            add = args.action == "add"
+            passages = change(conn, args.name, add=add, dry_run=args.dry_run)
+            result = {"added" if add else "removed": args.name, "passages": passages, "dry_run": args.dry_run}
+    finally:
+        conn.close()
+    _print(result, quiet=args.quiet)
+
+
 def cmd_correct_papers(args: argparse.Namespace) -> None:
     """Correct paper records from a list (#758); the store lock keeps the server stopped."""
     from .papers import correct_papers
@@ -246,6 +264,19 @@ def cmd_correct_papers(args: argparse.Namespace) -> None:
     finally:
         conn.close()
     _print({"corrected": corrected}, quiet=args.quiet)
+
+
+def cmd_link_papers(args: argparse.Namespace) -> None:
+    """Make the links between stored papers (#557, #181); the store lock keeps the server stopped."""
+    from .links import link_papers
+
+    _require_current_store(args.db)
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        result = link_papers(conn)
+    finally:
+        conn.close()
+    _print(result, quiet=args.quiet)
 
 
 def cmd_status(args: argparse.Namespace) -> None:
@@ -440,6 +471,17 @@ def build_parser() -> argparse.ArgumentParser:
         "new", metavar="NEW", help="what replaces it: an absolute path, or corpus:/ for portable names"
     )
 
+    # -- names ----------------------------------------------------------------
+    p_names = sub.add_parser(
+        "names", help="The names whose signs count in the keyword search, such as C++: list, add or remove."
+    )
+    actions = p_names.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="Print the names.")
+    for action, does in (("add", "Add a name"), ("remove", "Remove a name")):
+        p_change = actions.add_parser(action, help=f"{does} and rebuild the keyword index (server stopped).")
+        p_change.add_argument("name", help="Letters and digits that end with + or #, such as C++ or F#.")
+        p_change.add_argument("--dry-run", action="store_true", help="Only say how many passages it touches.")
+
     # -- correct-papers -------------------------------------------------------
     p_correct = sub.add_parser(
         "correct-papers",
@@ -452,6 +494,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_correct.add_argument("file", metavar="FILE", type=Path, help="the JSON list")
+
+    # -- link-papers ----------------------------------------------------------
+    sub.add_parser(
+        "link-papers",
+        help="Find the citations between stored papers and store them as links (server stopped).",
+        description=(
+            "Read the stored text of every registered paper and store a cites link to each stored paper that it names, "
+            "with the passage that shows it. No model, no request to a service. Nothing is deleted: "
+            "citations_unsupported counts the stored citations that the text does not show today, because a person "
+            "made them or a title was corrected since. An ingest of a paper's file and a registration do the same."
+        ),
+    )
 
     # -- re-embed -------------------------------------------------------------
     p_embed = sub.add_parser(
@@ -537,6 +591,8 @@ def main(argv: list[str] | None = None) -> None:
         "remove": cmd_remove,
         "rebase-paths": cmd_rebase_paths,
         "correct-papers": cmd_correct_papers,
+        "link-papers": cmd_link_papers,
+        "names": cmd_names,
         "re-embed": cmd_re_embed,
         "rebind": cmd_rebind,
         "status": cmd_status,

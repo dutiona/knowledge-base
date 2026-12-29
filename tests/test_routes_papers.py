@@ -7,7 +7,6 @@ internals live in ``papers.py`` / ``conclusions.py`` / ``bibtex.py`` and are
 tested via real ``kb_conn`` round-trips rather than re-asserted here.
 
 Already covered elsewhere (NOT duplicated):
-    - ``scan_relationships``                     -> tests/test_auto_relate.py
     - ``_validate_bib_path`` + the validated-write
       branches of export/sync                    -> tests/test_validate_bib_path.py
 """
@@ -22,6 +21,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from knowledge_base.routes import papers as papers_routes
+from tests.conftest import add_chunk
 
 
 # ---------------------------------------------------------------------------
@@ -37,7 +37,7 @@ def _patch_conn(kb_conn):
 def _register(kb_conn, title: str, **kwargs) -> int:
     """Register a paper through the wrapper, return its paper_id.
 
-    Defaults ``skip_auto_relate=True``: this helper only sets up papers (often
+    Defaults ``skip_links=True``: this helper only sets up papers (often
     with a ``source_uri`` so a ``paper_paths`` row exists) for OTHER wrappers'
     tests. Without it, ``register_paper_tool(source_uri=...)`` would submit a
     real ``auto_relate`` job and start the singleton background worker mid-test
@@ -45,7 +45,7 @@ def _register(kb_conn, title: str, **kwargs) -> int:
     orchestration itself is covered directly in the register_paper_tool tests
     above, which call the wrapper without this helper. Callers may override.
     """
-    kwargs.setdefault("skip_auto_relate", True)
+    kwargs.setdefault("skip_links", True)
     with _patch_conn(kb_conn):
         result = json.loads(papers_routes.register_paper_tool(title, **kwargs))
     return result["paper_id"]
@@ -69,23 +69,18 @@ def test_register_paper_tool_no_source_uri_queues_no_job(kb_conn):
 
 
 def test_register_paper_tool_source_uri_queues_auto_relate(kb_conn):
-    """source_uri + skip_auto_relate=False must submit one auto_relate job.
-
-    submit_job is lazily imported inside the wrapper via
-    ``from ..jobs import submit_job`` -> patch it at its definition module so
-    no background worker / embedding network call is triggered.
-    """
-    with _patch_conn(kb_conn), patch("knowledge_base.jobs.submit_job") as mock_submit:
+    """source_uri + skip_links=False must submit one auto_relate job."""
+    with _patch_conn(kb_conn), patch("knowledge_base.routes.papers.submit_job") as mock_submit:
         result = json.loads(papers_routes.register_paper_tool("Linked Paper", source_uri="/tmp/linked.pdf"))
 
     paper_id = result["paper_id"]
     mock_submit.assert_called_once_with(kb_conn, paper_id, "auto_relate", {"paper_id": paper_id})
 
 
-def test_register_paper_tool_skip_auto_relate_queues_no_job(kb_conn):
-    """source_uri but skip_auto_relate=True must not submit a job."""
-    with _patch_conn(kb_conn), patch("knowledge_base.jobs.submit_job") as mock_submit:
-        papers_routes.register_paper_tool("Bulk Import", source_uri="/tmp/bulk.pdf", skip_auto_relate=True)
+def test_register_paper_tool_skip_links_queues_no_job(kb_conn):
+    """source_uri but skip_links=True must not submit a job."""
+    with _patch_conn(kb_conn), patch("knowledge_base.routes.papers.submit_job") as mock_submit:
+        papers_routes.register_paper_tool("Bulk Import", source_uri="/tmp/bulk.pdf", skip_links=True)
 
     mock_submit.assert_not_called()
 
@@ -394,3 +389,40 @@ def test_get_paper_paths_tool_empty_for_no_path(kb_conn):
         paths = json.loads(papers_routes.get_paper_paths_tool(paper_id))
 
     assert paths == []
+
+
+def test_a_registered_paper_shows_whom_it_cites(kb_conn):
+    """#557, end to end: two registrations, the job, and the link with its passage."""
+    from knowledge_base.jobs import _JobWorker
+
+    title = "A Generic Library for Digital Topology and Its Uses"
+    reference = f"[1] Doe. {title}. 2019."
+    add_chunk(kb_conn, "The text of the cited paper.", source_uri="/cited.pdf", source_type="pdf")
+    add_chunk(kb_conn, reference, source_uri="/citing.pdf", source_type="pdf")
+    kb_conn.commit()
+    with _patch_conn(kb_conn), patch("knowledge_base.jobs._ensure_worker_running"):
+        cited = json.loads(papers_routes.register_paper_tool(title, source_uri="/cited.pdf"))["paper_id"]
+        citing = json.loads(papers_routes.register_paper_tool("The citing one", source_uri="/citing.pdf"))["paper_id"]
+        _JobWorker()._tick(kb_conn)
+        (link,) = json.loads(papers_routes.get_relationships_tool(citing))
+
+    assert (link["source_paper_id"], link["target_paper_id"], link["relation_type"]) == (citing, cited, "cites")
+    assert link["evidence_content"] == reference
+
+
+def test_scan_relationships_queues_one_pass_over_all_papers(kb_conn):
+    first, second = (_register(kb_conn, title) for title in ("One", "Two"))
+    with _patch_conn(kb_conn), patch("knowledge_base.jobs._ensure_worker_running"):
+        jobs = [json.loads(papers_routes.scan_relationships(**given)) for given in ({"paper_id": second}, {})]
+    stored = kb_conn.execute("SELECT id, paper_id, job_type FROM jobs ORDER BY id").fetchall()
+    assert [{"job_id": row["id"]} for row in stored] == jobs
+    assert [(row["paper_id"], row["job_type"]) for row in stored] == [(second, "auto_relate"), (first, "auto_relate")]
+
+
+def test_scan_relationships_refuses_an_unknown_paper_and_an_empty_store(kb_conn):
+    with _patch_conn(kb_conn), patch("knowledge_base.jobs._ensure_worker_running"):
+        with pytest.raises(ToolError, match="paper 7 is not registered"):
+            papers_routes.scan_relationships(paper_id=7)
+        with pytest.raises(ToolError, match="no paper is registered"):
+            papers_routes.scan_relationships()
+    assert kb_conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0

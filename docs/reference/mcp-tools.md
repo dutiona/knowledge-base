@@ -20,7 +20,7 @@ exception reads `Error calling tool '<name>'`; its detail goes only to the serve
 failure the same way, as a tool error whose text says why; a successful result is never an `{"error": ...}` object
 (a benchmark's per-space `error` entry belongs to a successful result). A failed call leaves no transaction open:
 what it had not yet committed is rolled back; a step it had already committed (a paper registered before its
-similarity job failed to queue) stays.
+links job failed to queue) stays.
 
 A document's `source_uri` names it in every result. It is an opaque identifier, never parsed as a URL:
 
@@ -57,6 +57,9 @@ Ingest a file or directory into the research index.
 [Damaged PDF Text](../usage/ingesting-documents.md#damaged-pdf-text). A PDF with a page file beside it also returns
 `page_text`, what became of the file's pages: see
 [A Page File for Damaged Pages](../usage/ingesting-documents.md#a-page-file-for-damaged-pages).
+
+When a file is a registered paper's, a background job finds the
+[links](../usage/auto-relationships.md) between papers again.
 
 **Returns (directory):**
 
@@ -359,7 +362,7 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 | `doi`              | `str \| None`       | no       | `None`  | Digital Object Identifier                                        |
 | `bibtex`           | `str \| None`       | no       | `None`  | Raw BibTeX entry, stored redacted for export                     |
 | `source_uri`       | `str \| None`       | no       | `None`  | An already-ingested file, by its path or by the `source_uri` that results cite: links its chunks to this paper |
-| `skip_auto_relate` | `bool`              | no       | `False` | If true, skip auto-scheduling similarity scan (for bulk imports) |
+| `skip_links`       | `bool`              | no       | `False` | If true, skip the job that links papers (for bulk imports; run `knowledge-base-ingest link-papers` after them) |
 
 **Returns:**
 
@@ -367,7 +370,7 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 { "paper_id": 1 }
 ```
 
-When `source_uri` is provided and `skip_auto_relate` is false (default), an `auto_relate` background job is automatically scheduled. It creates nothing while the scan is off, the default.
+When `source_uri` is provided and `skip_links` is false (default), an `auto_relate` background job is automatically scheduled. It finds the [citations](../usage/relationships-conclusions.md#citations) between all stored papers, and each one's [closest papers](../usage/auto-relationships.md).
 
 Registering the same file again makes a second record. To correct the record of a registered paper, use
 [`knowledge-base-ingest correct-papers`](../usage/ingesting-documents.md#correcting-a-papers-record).
@@ -466,25 +469,21 @@ Suggest citation relationships by matching DOIs, title words, and author+year in
 
 ### scan_relationships
 
-Scan for embedding-similarity relationships between papers. Submits `auto_relate` background jobs. Off by default: see
-[Auto-Relationship Discovery](../usage/auto-relationships.md).
+Make the links between stored papers again: the [citations](../usage/relationships-conclusions.md#citations), and each
+paper's [closest papers](../usage/auto-relationships.md). Queues one background job, which covers all papers whatever
+paper is given.
 
-| Parameter  | Type          | Required | Default | Description                                             |
-| ---------- | ------------- | -------- | ------- | ------------------------------------------------------- |
-| `paper_id` | `int \| None` | no       | `None`  | Scan this paper only (1×M). If omitted, scan all (N×M). |
+| Parameter  | Type          | Required | Default | Description                                               |
+| ---------- | ------------- | -------- | ------- | --------------------------------------------------------- |
+| `paper_id` | `int \| None` | no       | `None`  | The paper to file the job under; the first one if omitted |
 
 **Returns:**
 
 ```json
-// Single paper
 { "job_id": 42 }
-// Full scan
-{ "jobs_submitted": 15 }
-// Off, the default: nothing is submitted
-{ "status": "disabled", "reason": "..." }
 ```
 
-See [Auto-Relationship Discovery](../usage/auto-relationships.md) for algorithm details.
+An unknown paper, or a store without papers, is an error.
 
 ### relocate_paper_tool
 
@@ -914,7 +913,7 @@ Promote an embedding space to active. Deprecates the current active space and sy
 {
   "promoted": "bge_m3_1024",
   "deprecated": "default",
-  "note": "All 'similar' relationships removed (embedding space changed). scan_relationships() recomputes them where the similarity scan is on; it is off by default."
+  "note": "All 'similar' relationships removed (embedding space changed). scan_relationships() makes them again."
 }
 ```
 

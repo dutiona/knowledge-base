@@ -19,6 +19,7 @@ from .documents import NAME_COLUMNS
 from .migrate import SOURCE_TYPE_CHECK
 from .embeddings import default_query_instruction
 from .exceptions import KnowledgeBaseError, ValidationError
+from .search_names import spelled
 from .settings import (
     VARIABLES,
     EmbedSettings,
@@ -392,6 +393,7 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
+    conn.create_function("spelled", 2, spelled, deterministic=True)  # the triggers of chunks call it (#684)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -1162,8 +1164,6 @@ def _seed_default_config(conn: sqlite3.Connection) -> tuple[int, EmbedSettings |
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('llm_provider', 'ollama')")
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('llm_model', 'qwen3.5:27b')")
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('prediction_error_threshold', '0.025')")
-    conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('auto_relate_propose_threshold', '0.82')")
-    conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('auto_relate_accept_threshold', '0.95')")
     conn.execute("INSERT OR IGNORE INTO config (key, value) VALUES ('chunk_strategy', 'mechanical')")
 
     dim_row = conn.execute("SELECT value FROM config WHERE key = 'embed_dim'").fetchone()
@@ -1407,8 +1407,8 @@ def _run_migrations(conn: sqlite3.Connection, embed_dim: int, declared: EmbedSet
     backfills from it, and ``_bootstrap_embed_spaces`` sits after the chunk-table
     migrations and after every embed_spaces column step, so each column it writes exists
     (the v2 columns come from ``migrate.add_v2_space_columns``, the one ALTER path for every
-    origin). v7 and v8 are not here: v7 moves columns these steps read or add (``init_schema``), and v8 drops what v5
-    adds. The ``idx_chunks_session_id`` index creation is interleaved at its original
+    origin). v7 to v9 are not here: v7 moves columns these steps read or add (``init_schema``), v8 drops what v5
+    adds, and v9 follows them. The ``idx_chunks_session_id`` index creation is interleaved at its original
     position (after ``_migrate_chunk_strategy``, before ``_migrate_paper_paths``).
     Each entry is a no-arg callable invoked in sequence.
     """
@@ -1468,12 +1468,13 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
     conn.commit()
 
-    # v7, v8 and the stamp (#450) commit together: the steps above need the chunk columns v7 moves, so a first start
+    # v7 to v9 and the stamp (#450) commit together: the steps above need the chunk columns v7 moves, so a first start
     # killed before this must find them again. Only a fresh or legacy-unversioned DB gets here.
     conn.execute("BEGIN IMMEDIATE")
     try:
         _migrate.add_v7_chunk_occurrences(conn)
         _migrate.add_v8_revisions(conn)
+        _migrate.add_v9_search_names(conn)
         _migrate.set_schema_version(conn, _migrate.CURRENT_SCHEMA_VERSION)
         conn.commit()
     except BaseException:

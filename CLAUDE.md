@@ -98,6 +98,7 @@ Read these when the task touches the corresponding area:
 | SSRF floor and pinned client (`egress_client`)                  | `src/knowledge_base/utils.py`             | `docs/usage/ingesting-documents.md`       |
 | Hybrid search (FTS5 + vec + RRF)                                | `src/knowledge_base/search.py`            | `docs/usage/searching.md`                 |
 | Keyword intent extraction                                       | `src/knowledge_base/keywords.py`          | `docs/usage/searching.md`                 |
+| Names whose signs count (`C++` is not `C`)                      | `src/knowledge_base/search_names.py`      | `docs/usage/searching.md`                 |
 | LLM config, calling & connectivity                              | `src/knowledge_base/llm.py`               | `docs/usage/structured-extraction.md`     |
 | LLM extraction (map-reduce)                                     | `src/knowledge_base/extraction.py`        | `docs/usage/structured-extraction.md`     |
 | Vision/figure extraction                                        | `src/knowledge_base/vision.py`            | `docs/usage/figure-extraction.md`         |
@@ -109,7 +110,8 @@ Read these when the task touches the corresponding area:
 | Embedding model swap                                            | `src/knowledge_base/embed_swap.py`        | `docs/design/architecture-overview.md`    |
 | Prediction-error detection                                      | `src/knowledge_base/prediction_errors.py` | `docs/usage/prediction-errors.md`         |
 | Query log and verdicts                                          | `src/knowledge_base/query_log.py`         | `docs/usage/searching.md`                 |
-| Auto-relationship discovery                                     | `src/knowledge_base/auto_relate.py`       | `docs/usage/auto-relationships.md`        |
+| Citations between stored papers                                 | `src/knowledge_base/links.py`             | `docs/usage/relationships-conclusions.md` |
+| Each paper's closest papers                                     | `src/knowledge_base/links.py`             | `docs/usage/auto-relationships.md`        |
 | Cross-encoder reranking                                         | `src/knowledge_base/reranker.py`          | `docs/usage/searching.md`                 |
 | DB schema & migrations                                          | `src/knowledge_base/db.py`                | `docs/reference/schema.md`                |
 

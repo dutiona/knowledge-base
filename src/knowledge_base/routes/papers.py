@@ -17,6 +17,8 @@ from ..conclusions import (
     record_conclusion,
     supersede_conclusion,
 )
+from ..exceptions import NotFoundError
+from ..jobs import LINKS_JOB, submit_job
 from ..papers import (
     add_relationship,
     get_paper,
@@ -57,7 +59,7 @@ def register_paper_tool(
     doi: str | None = None,
     bibtex: str | None = None,
     source_uri: str | None = None,
-    skip_auto_relate: bool = False,
+    skip_links: bool = False,
 ) -> str:
     """Register a research paper. Optionally link to already-ingested chunks via source_uri.
 
@@ -69,15 +71,13 @@ def register_paper_tool(
         doi: Digital Object Identifier.
         bibtex: Raw BibTeX entry, stored for export; like the other fields, a secret in it is stored redacted.
         source_uri: An already-ingested file, by its path or by the source_uri results cite, to link its chunks.
-        skip_auto_relate: If True, skip auto-scheduling similarity scan (useful for bulk imports).
+        skip_links: If True, do not queue the job that links papers (useful for bulk imports).
     """
     conn = _get_conn()
     result = register_paper(conn, title, authors, year, venue, doi, bibtex, source_uri)
     paper_id = result.get("paper_id")
-    if paper_id and source_uri and not skip_auto_relate:
-        from ..jobs import submit_job
-
-        submit_job(conn, paper_id, "auto_relate", {"paper_id": paper_id})
+    if paper_id and source_uri and not skip_links:
+        submit_job(conn, paper_id, LINKS_JOB, {"paper_id": paper_id})
     return json.dumps(result)
 
 
@@ -289,40 +289,24 @@ def suggest_relationships_tool(paper_id: int) -> str:
 
 @tool(mcp)
 def scan_relationships(paper_id: int | None = None) -> str:
-    """Scan for embedding-similarity relationships between papers.
+    """Make the links between stored papers again: who cites whom, and each paper's closest papers.
 
-    Compares chunk embeddings and creates 'similar' relationships when cosine
-    similarity exceeds the configured threshold. Submits background jobs.
-    Off by default: the answer is then {"status": "disabled"} with the reason, and nothing is submitted.
+    Queues one background job, which covers all papers whatever paper is given. It replaces every
+    'similar' link and deletes no other. An ingest of a paper's file queues it too.
 
     Args:
-        paper_id: Scan this paper only (1×M). If omitted, scan all papers (N×M).
+        paper_id: The paper to file the job under; default the first one.
     """
     conn = _get_conn()
-    from ..auto_relate import is_enabled
-    from ..jobs import submit_job
-
-    if not is_enabled(conn):
-        reason = "the similarity scan is off: its cutoff is biased; see docs/usage/auto-relationships.md"
-        return json.dumps({"status": "disabled", "reason": reason})
-
-    if paper_id is not None:
-        job_id = submit_job(conn, paper_id, "auto_relate", {"paper_id": paper_id})
-        return json.dumps({"job_id": job_id})
-
-    # Full scan: one job per paper, each comparing only against higher IDs
-    # to avoid redundant pairwise comparisons (#166).
-    papers = conn.execute("SELECT id FROM papers").fetchall()
-    submitted = 0
-    for row in papers:
-        submit_job(
-            conn,
-            row["id"],
-            "auto_relate",
-            {"paper_id": row["id"], "only_compare_higher": True},
-        )
-        submitted += 1
-    return json.dumps({"jobs_submitted": submitted})
+    if paper_id is None:
+        row = conn.execute("SELECT id FROM papers ORDER BY id LIMIT 1").fetchone()
+        missing = "no paper is registered, so there is nothing to link"
+    else:
+        row = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        missing = f"paper {paper_id} is not registered"
+    if row is None:
+        raise NotFoundError(missing)
+    return json.dumps({"job_id": submit_job(conn, row["id"], LINKS_JOB, {"paper_id": row["id"]})})
 
 
 @tool(mcp)

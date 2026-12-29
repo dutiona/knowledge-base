@@ -13,7 +13,7 @@ Part of a [four-layer cognitive architecture](https://dutiona.github.io/papers/m
 - **Map-reduce for long documents** — structured extraction handles documents of any size by splitting into chunks, extracting per-chunk, then merging with entity resolution
 - **Multi-space embeddings** — maintain multiple embedding spaces simultaneously, compare retrieval quality, promote/deprecate spaces without data loss
 - **Dual chunking** — 8K + 32K chunk strategies for fine-grained and broad-context retrieval
-- **Auto-relationship discovery** — similarity-based detection of cross-paper connections (off by default)
+- **Links between papers** — who cites whom, and each paper's closest papers, made by the store itself
 - **Keyword intent extraction** — pre-filter search queries for better precision
 - **Ingestion session tracking** — co-occurrence signals for retrieval ranking
 - **Configurable LLM backend** — use Ollama natively or any OpenAI-compatible endpoint (e.g. LM Studio, vLLM)
@@ -244,17 +244,66 @@ Do this before you rename the store back, which would refuse otherwise.
 
 Every KB process that writes a database holds one exclusive advisory lock on `<database>.store-lock`, beside the
 database (memory-engine's ADR-0020 §8): `knowledge-base`, stdio or `--http`, for its whole life, and every writing
-`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `rebase-paths`, `correct-papers`, `re-embed`, `rebind`,
-`migrate`, `redact --rewrite`) for its run. A second taker refuses before it reads the database, naming the holder (its
-role, PID and start time, which the holder writes into the lock file) and the lock file: a server exits 78, a command
-exits 1 with its JSON error. A process releases the lock only after its background job worker has
-stopped. The read-only commands (`status`, `schema`, `migrate --check`, `redact` without `--rewrite`) take no lock and
-run beside a server. Every command but `ingest`, `ingest-url` and `migrate` exits 1 on a missing database, or one that is
-not at this build's schema, and leaves it as it was.
+`knowledge-base-ingest` command (`ingest`, `reingest`, `ingest-url`, `remove`, `rebase-paths`, `correct-papers`,
+`link-papers`, `names add`, `names remove`, `re-embed`, `rebind`, `migrate`, `redact --rewrite`) for its run. A second
+taker refuses before it reads the database, naming the holder (its role, PID and start time, which the holder writes
+into the lock file) and the lock file: a server exits 78, a command exits 1 with its JSON error. A process releases the
+lock only after its background job worker has stopped. The read-only commands (`status`, `schema`, `migrate --check`,
+`redact` without `--rewrite`, `names list` and `names … --dry-run`) take no lock and run beside a server. Every command
+but `ingest`, `ingest-url` and `migrate` exits 1 on a missing database, or one that is not at this build's schema, and
+leaves it as it was.
 
 The kernel releases the lock when its holder exits, however it exits, so a killed server leaves nothing to clean up.
 Never delete the lock file: deleting a held one lets a second writer in. The lock holds between processes of one host,
 containers sharing the database's volume included, never across hosts or on a network filesystem.
+
+**Upgrading to schema v9** (#684, the names whose signs count in the keyword search): stop the unit and run
+`knowledge-base-ingest migrate` once; it backs the database up first, adds the table `search_names`, which
+holds `C++`, `C#` and `F#`, and the view `chunks_named`, and rebuilds the keyword index: `C++` then no longer finds what only
+holds a `C` ([names with signs](docs/usage/searching.md#names-with-signs)). Until then the server exits 78 naming that command. No passage, chunk id or
+vector changes.
+
+The triggers of `chunks` now call a function that only knowledge-base gives SQLite. So the plain `sqlite3` shell still
+counts and ranks matches, reads `chunks`, and runs `PRAGMA integrity_check`, `.dump`, `VACUUM` and the block below. It can
+no longer write a passage, rebuild the index or read text through `chunks_fts` and `chunks_named`: `no such function:
+spelled`.
+
+A build on schema v8 refuses the store from then on. To roll back, stop the unit, run this on the database with
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file. It drops the list of names: print it first
+(`knowledge-base-ingest names list`), since a new upgrade starts again from `C++`, `C#` and `F#`.
+
+```sql
+BEGIN IMMEDIATE;
+INSERT INTO config SELECT key, value FROM config WHERE key = 'schema_version' AND value <> '9';
+DROP TRIGGER chunks_ai;
+DROP TRIGGER chunks_ad;
+DROP TRIGGER chunks_au;
+DROP TABLE chunks_fts;
+DROP VIEW chunks_named;
+DROP TABLE search_names;
+CREATE VIRTUAL TABLE chunks_fts USING fts5(
+  content,
+  content='chunks',
+  content_rowid='id',
+  tokenize='porter unicode61'
+);
+CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+  INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;
+CREATE TRIGGER chunks_au AFTER UPDATE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+  INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content);
+END;
+INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild');
+UPDATE config SET value = '8' WHERE key = 'schema_version' AND value = '9';
+COMMIT;
+```
+
+`UNIQUE constraint failed: config.key` means that the store is not at the schema version the block is for, and nothing has
+changed: to go back several versions, run the blocks newest first.
 
 **Upgrading to schema v8** (#677, a document's revisions): stop the unit and run `knowledge-base-ingest migrate` once; it
 backs the database up first. It gives each document a current revision, adds the table `documents` and the view
@@ -278,6 +327,7 @@ A build on schema v7 refuses the store from then on. To roll back, stop the unit
 
 ```sql
 BEGIN IMMEDIATE;
+INSERT INTO config SELECT key, value FROM config WHERE key = 'schema_version' AND value <> '8';
 DROP VIEW passages;
 DROP VIEW all_passages;
 DROP TRIGGER chunk_occurrences_document_insert;
@@ -326,11 +376,12 @@ several documents still names only the first: ingest the others again to
 [record them](docs/usage/ingesting-documents.md#passages-shared-by-documents).
 
 To roll back, stop the unit, run this on the database with `sqlite3 -bail <knowledge.db>` (without `-bail`, the shell goes
-on after an error and commits the rest), then start the previous build on the same file (from schema v8, run the v8
-statements above first; for a build on v5, also run the v6 statement below):
+on after an error and commits the rest), then start the previous build on the same file (from a later schema, run the
+statements of each later version first, newest first; for a build on v5, also run the v6 statement below):
 
 ```sql
 BEGIN IMMEDIATE;
+INSERT INTO config SELECT key, value FROM config WHERE key = 'schema_version' AND value <> '7';
 DROP VIEW passages;
 ALTER TABLE chunks ADD COLUMN source_type TEXT NOT NULL DEFAULT 'note'
   CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'));
@@ -501,7 +552,7 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | `search_index`       | Hybrid search (FTS5 + vector + stage-2 reranking), returns ranked chunks       |
 | `judge_query`        | Record the user's one-word verdict on a search                                 |
 | `status`             | Database statistics (chunks, papers, methods, datasets, metrics, embed config) |
-| `scan_relationships` | Discover relationships across papers via embedding similarity                  |
+| `scan_relationships` | Make the links between papers again: citations and closest papers               |
 | `co_occurrence`      | Find papers that co-occur in ingestion sessions                                |
 
 ### Papers (9)
@@ -594,7 +645,8 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
 - `documents` — each document's current revision (schema v8)
 - `chunk_occurrences` — the documents that hold each passage, where and in which revision (schema v7); the view `passages`
   joins the two for the current revisions, and `all_passages` for every revision
-- `chunks_fts` — FTS5 full-text index (auto-synced via triggers)
+- `chunks_fts` — FTS5 full-text index (auto-synced via triggers), which reads the names of `search_names` as words
+- `search_names` — the names whose signs count in the keyword search (schema v9)
 - `chunks_vec` — sqlite-vec vector index
 - `papers` / `papers_fts` — paper metadata with full-text search
 - `relationships` — inter-paper relationships
@@ -648,7 +700,7 @@ database and checked at every start (see [Configuration](#configuration)).
 | `llm_provider`   | `ollama`      | LLM provider: `ollama` (native API) or `openai_compat` (OpenAI-compatible) |
 | `llm_model`      | `qwen3.5:27b` | Model name passed to the provider                                          |
 | `llm_base_url`   | _(unset)_     | Base URL for `openai_compat` provider (e.g. `http://192.168.1.41:1234`)    |
-| `schema_version` | `8`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
+| `schema_version` | `9`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
 
 ## Limitations
 

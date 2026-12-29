@@ -11,7 +11,6 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from knowledge_base.auto_relate import _get_paper_embeddings, auto_relate
 from knowledge_base.conclusions import get_conclusions, record_conclusion
 from knowledge_base.db import (
     co_occurrence_pairs,
@@ -519,16 +518,6 @@ def test_status_counts_what_documents_say_now_and_every_stored_text(store):
     assert [(r["source_uri"], r["chunks"]) for r in stats["recent_ingestions"]] == [(PAGE, 1)]
 
 
-def test_a_papers_current_text_is_compared(store):
-    for uri, text in (("/a.pdf", SHARED), ("/b.pdf", OWN)):
-        ingest_text(store, text, source_uri=uri, source_type="pdf")
-    paper = register_paper(store, "A", source_uri="/a.pdf")["paper_id"]
-    add_revision(store, "/a.pdf", LATER, source_type="pdf")
-
-    (row,) = _get_paper_embeddings(store, paper)
-    assert row["chunk_id"] == _ids(store, "/a.pdf")[LATER]
-
-
 def test_two_names_that_become_one_keep_the_survivors_revisions(store, tmp_path):
     """The absorbed name's revisions go below the survivor's, in their order; its figures join the survivor's head."""
     old, old_uri = _file(tmp_path, "old.md", SHARED)
@@ -931,18 +920,3 @@ def test_a_shared_passage_counts_once(store, tmp_path, capsys):
         assert created["total_chunks"] == 1
         assert backfill_space(store, strategy)["chunks_processed"] == 1
         promote_space(store, strategy)
-
-
-@pytest.mark.usefixtures("by_paragraph")
-def test_papers_sharing_one_footer_are_still_compared(store):
-    """Two papers are compared on the passages they do not share, and a pair with nothing else is skipped."""
-    papers = []
-    for uri, own in (("/a.pdf", "text of a"), ("/b.pdf", "text of b"), ("/copy.pdf", None)):
-        text = "\n\n".join(["the publisher's footer", *([own] if own else [])])
-        ingest_text(store, text, source_uri=uri, source_type="pdf")
-        papers.append(register_paper(store, uri, source_uri=uri)["paper_id"])
-    store.execute("INSERT INTO config (key, value) VALUES ('auto_relate_enabled', 'true')")
-
-    assert auto_relate(store, papers[0]) == {"relationships_created": 1, "papers_compared": 1, "papers_skipped": 1}
-    evidence = store.execute("SELECT evidence_chunk_id FROM relationships").fetchone()[0]
-    assert _holders(store, "text of a") and evidence == _ids(store, "/a.pdf")["text of a"]

@@ -23,9 +23,9 @@ Questions the corpus cannot answer, kept unscored: 12.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fts | 0.500 | 0.583 | 0.667 | 0.500 | 0.583 | 0.667 | 0.578 | 0.337 |
+| fts | 0.500 | 0.583 | 0.708 | 0.500 | 0.583 | 0.708 | 0.572 | 0.339 |
 | vec | 0.542 | 0.667 | 0.792 | 0.542 | 0.667 | 0.792 | 0.579 | 0.466 |
-| hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.618 | 0.393 |
+| hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.611 | 0.393 |
 
 Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
@@ -35,9 +35,9 @@ Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fts | 0.250 | 0.298 | 0.345 | 0.363 | 0.423 | 0.470 | 0.269 | 0.384 |
+| fts | 0.250 | 0.298 | 0.345 | 0.363 | 0.423 | 0.476 | 0.269 | 0.384 |
 | vec | 0.298 | 0.345 | 0.440 | 0.399 | 0.482 | 0.560 | 0.330 | 0.368 |
-| hybrid | 0.310 | 0.357 | 0.429 | 0.417 | 0.494 | 0.565 | 0.343 | 0.406 |
+| hybrid | 0.310 | 0.357 | 0.429 | 0.417 | 0.494 | 0.560 | 0.343 | 0.412 |
 
 Answers in the first 20 of the keyword or the vector leg: 41 of 84.
 

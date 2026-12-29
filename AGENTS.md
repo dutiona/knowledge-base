@@ -68,10 +68,12 @@ src/knowledge_base/
   page_text.py     # Another reader's text for a PDF's damaged pages (the page file)
   redact.py        # Secret redaction (memory-engine's rules); redact_assignment.py: its password rule; redact_store.py: the redact command
   search.py        # Hybrid search (FTS5 + sqlite-vec + RRF)
+  search_names.py  # The names whose signs count in the keyword search (C++ is not C)
   query_log.py     # Every search_index call, and the user's verdict on it
   extraction.py    # LLM-powered structured extraction (map-reduce)
   vision.py        # Vision-based figure extraction from PDFs
   papers.py        # Paper CRUD, relationships, BibTeX export
+  links.py         # Links between stored papers: citations in their text, closest papers by their vectors
   conclusions.py   # Evidence-chained conclusions with supersession
   embed_swap.py    # Atomic embedding model swap
   embeddings.py    # Embedding providers (openai_compat, ollama, onnx)

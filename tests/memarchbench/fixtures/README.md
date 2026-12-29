@@ -128,14 +128,16 @@ set to the floors of #716.
 3. **Graded to the end of the pool.** The same two readers, blind, each passage as if alone, the lower grade standing.
    The pool was made again with each round's grades, since an answer brings its neighbours in, until it held no ungraded
    passage: 12 rounds, then, for three questions that kept bringing one neighbour a round in papers that are on their
-   subject from end to end, the rest of the document at once. In all 3,138 passages were graded. The two
-   readers gave the same grade 4,035 times of 4,480, were one grade apart 442 times and two apart 3 times.
+   subject from end to end, the rest of the document at once. In all 3,146 passages were graded. The two
+   readers gave the same grade 4,051 times of 4,496, were one grade apart 442 times and two apart 3 times. When names
+   with signs entered the keyword search (#684), the pools of two questions gained 8 passages; they are among these,
+   and both readers graded them 0.
 4. **What stayed.** A question stays when each passage it was written from is a full answer to its own part for both
    readers. 8 did not and were replaced by the next draw of their kind and folder: 5 of the 8 `section_words` queries,
    since a few key words seldom make a passage a full answer; one `same_subject`, one `table_or_footnote`, and one French
    `paraphrase` that could not be worded without a rare word of its passage. The 8 `unanswerable` ones had every passage
    graded 0 over three wordings.
-5. **Every grade is written**, a 0 too: 223 full answers, 583 partial ones and 3,338 grades of 0. A line is the only
+5. **Every grade is written**, a 0 too: 223 full answers, 583 partial ones and 3,354 grades of 0. A line is the only
    record that a passage was read, which `carry` relies on. The first 48 questions received the 811 grades of 0 that
    their readers had given; 344 passages of their pools were never graded and have no line.
 6. **Spans.** Of the 223 full answers, 166 have a span, by the method above: 4 had no stretch of 600 characters that
