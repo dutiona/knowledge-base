@@ -190,10 +190,11 @@ def test_a_last_heading_is_kept():
     assert [chunk for chunk, _ in _chunk_by_section("## A\nText.\n\n## Last\n")] == ["## A\nText.", "## Last"]
 
 
+@pytest.mark.parametrize("title", ["Table 1: Results", "TABLE I\n\nRESULTS"], ids=["one", "two paragraphs"])
 @pytest.mark.parametrize("above", [True, False], ids=["above", "below"])
-def test_a_table_keeps_its_title(above):
+def test_a_table_keeps_its_title(above, title):
     """A long section is cut between paragraphs, but never between a table and its title (#767)."""
-    prose, title = "Some text. " * 80, "Table 1: Results"
+    prose = "Some text. " * 80
     table = "|A|B|\n|---|---|\n" + "|x|1|\n" * 20 + "|x|2|"
     pair = f"{title} \n\n\n{table}" if above else f"{table}\n\n\n{title}"
     offset = len(f"## A\n{prose}\n\n")

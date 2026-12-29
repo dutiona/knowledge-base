@@ -38,14 +38,52 @@ def test_every_piece_of_a_long_table_begins_with_its_header():
     assert _once_each(pieces, rows)
 
 
-def test_a_title_stays_in_the_first_piece_and_the_text_below_gets_no_header():
+@pytest.mark.parametrize("title", ["Table 2: Values", "TABLE II\n\nVALUES", "(b) Word2Vec"])
+@pytest.mark.parametrize("before", ["", "## Results\n"], ids=["", "under a heading"])
+def test_every_piece_of_a_table_has_its_title_and_the_text_below_has_neither(before, title):
     rows = _rows(20)
-    pieces = _cut(f"Table 2: Values\n\n{HEAD}{rows}\nThe text below. " + "word " * 60)
-    assert pieces[0].startswith("Table 2: Values\n\n" + HEAD)
-    assert sum("Table 2" in piece for piece in pieces) == 1
+    pieces = _cut(f"{before}{title}\n\n{HEAD}{rows}\nThe text below. " + "word " * 60)
+    assert pieces[0].startswith(f"{before}{title}\n\n{HEAD}")
     assert _once_each(pieces, rows)
-    assert all("| row" in piece for piece in pieces if HEAD in piece)
-    assert "| row" not in pieces[-1]
+    assert all(piece.startswith(f"{title}\n\n{HEAD}| row") for piece in pieces[1:] if "| row" in piece)
+    assert title not in pieces[-1] and "| row" not in pieces[-1]
+
+
+@pytest.mark.parametrize("before", ["", "## Results\n", "## A\n\n### B\n"], ids=["", "a heading", "two"])
+def test_a_title_below_its_table_stands_above_each_piece(before):
+    rows, title = _rows(20), "Table 2: Values"
+    pieces = _cut(f"{before}{HEAD}{rows}\n{title}")
+    assert len(pieces) > 2 and _once_each(pieces, rows)
+    assert pieces[0].startswith(f"{title}\n\n{before}{HEAD}| row")
+    assert all(piece.startswith(f"{title}\n\n{HEAD}| row") for piece in pieces[1:])
+
+
+def test_a_heading_too_long_for_one_piece_with_the_title_and_a_row_is_cut_as_text():
+    rows = _rows(20)
+    assert _once_each(_cut(f"## {'w' * 160}\n{HEAD}{rows}\nTable 2: Values"), rows)
+
+
+def test_a_title_too_long_to_repeat_leaves_the_header_alone():
+    """Title and header take at most a quarter of the limit together."""
+    rows, title = _rows(30), "Table 2: Values" + " of the long table" * 2
+    pieces = _cut(f"{title}\n\n{HEAD}{rows}")
+    assert sum(title in piece for piece in pieces) == 1
+    assert all(piece.startswith(HEAD + "| row") for piece in pieces[1:])
+
+
+def test_a_row_that_fits_beside_the_header_alone_keeps_the_header():
+    title = "Table 2: V"
+    long = "| long | " + "x" * (LIMIT - len(HEAD) - len("| long |  |\n")) + " |\n"
+    pieces = _cut(f"{title}\n\n{HEAD}{_rows(6)}{long}{_rows(6, first=50)}")
+    assert HEAD + long in pieces
+    assert sum(title in piece for piece in pieces) == 1
+
+
+def test_the_line_before_a_table_is_repeated_only_when_it_is_its_title():
+    rows = _rows(20)
+    pieces = _cut(f"The text goes on here, and ends.\n\n{HEAD}{rows}")
+    assert sum("goes on" in piece for piece in pieces) == 1
+    assert all(piece.startswith(HEAD) for piece in pieces[1:])
 
 
 def test_each_piece_has_the_header_of_its_own_table():
