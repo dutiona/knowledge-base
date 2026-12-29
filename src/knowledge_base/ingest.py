@@ -852,11 +852,15 @@ def _store_document(
     return stored
 
 
-def no_text_warning(conn: sqlite3.Connection, source_uri: str, source: str, hint: str = "") -> str:
-    """Why *source*, a file or a page, had no text to store, and that its earlier text stays, if any (#845)."""
-    held = "SELECT 1 FROM passages WHERE source_uri = ? AND source_type <> 'figure'"
-    stays = conn.execute(held, (source_uri,)).fetchone() is not None
-    return f"no text was found in this {source}.{hint}{' The text stored from it earlier stays.' if stays else ''}"
+def _has_text(texts: Iterable[str]) -> bool:
+    """Whether *texts* hold a letter or a digit outside the names of images, all that some PDFs of pictures give."""
+    return any(any(map(str.isalnum, _IMAGE_REF_RE.sub(r"\1", text))) for text in texts)
+
+
+def holds_text(conn: sqlite3.Connection, source_uri: str) -> bool:
+    """Whether the current revision of *source_uri* has text, its figures aside."""
+    held = "SELECT content FROM passages WHERE source_uri = ? AND source_type <> 'figure'"
+    return _has_text(row["content"] for row in conn.execute(held, (source_uri,)))
 
 
 def ingest_file(
@@ -870,8 +874,8 @@ def ingest_file(
     *source_type* is the extension's unless given. A passage already stored is not stored again, and a file whose text
     changed becomes the document's next revision: what it no longer has is kept as history, which
     :func:`reingest_file` drops. When every passage was skipped, ``duplicate_of_paper_id`` names
-    the other paper registered with the same bytes, if there is one. A file without text stores nothing, and its
-    ``warning`` says so.
+    the other paper registered with the same bytes, if there is one. A file without text never takes the place of
+    stored text, and its ``warning`` says so.
 
     Returns ``file``, the document's name (``documents.document_name``, which may refuse the file), ``chunks_added`` and
     ``chunks_skipped``, with ``revision`` and ``chunks_superseded`` when it holds text, and for a PDF ``passages`` and
@@ -888,6 +892,10 @@ def ingest_file(
     source_type = _file_source_type(path, source_type)
 
     items, strategy, notes = _file_chunks(conn, path, source_type, source_uri=name)
+    textless = not _has_text(text for _index, text, _hash, _metadata in items)
+    stays = textless and holds_text(conn, name)
+    if stays:  # images alone would hide the text from every search
+        items = []
     stored = _store_document(
         conn,
         items,
@@ -902,10 +910,11 @@ def ingest_file(
     if source_type == "pdf":
         result |= _damage(stored.held.values()) | _uncertain_pages(items)
     result |= notes.answer()
-    if not items:
-        scan = " A PDF without text is usually a scan, pictures of its pages." if source_type == "pdf" else ""
+    if textless:
         result["warning"] = (
-            f"nothing was stored: {no_text_warning(conn, name, 'file', scan)}"
+            f"{'only its images were stored' if items else 'nothing was stored'}: no text was found in this file."
+            f"{' A PDF without text is usually a scan, pictures of its pages.' if source_type == 'pdf' else ''}"
+            f"{' The text stored from it earlier stays.' if stays else ''}"
             " Running this again on the same file gives the same answer."
         )
 
@@ -1003,7 +1012,11 @@ def reingest_file(
 
     try:
         items, strategy, notes = _file_chunks(conn, path, source_type, resplit=True, source_uri=source_uri)
-        if not items:  # an emptied file, or one a parser reads as empty, is no wish to delete the document
+        keep_repairs = partial(_keep_repairs, conn, source_uri, path, notes.chosen)  # whatever type is asked for now
+        keep_repairs()  # first: it says what to do about it
+        texts = [text for _index, text, _hash, _metadata in items]
+        # An emptied file, or one a parser reads as empty or as images alone, is no wish to delete the document.
+        if not items or (not _has_text(texts) and holds_text(conn, source_uri)):
             counts = _damage([]) if source_type == "pdf" else {}
             return {"file": source_uri, "chunks_deleted": 0, "chunks_added": 0, **counts, **notes.answer()} | {
                 "warning": "nothing was changed: no text was found in this file, so what was stored from it earlier "
@@ -1017,7 +1030,7 @@ def reingest_file(
             source_type=source_type,
             chunk_strategy=strategy,
             session_id=session_id,
-            keep_repairs=partial(_keep_repairs, conn, source_uri, path, notes.chosen),  # whatever type is asked for now
+            keep_repairs=keep_repairs,
         )
         rows = conn.execute("SELECT id, source_type FROM all_passages WHERE source_uri = ?", (source_uri,)).fetchall()
         kept = {r["id"] for r in rows if keep_figures and r["source_type"] == "figure"} | document.keys()

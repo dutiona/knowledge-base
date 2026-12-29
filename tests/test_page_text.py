@@ -427,6 +427,9 @@ def test_an_ingest_that_would_undo_a_repair_is_refused(kb_conn, tmp_path, again,
         again(kb_conn, pdf)
     with _parsed(_PAGES), pytest.raises(PageTextError, match="page 2"):
         again(kb_conn, pdf, source_type="markdown")  # the stored document decides, not the type asked for
+    pdf.write_bytes(b"")
+    with pytest.raises(PageTextError, match="page 2"):
+        again(kb_conn, pdf, source_type="markdown")  # nor whether it gives any text
 
     assert _hashes(kb_conn) == before and _used_pages(kb_conn) == {2}
     assert [file.name for file in figures.iterdir()] == ["earlier.png"]

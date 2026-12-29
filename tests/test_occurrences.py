@@ -368,6 +368,28 @@ def test_a_reingest_of_a_file_that_comes_back_empty_changes_nothing(store, tmp_p
 
 
 @pytest.mark.parametrize("again", [ingest_file, reingest_file])
+def test_a_pdf_that_comes_back_as_images_alone_keeps_its_text(store, tmp_path, again):
+    path, uri = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, SHARED)]):
+        ingest_file(store, path)
+    before = _ids(store, uri)
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, "![](paper.pdf-0001-01.png)"), (2, " ")]):
+        result = again(store, path)
+    assert "no text was found in this file" in result["warning"] and "earlier stays" in result["warning"]
+    assert _ids(store, uri) == before
+
+
+def test_a_new_pdf_of_images_alone_stores_them_and_says_that_it_has_no_text(store, tmp_path):
+    """Its figures can still be described, from the images that its passages name."""
+    path, _ = _file(tmp_path, "photos.pdf", "%PDF-1.4 fake")
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, "![](photos.pdf-0001-01.png)")]):
+        result = ingest_file(store, path)
+        assert result["chunks_added"] == 1
+        assert result["warning"] == f"only its images were stored: no text was found in this file. {_SCAN} {_SAME}"
+        assert ingest_file(store, path)["warning"] == result["warning"]
+
+
+@pytest.mark.parametrize("again", [ingest_file, reingest_file])
 def test_a_pdf_that_comes_back_empty_keeps_its_extracted_images(store, tmp_path, again):
     path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
 
