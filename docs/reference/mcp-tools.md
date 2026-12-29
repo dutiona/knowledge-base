@@ -53,7 +53,7 @@ Ingest a file or directory into the research index.
 { "file": "/path/to/file.pdf", "chunks_added": 12, "chunks_skipped": 0, "passages": 12, "damaged_passages": 1 }
 ```
 
-`passages` and `damaged_passages` are there for a PDF only: see
+`passages` and `damaged_passages` are there for a PDF only, and `pages_uncertain` when it is not 0: see
 [Damaged PDF Text](../usage/ingesting-documents.md#damaged-pdf-text). A PDF with a page file beside it also returns
 `page_text`, what became of the file's pages: see
 [A Page File](../usage/ingesting-documents.md#a-page-file). A PDF with a page that breaks the parser's limits also

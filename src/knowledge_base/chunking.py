@@ -104,12 +104,17 @@ def sanitize_image_refs(text: str, image_dir: Path | None = None) -> str:
 
 
 def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    return [chunk for _, chunk in _windows(text, size, overlap)]
+
+
+def _windows(text: str, size: int, overlap: int) -> list[tuple[int, str]]:
+    """The fixed-size chunks of *text*, each with its place in it."""
     if size <= 0:
         size = CHUNK_SIZE
     if overlap >= size:
         overlap = 0
     if len(text) <= size:
-        return [text] if text.strip() else []
+        return [(0, text)] if text.strip() else []
     # A cut inside a link leaves a fragment that is no longer one, which redaction then reads as text (#592).
     links = link_extents(text)
     starts = [s for s, _ in links]
@@ -128,7 +133,7 @@ def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) 
             end = cut[0] if cut[0] > start else min(cut[1], start + 4 * size)
         chunk = text[start:end]
         if chunk.strip():
-            chunks.append(chunk)
+            chunks.append((start, chunk))
         if end >= len(text):
             break
         nxt = end - overlap
@@ -333,6 +338,20 @@ def _join_table_titles(
     return joined
 
 
+def _place(segment: str, text: str, at: int) -> tuple[int, int] | None:
+    """Where *segment* begins and ends in *text*, from *at* on, or None when it is not there.
+
+    Its paragraphs may stand further apart in *text*: a table kept with its title does not keep the blank lines.
+    """
+    begin = -1
+    for paragraph in filter(None, map(str.strip, re.split(r"\n\s*\n", segment))):
+        found = text.find(paragraph, at)
+        if found < 0:
+            return None
+        begin, at = found if begin < 0 else begin, found + len(paragraph)
+    return begin, at
+
+
 def _only_headings(text: str) -> bool:
     """Whether every line of *text* that is not blank is a heading."""
     return all(_HEADING_RE.match(line) for line in text.splitlines() if line.strip())
@@ -344,10 +363,12 @@ def chunk_markdown(
     overlap: int = CHUNK_OVERLAP,
     page_map: dict[int, int] | None = None,
     image_dir: Path | None = None,
+    unplaced: set[int] | None = None,
 ) -> list[tuple[str, list[int]]]:
     """Split markdown into chunks respecting structure boundaries.
 
-    Returns list of (chunk_text, page_numbers).
+    Returns list of (chunk_text, page_numbers). A chunk whose own place in the text is not known has the pages of its
+    whole section, and its position in the list is added to *unplaced*.
     """
     if not text.strip():
         return []
@@ -435,28 +456,34 @@ def chunk_markdown(
         body_lines = lines[1:] if heading_line else lines
         if not any(line.strip() for line in body_lines):  # a paragraph set as a heading is the text
             heading_line, body_lines = opening, lines
-        sec_pages = pages_for_range(start, sec_offset + len(section_text), pm)
+        body_at = 0 if body_lines is lines else len(lines[0]) + 1  # where the next segment begins, at the earliest
 
         # Walk lines in order, alternating between prose and table segments
         segments = _join_table_titles(_split_prose_table_segments(body_lines), max_chunk_size // 4, running)
 
-        heading_emitted = False
         for seg_type, seg_text in segments:
+            if not seg_text.strip():
+                continue
+            place = _place(seg_text, section_text, body_at)
+            begin, body_at = place or (0, body_at)
             if seg_type == "table":
-                table_text = f"{heading_line}\n{seg_text}" if heading_line and not heading_emitted else seg_text
-                heading_emitted = True
-                sanitized = sanitize_image_refs(table_text.strip(), image_dir)
-                result.append((sanitized, sec_pages))
+                pieces = [(seg_text, begin, body_at)]
             else:
-                if not seg_text.strip():
-                    continue
-                sub_chunks = chunk_text(seg_text, max_chunk_size, overlap)
-                for i_sc, sc in enumerate(sub_chunks):
-                    if i_sc == 0 and heading_line and not heading_emitted:
-                        sc = f"{heading_line}\n{sc}"
-                        heading_emitted = True
-                    sanitized = sanitize_image_refs(sc.strip(), image_dir)
-                    result.append((sanitized, sec_pages))
+                begin -= len(seg_text) - len(seg_text.lstrip())
+                pieces = [
+                    (piece, begin + at + len(piece) - len(piece.lstrip()), begin + at + len(piece.rstrip()))
+                    for at, piece in _windows(seg_text, max_chunk_size, overlap)
+                ]
+            for piece, piece_from, piece_to in pieces:
+                if place is None:  # never seen, but no reason to refuse a paper: the section's pages, and counted
+                    piece_from, piece_to = 0, len(section_text)
+                    if unplaced is not None:
+                        unplaced.add(len(result))
+                piece_from += sec_offset
+                if heading_line:
+                    piece, piece_from, heading_line = f"{heading_line}\n{piece}", start, ""
+                pages = pages_for_range(piece_from, sec_offset + piece_to, pm)
+                result.append((sanitize_image_refs(piece.strip(), image_dir), pages))
 
     # Flush remaining buffer
     _flush_buffer()

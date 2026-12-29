@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -538,3 +539,82 @@ def test_a_bad_page_file_fails_its_pdf_alone_and_no_page_file_is_a_document(kb_c
     assert [Path(result["file"]).parent.name for result in results] == ["a", "b"]
     assert "pdf_sha256" in results[0]["error"] and results[0]["chunks_added"] == 0
     assert results[1]["page_text"]["used"] == [2]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("read", [ingest_file, reingest_file])
+def test_a_passage_that_cannot_be_placed_names_its_sections_pages_and_is_counted(kb_conn, tmp_path, read):
+    """The paper is stored all the same (#824); an answer without such a passage does not speak of it."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    with _parsed([(1, "## Methods\n\n" + "one two three " * 100), (2, "four five six " * 100)]):
+        assert "pages_uncertain" not in ingest_file(kb_conn, pdf)
+        with patch("knowledge_base.chunking._place", return_value=None):
+            result = read(kb_conn, pdf)
+    rows = [json.loads(row["metadata"]) for row in kb_conn.execute("SELECT metadata FROM passages")]
+    assert result["pages_uncertain"] == len(rows) > 2
+    assert [(row["pages"], row["pages_uncertain"]) for row in rows] == [([1, 2], True)] * len(rows)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_passage_cut_again_for_the_embedder_is_counted_when_it_runs_over_pages(kb_conn, tmp_path):
+    """Its pieces have the pages of the whole; on one page that is their own."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+
+    def halves(_conn, texts, _resplit):
+        return [[text[: len(text) // 2], text[len(text) // 2 :]] for text in texts]
+
+    pages = [
+        (1, "## Methods\n\nOn the first page alone."),
+        (2, "## Results\n\nOn the second"),
+        (3, "and on the third."),
+    ]
+    with _parsed(pages), patch("knowledge_base.ingest._bounded_chunks", halves):
+        result = ingest_file(kb_conn, pdf)
+    rows = [json.loads(r["metadata"]) for r in kb_conn.execute("SELECT metadata FROM passages ORDER BY chunk_index")]
+    assert [(row["pages"], row.get("pages_uncertain")) for row in rows] == [([1], None)] * 2 + [([2, 3], True)] * 2
+    assert result["pages_uncertain"] == 2
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("strategy", ["mechanical", "semantic"])
+@pytest.mark.parametrize("words", [10, 60, 400], ids=["merged", "whole", "cut"])
+def test_no_passage_names_a_page_without_text(kb_conn, tmp_path, strategy, words):
+    """The parser can give a page up and find no text on it (#818): it is no part of the passages around it."""
+    kb_conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', ?)", (strategy,))
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    text = {n: " ".join(f"p{n}w{i:03}" for i in range(words)) for n in (2, 4, 6)}
+    pages = ["", f"## One\n\n{text[2]}", "", f"## Two\n\n{text[4]}", " \n", text[6], ""]
+    with _parsed(list(enumerate(pages, 1))):
+        ingest_file(kb_conn, pdf)
+    rows = kb_conn.execute("SELECT content, metadata FROM passages ORDER BY chunk_index").fetchall()
+    read = [sorted({int(n) for n in re.findall(r"p(\d)w\d{3}", row["content"])}) for row in rows]
+    assert [json.loads(row["metadata"])["pages"] for row in rows] == read
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_page_without_text_still_counts_where_running_lines_are_told(kb_conn, tmp_path):
+    """Two pages of three do not make a label a running header (#819), whether or not the third has text."""
+    table = "|A|B|\n|---|---|\n" + "|x|1|\n" * 10
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    page = "The opening keeps the large grains. " * 40 + f"\n\nMean predictor\n\n{table}"
+    with _parsed([(1, f"## Results\n\n{page}"), (2, page), (3, "")]):
+        ingest_file(kb_conn, pdf)
+    stored = [row["content"] for row in kb_conn.execute("SELECT content FROM passages") if "|x|" in row["content"]]
+    assert stored and all("Mean predictor\n\n|A|B|" in content for content in stored)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_passage_held_once_is_counted_once(kb_conn, tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    twice = [(1, "## Results\n\nOn the first"), (2, "and on the second.")]
+    with (
+        _parsed(twice),
+        patch("knowledge_base.ingest._bounded_chunks", lambda _c, texts, _r: [["same"] * 2] * len(texts)),
+    ):
+        result = ingest_file(kb_conn, pdf)
+    assert (result["passages"], result["pages_uncertain"]) == (1, 1)
