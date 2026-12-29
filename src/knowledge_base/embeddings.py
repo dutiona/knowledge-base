@@ -329,7 +329,10 @@ def split_to_limit(text: str, limit: int, count: Callable[[str], int]) -> list[t
         row_end, header = rows.get(at, (at, ""))
         rest = header + text[at:]
         if header or not pieces:
-            fixed = count(header)  # in every piece from here on: the server's own tokens, and the header
+            # In every piece from here on: the server's own tokens, and the header.
+            fixed = count(header) if header else overhead
+            if header and left <= 2 * limit:  # the parts do not count exactly as the whole: near the end, count it
+                left = count(rest) - fixed
             planned = max(1, math.ceil(left / (limit - fixed)))
             share = math.ceil(left / planned) + fixed
         cut = _fit(rest, share if planned > 1 else limit, count) or _fit(rest, limit, count)

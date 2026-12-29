@@ -82,6 +82,13 @@ def test_the_text_counted_grows_in_line_with_the_table():
     assert len(long) < 5 * len(short)
 
 
+@pytest.mark.parametrize("rows", range(780, 800, 3))
+def test_the_last_pieces_stay_even_when_the_parts_count_more_than_the_whole(rows):
+    """A tokenizer merges characters across a cut, so what is left, told from the pieces, drifts from the truth."""
+    pieces = _cut(HEAD + _rows(rows), count=lambda text: len(text) + 10 if text else 0)
+    assert min(piece.count("| row") for piece in pieces[-3:]) >= 4
+
+
 def test_a_row_that_must_fit_by_its_size_is_not_counted():
     counted: list[str] = []
     split_to_limit(HEAD + _rows(100), LIMIT, lambda text: counted.append(text) or len(text))
