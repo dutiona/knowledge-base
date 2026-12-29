@@ -1,7 +1,10 @@
 """Tests for paper registration, retrieval, relationships, and suggestions."""
 
+import contextlib
 import hashlib
 import json
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -18,6 +21,7 @@ from knowledge_base.papers import (
     get_paper_source_uri,
     get_relationships,
     register_paper,
+    register_papers,
     relocate_paper,
     suggest_relationships,
 )
@@ -871,3 +875,149 @@ def test_every_stale_paper_is_named(registered):
     with pytest.raises(ValidationError) as refused:
         correct_papers(conn, stale)
     assert f"{ids['first']} (title, year); {ids['second']} (title, year)" in str(refused.value)
+
+
+# --- a list of papers to register (#815) ---
+
+
+@pytest.fixture
+def ingested(kb_conn, stub_document_embedder, tmp_path):
+    """Two files that hold a passage and have no paper, one with a paper, and a file never ingested."""
+    files = {}
+    for name in ("first", "second", "owned", "new"):
+        files[name] = tmp_path / f"{name}.md"
+        files[name].write_text(f"What the {name} document says.\n")
+        if name != "new":
+            ingest_file(kb_conn, files[name])
+    register_paper(kb_conn, "Owned", doi="10.1/taken", source_uri=str(files["owned"]))
+    register_paper(kb_conn, "Another", doi="10.1/also-taken")
+    return kb_conn, files
+
+
+def _record(file, **fields) -> dict:
+    sha256 = hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else "0" * 64
+    return {"file": str(file), "sha256": sha256, "title": f"Title of {file.stem}", **fields}
+
+
+def test_a_list_registers_its_papers_and_changes_nothing_else(ingested):
+    conn, files = ingested
+
+    def others() -> list[str]:
+        return [line for line in conn.iterdump() if not line.startswith(('INSERT INTO "paper', 'INSERT INTO "sqlite_'))]
+
+    before = others()
+    full = {
+        "authors": ["Doe, Jane"],
+        "year": 2026,
+        "venue": f"Hall {GITHUB_TOKEN}",
+        "doi": "10.1/x",
+        "bibtex": "@misc{x}",
+    }
+    records = [_record(files["first"], **full, note="a list's own note"), _record(files["second"])]
+
+    assert register_papers(conn, records) == 2
+
+    (first,), (second,) = (get_paper(conn, title_pattern=f"Title of {name}") for name in ("first", "second"))
+    assert [first[k] for k in ("authors", "year", "venue", "doi", "bibtex")] == [
+        ["Doe, Jane"],
+        2026,
+        "Hall [REDACTED:github-pat]",
+        "10.1/x",
+        "@misc{x}",
+    ]
+    assert [second[k] for k in ("authors", "year", "venue", "doi", "bibtex")] == [[], None, None, None, None]
+    for paper, record in zip((first, second), records, strict=True):
+        assert [c["id"] for c in paper["chunks"]] == [paper["abstract_chunk_id"]]
+        (path,) = get_paper_paths(conn, paper["id"])
+        assert (path["path"], path["content_hash"]) == (str(Path(record["file"]).resolve()), record["sha256"])
+    assert others() == before
+    assert not conn.in_transaction
+
+
+def test_two_spellings_of_a_corpus_file_are_one_file(kb_conn, stub_document_embedder, tmp_path, monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_BASE_CORPUS_ROOT", str(tmp_path))
+    file = tmp_path / "a.md"
+    file.write_text("What the document says.\n")
+    ingest_file(kb_conn, file)
+    record = _record(file)
+
+    with pytest.raises(ValidationError, match="twice"):
+        register_papers(kb_conn, [record, {**record, "file": "corpus:/a.md"}])
+    assert register_papers(kb_conn, [{**record, "file": "corpus:/a.md"}]) == 1
+
+
+def _superseded(conn, files) -> dict:
+    """A file whose text is only history: the document's current revision holds nothing."""
+    conn.execute("UPDATE documents SET head = head + 1 WHERE source_uri = ?", (str(files["second"].resolve()),))
+    conn.commit()
+    return _record(files["second"])
+
+
+def _deleted(_conn, files) -> dict:
+    record = _record(files["second"])
+    files["second"].unlink()
+    return record
+
+
+@pytest.mark.parametrize(
+    ("bad", "reason"),
+    [
+        (lambda _c, f: _record(f["new"]), r"run knowledge-base-ingest ingest on them first: .*new\.md$"),
+        (_superseded, r"run knowledge-base-ingest ingest on them first: .*second\.md$"),
+        (lambda _c, f: _record(f["owned"]), r"already: .*owned\.md$"),
+        (lambda _c, f: _record(f["first"]), r"first\.md.*twice"),
+        (_deleted, r"not there: .*second\.md$"),
+        (lambda _c, f: _record(f["second"], sha256="0" * 64), r"sha256 of the list: .*second\.md$"),
+        (lambda _c, f: _record(f["second"], doi="10.1/taken"), r"doi .*: [^;]*second\.md$"),
+        (lambda _c, f: _record(f["second"], doi="10.1/x"), r"doi .*first\.md; .*second\.md$"),
+        (lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "file"}, "entry 2 needs"),
+        (lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "sha256"}, "entry 2 needs"),
+        (lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "title"}, "entry 2 needs"),
+        (lambda _c, f: {**_record(f["second"]), "file": 7}, "entry 2: file"),
+        (lambda _c, f: _record(f["second"], title=" "), r"entry 2: title must be"),
+        (lambda _c, f: _record(f["second"], year="2026"), r"entry 2: year must be"),
+        (lambda _c, f: "second", "entry 2 needs"),
+    ],
+)
+def test_one_bad_entry_registers_nothing(ingested, bad, reason):
+    conn, files = ingested
+    entry = bad(conn, files)
+    before = list(conn.iterdump())
+
+    with pytest.raises(ValidationError, match=reason) as refused:
+        register_papers(conn, [_record(files["first"], doi="10.1/x"), entry])
+
+    assert "Title of" not in str(refused.value) and "10.1/" not in str(refused.value)
+    assert not conn.in_transaction
+    assert list(conn.iterdump()) == before
+
+
+def test_every_faulty_file_is_named(ingested, tmp_path):
+    conn, files = ingested
+    other = tmp_path / "other.md"
+    other.write_text("Never ingested.\n")
+    with pytest.raises(ValidationError, match=r"new\.md.*other\.md"):
+        register_papers(conn, [_record(files["new"]), _record(other)])
+    taken = [_record(files["first"], doi="10.1/taken"), _record(files["second"], doi="10.1/also-taken")]
+    with pytest.raises(ValidationError, match=r"first\.md.*second\.md"):
+        register_papers(conn, taken)
+
+
+def test_a_file_registered_while_the_files_are_read_is_refused(ingested, tmp_path):
+    conn, files = ingested
+
+    def meanwhile(path):
+        with contextlib.closing(get_connection(tmp_path / "test.db")) as another:
+            another.execute(
+                "INSERT INTO paper_paths (paper_id, path) VALUES ((SELECT max(id) FROM papers), ?)", (str(path),)
+            )
+            another.commit()
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    record = _record(files["first"])
+    with (
+        patch("knowledge_base.papers.compute_file_hash", side_effect=meanwhile),
+        pytest.raises(ValidationError, match="already"),
+    ):
+        register_papers(conn, [record])
+    assert get_paper(conn, title_pattern="Title of") == []

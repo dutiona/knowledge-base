@@ -25,6 +25,7 @@ __all__ = [
     "get_paper_source_uri",
     "get_relationships",
     "register_paper",
+    "register_papers",
     "relocate_paper",
     "suggest_relationships",
     "sync_bibtex",
@@ -146,6 +147,37 @@ def relocate_paper(
     return {"paper_id": paper_id, "old_path": old_path, "new_path": new_path}
 
 
+def _insert_paper(conn: sqlite3.Connection, name: str | None, file_hash: str | None, fields: dict) -> dict:
+    """Insert a paper with *fields*, redacted, and the document *name* as its file; commits nothing.
+
+    Its abstract is the document's first current passage, if any. A document that another paper has stays with that
+    one, which ``path_conflict`` then names.
+    """
+    fields = _as_stored(fields)
+    row = conn.execute("SELECT id FROM passages WHERE source_uri = ? ORDER BY chunk_index LIMIT 1", (name,)).fetchone()
+    abstract_chunk_id = row and row["id"]
+    paper_id = conn.execute(
+        "INSERT INTO papers (title, authors, year, venue, doi, bibtex, abstract_chunk_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            fields["title"],
+            json.dumps(fields.get("authors") or []),
+            *(fields.get(field) for field in ("year", "venue", "doi", "bibtex")),
+            abstract_chunk_id,
+        ),
+    ).lastrowid
+    result = {"paper_id": paper_id, "abstract_chunk_id": abstract_chunk_id}
+    if name:
+        owner = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (name,)).fetchone()
+        if owner:
+            result["path_conflict"] = owner["paper_id"]
+        else:
+            conn.execute(
+                "INSERT INTO paper_paths (paper_id, path, content_hash, is_primary) VALUES (?, ?, ?, TRUE)",
+                (paper_id, name, file_hash),
+            )
+    return result
+
+
 def register_paper(
     conn: sqlite3.Connection,
     title: str,
@@ -160,60 +192,26 @@ def register_paper(
 
     Its text is stored redacted; ``source_uri`` is a file's path or the name a result cites, and is stored as that name.
     """
-    title, authors, venue, doi, bibtex = redact_json([title, authors or [], venue, doi, bibtex])
-    authors_json = json.dumps(authors)
-
-    # Canonicalize source_uri before any lookups
+    file_hash = None
     if source_uri:
         source_uri = document_name(conn, source_uri)
-
-    # Link abstract to first chunk from this source_uri if available
-    abstract_chunk_id = None
-    if source_uri:
-        row = conn.execute(
-            "SELECT id FROM passages WHERE source_uri = ? ORDER BY chunk_index LIMIT 1",
-            (source_uri,),
-        ).fetchone()
-        if row:
-            abstract_chunk_id = row["id"]
-
-    cursor = conn.execute(
-        "INSERT INTO papers (title, authors, year, venue, doi, bibtex, abstract_chunk_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (title, authors_json, year, venue, doi, bibtex, abstract_chunk_id),
-    )
-
-    # Populate paper_paths for the new paper
-    path_conflict = None  # hoisted: used after the if-block
-    if source_uri:
-        file_hash = None
         # Hash is best-effort: the paper is still registered when its file is not on this machine or cannot be read
         with contextlib.suppress(OSError, ValidationError):
             file_hash = compute_file_hash(document_path(source_uri))
-
-        # Check if path is already owned by another paper
-        existing_path = conn.execute("SELECT paper_id FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
-        if not existing_path:
-            conn.execute(
-                "INSERT INTO paper_paths (paper_id, path, content_hash, is_primary) VALUES (?, ?, ?, TRUE)",
-                (cursor.lastrowid, source_uri, file_hash),
-            )
-        else:
-            path_conflict = existing_path["paper_id"]
-
+    fields = {"title": title, "authors": authors, "year": year, "venue": venue, "doi": doi, "bibtex": bibtex}
+    result = _insert_paper(conn, source_uri, file_hash, fields)
     conn.commit()
-    result = {"paper_id": cursor.lastrowid, "abstract_chunk_id": abstract_chunk_id}
-    if source_uri and path_conflict is not None:
-        result["path_conflict"] = path_conflict
     return result
 
 
 _CORRECTABLE = ("title", "authors", "year", "venue", "doi", "bibtex")
 
 
-def _check_fields(paper_id: int, fields: dict) -> None:
+def _check_fields(entry: str, fields: dict) -> None:
+    """Refuse a value that a record cannot hold; *entry* names the paper in the message."""
     for name, value in fields.items():
         if name not in _CORRECTABLE:
-            raise ValidationError(f"paper {paper_id}: no field {name!r} to correct, only {', '.join(_CORRECTABLE)}")
+            raise ValidationError(f"{entry}: no field {name!r} to correct, only {', '.join(_CORRECTABLE)}")
         if name == "title":
             valid, rule = isinstance(value, str) and value.strip(), "a string that is not blank"
         elif name == "authors":
@@ -224,7 +222,7 @@ def _check_fields(paper_id: int, fields: dict) -> None:
         else:
             valid, rule = value is None or isinstance(value, str), "a string, or null"
         if not valid:
-            raise ValidationError(f"paper {paper_id}: {name} must be {rule}")
+            raise ValidationError(f"{entry}: {name} must be {rule}")
 
 
 def _as_stored(fields: dict) -> dict:
@@ -242,7 +240,7 @@ def correct_paper(conn: sqlite3.Connection, paper_id: int, **fields: str | list[
     """
     if not fields:
         raise ValidationError(f"paper {paper_id}: no field to correct")
-    _check_fields(paper_id, fields)
+    _check_fields(f"paper {paper_id}", fields)
     values = _as_stored(fields)
     if "authors" in values:
         values["authors"] = json.dumps(values["authors"])
@@ -298,7 +296,7 @@ def correct_papers(conn: sqlite3.Connection, corrections: list[dict]) -> int:
         if not (isinstance(before, dict) and isinstance(after, dict) and after and before.keys() == after.keys()):
             raise ValidationError(f"paper {paper_id}: before and after must name the same fields, one at least")
         for fields in (before, after):  # before too: what replaces a value must be able to give it back
-            _check_fields(paper_id, fields)
+            _check_fields(f"paper {paper_id}", fields)
 
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -312,6 +310,75 @@ def correct_papers(conn: sqlite3.Connection, corrections: list[dict]) -> int:
         conn.rollback()
         raise
     return len(corrections)
+
+
+def register_papers(conn: sqlite3.Connection, records: list[dict]) -> int:
+    """Register a list of papers in one transaction, or none of them (#815); returns how many.
+
+    Each record holds its ``file``, a path or the name a result cites, already ingested; the ``sha256`` of the file's
+    bytes; the ``title``; and any other field of :func:`correct_paper`. Other keys are ignored.
+
+    Raises ``ValidationError``, naming entries by number or by file, when a record is malformed, a file is not there,
+    has other bytes, was not ingested or is a paper's already, or a file or a DOI is not the record's alone.
+    """
+    papers: dict[str, tuple[str, dict]] = {}  # by the document's name: the file as the list gives it, and the fields
+    for number, record in enumerate(records, 1):
+        try:
+            file, _sha256, _title = (record[key] for key in ("file", "sha256", "title"))
+        except (KeyError, TypeError) as e:
+            raise ValidationError(f"entry {number} needs file, sha256 and title") from e
+        if not isinstance(file, str) or not file:
+            raise ValidationError(f"entry {number}: file must be a path or a name that a result cites")
+        fields = {name: record[name] for name in _CORRECTABLE if name in record}
+        _check_fields(f"entry {number}", fields)
+        name = document_name(conn, file)
+        if name in papers:
+            raise ValidationError(f"{file} is in the list twice")
+        papers[name] = (file, fields)
+
+    hashes, absent, changed = {}, [], []
+    for (name, (file, _)), record in zip(papers.items(), records, strict=True):
+        try:
+            hashes[name] = compute_file_hash(document_path(name))
+        except OSError:
+            absent.append(file)
+        else:
+            if hashes[name] != record["sha256"]:
+                changed.append(file)
+    _refuse(absent, "these files are not there")
+    _refuse(changed, "these files do not have the sha256 of the list")
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+
+        def found(query: str, value: str | None) -> bool:
+            return conn.execute(query, (value,)).fetchone() is not None
+
+        files = {name: file for name, (file, _) in papers.items()}
+        unread = [f for name, f in files.items() if not found("SELECT 1 FROM passages WHERE source_uri = ?", name)]
+        _refuse(unread, "these files have no text in the store, run knowledge-base-ingest ingest on them first")
+        owned = [f for name, f in files.items() if found("SELECT 1 FROM paper_paths WHERE path = ?", name)]
+        _refuse(owned, "these files belong to a registered paper already")
+        dois = {name: _as_stored(fields).get("doi") for name, (_, fields) in papers.items()}
+        given = list(dois.values())
+        taken = [
+            files[name]
+            for name, doi in dois.items()
+            if doi is not None and (given.count(doi) > 1 or found("SELECT 1 FROM papers WHERE doi = ?", doi))
+        ]
+        _refuse(taken, "the doi of these files is another paper's, in the store or in the list")
+        for name, (_, fields) in papers.items():
+            _insert_paper(conn, name, hashes[name], fields)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return len(papers)
+
+
+def _refuse(files: list[str], why: str) -> None:
+    if files:
+        raise ValidationError(f"nothing was registered, {why}: {'; '.join(files)}")
 
 
 def get_paper(
