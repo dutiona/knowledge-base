@@ -295,7 +295,8 @@ def _uncut_rows(text: str, limit: int, count: Callable[[str], int]) -> dict[int,
         header = "".join(lines[:2])
         if IMAGE_REF_RE.search(header) or count(header) > limit // 4:
             continue
-        if all(count(header + row) <= limit for row in lines[2:]):
+        # A row whose size proves that it fits is not counted: each count is a request (#839).
+        if all(_most_tokens(header + row) <= limit or count(header + row) <= limit for row in lines[2:]):
             at = start + len(header) + len(lines[2])
             rows[start] = (at, "")
             for row in lines[3:]:
@@ -317,19 +318,20 @@ def split_to_limit(text: str, limit: int, count: Callable[[str], int]) -> list[t
     total = count(text)
     if total <= limit:
         return [(0, text)]
-    if limit <= count(""):
+    overhead = count("")
+    if limit <= overhead:
         raise _nothing_fits(limit)
     rows = _uncut_rows(text, limit, count)
     pieces: list[tuple[int, str]] = []
     at = planned = share = 0
+    left = total - overhead
     while at < len(text):
         row_end, header = rows.get(at, (at, ""))
         rest = header + text[at:]
         if header or not pieces:
             fixed = count(header)  # in every piece from here on: the server's own tokens, and the header
-            content = (count(rest) if header else total) - fixed
-            planned = max(1, math.ceil(content / (limit - fixed)))
-            share = math.ceil(content / planned) + fixed
+            planned = max(1, math.ceil(left / (limit - fixed)))
+            share = math.ceil(left / planned) + fixed
         cut = _fit(rest, share if planned > 1 else limit, count) or _fit(rest, limit, count)
         if not cut:
             raise _nothing_fits(limit)
@@ -341,6 +343,8 @@ def split_to_limit(text: str, limit: int, count: Callable[[str], int]) -> list[t
             fits = (start for start in starts if count(header + text[at:start]) <= limit)
             end = next(fits, row_end if row_end > at else end)
         pieces.append((at, header + text[at:end]))
+        if rows:  # the share is worked out again: what is left is told from each piece, not by counting it all (#839)
+            left -= count(text[at:end]) - overhead
         at, planned = end, planned - 1
     return pieces
 
