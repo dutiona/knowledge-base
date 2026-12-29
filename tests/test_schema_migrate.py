@@ -164,7 +164,7 @@ def test_migrate_aborts_when_db_busy(tmp_path, monkeypatch):  # E (offline guard
     init_schema(conn)
     nxt = m.CURRENT_SCHEMA_VERSION + 1
     monkeypatch.setattr(m, "CURRENT_SCHEMA_VERSION", nxt)
-    monkeypatch.setattr(m, "_MIGRATIONS", {nxt: (lambda c: None, False)})
+    monkeypatch.setattr(m, "_MIGRATIONS", {nxt: lambda c: None})
     conn.execute("PRAGMA busy_timeout=0")  # don't wait on the lock
     holder = sqlite3.connect(db)  # a second "server" holds a write lock
     holder.execute("BEGIN IMMEDIATE")
@@ -190,7 +190,7 @@ def test_failed_migration_restores_backup(tmp_path, monkeypatch):  # AC-4 keysto
 
     current = m.CURRENT_SCHEMA_VERSION
     monkeypatch.setattr(m, "CURRENT_SCHEMA_VERSION", current + 1)
-    monkeypatch.setattr(m, "_MIGRATIONS", {current + 1: (boom, False)})
+    monkeypatch.setattr(m, "_MIGRATIONS", {current + 1: boom})
 
     with pytest.raises(RuntimeError, match="boom"):
         m.migrate(conn, backup_dir=tmp_path / "bk")
@@ -207,6 +207,29 @@ def test_failed_migration_restores_backup(tmp_path, monkeypatch):  # AC-4 keysto
         assert conn2.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         conn2.close()
+
+
+def test_a_store_whose_backup_is_damaged_is_not_migrated(tmp_path, monkeypatch):
+    """The backup is the way back from a failed step, so no step runs on a store that cannot give a sound one."""
+    db = tmp_path / "k.db"
+    conn = get_connection(db)
+    init_schema(conn)
+    conn.execute("INSERT INTO papers (title) VALUES ('A')")
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    conn.execute("INSERT INTO jobs (paper_id, job_type, status) VALUES (1, 'auto_relate', 'no such status')")
+    conn.execute("PRAGMA ignore_check_constraints = OFF")
+    conn.commit()
+    current, ran = m.CURRENT_SCHEMA_VERSION, []
+    monkeypatch.setattr(m, "CURRENT_SCHEMA_VERSION", current + 1)
+    monkeypatch.setattr(m, "_MIGRATIONS", {current + 1: ran.append})
+
+    with pytest.raises(KnowledgeBaseError, match=r"backup failed integrity_check.*CHECK constraint failed in jobs"):
+        m.migrate(conn, backup_dir=tmp_path / "bk")
+
+    conn.close()
+    assert ran == []
+    assert m.peek_schema_version(db) == current
+    assert list((tmp_path / "bk").glob("*.db")) == []  # nothing that passes for a backup
 
 
 # --- peek + report (Phase 3, F7) -----------------------------------------------

@@ -65,11 +65,9 @@ SCHEMA_VERSION_KEY = "schema_version"
 #: In ``config`` while the file may hold the bytes of a secret whose row is gone, until ``redact --rewrite`` purges it.
 PENDING_KEY = "redact_rewrite_pending"
 
-#: Migration type: ``(fn, disable_fk)`` — ``fn(conn)`` performs the DDL for one
-#: version step, ``disable_fk`` toggles ``PRAGMA foreign_keys`` around it (for
-#: table-rebuild migrations). Keyed by the **target** version (the one it
+#: One version step's DDL, run in a transaction with foreign keys on. Keyed by the **target** version (the one it
 #: produces), so `_MIGRATIONS[2]` migrates v1 → v2.
-Migration = tuple[Callable[[sqlite3.Connection], None], bool]
+Migration = Callable[[sqlite3.Connection], None]
 
 #: v2 (#573): the ADR-0015 served artifact and each space's query instruction.
 _V2_SPACE_COLUMNS = (
@@ -294,14 +292,14 @@ def add_v9_search_names(conn: sqlite3.Connection) -> None:
 
 
 _MIGRATIONS: dict[int, Migration] = {
-    2: (add_v2_space_columns, False),
-    3: (add_v3_embed_refusals, False),
-    4: (add_v4_embed_truncations, False),
-    5: (add_v5_folder_summary_truncations, False),
-    6: (add_v6_query_log, False),
-    7: (add_v7_chunk_occurrences, False),
-    8: (add_v8_revisions, False),
-    9: (add_v9_search_names, False),
+    2: add_v2_space_columns,
+    3: add_v3_embed_refusals,
+    4: add_v4_embed_truncations,
+    5: add_v5_folder_summary_truncations,
+    6: add_v6_query_log,
+    7: add_v7_chunk_occurrences,
+    8: add_v8_revisions,
+    9: add_v9_search_names,
 }
 
 
@@ -453,7 +451,7 @@ def migrate(conn: sqlite3.Connection, *, backup_dir: Path | None = None) -> dict
     entry in an explicit transaction (``isolation_level=None`` + ``BEGIN
     IMMEDIATE``: Python's sqlite3 opens none before DDL, so each statement would
     commit alone), stamping the version **inside** the same transaction.
-    On any per-step failure: rollback → re-enable FK → re-raise → close → restore
+    On any per-step failure: rollback → re-raise → close → restore
     the backup → re-raise.
     """
     current = CURRENT_SCHEMA_VERSION
@@ -485,28 +483,15 @@ def migrate(conn: sqlite3.Connection, *, backup_dir: Path | None = None) -> dict
 
     try:
         for target in pending:
-            fn, disable_fk = _MIGRATIONS[target]
-            if disable_fk:
-                conn.execute("PRAGMA foreign_keys=OFF")
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                fn(conn)
-                if disable_fk:
-                    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
-                    if bad:
-                        raise KnowledgeBaseError(f"foreign_key_check failed migrating to v{target}: {bad}")
+                _MIGRATIONS[target](conn)
                 set_schema_version(conn, target)
                 conn.execute("COMMIT")
             except Exception:
-                # Roll back FIRST (so the FK re-enable below is not silently
-                # ignored mid-transaction), then re-enable FK, then propagate.
                 with contextlib.suppress(sqlite3.Error):
                     conn.execute("ROLLBACK")
-                if disable_fk:
-                    conn.execute("PRAGMA foreign_keys=ON")
                 raise
-            if disable_fk:
-                conn.execute("PRAGMA foreign_keys=ON")
             report["applied"].append(target)
     except Exception:
         with contextlib.suppress(sqlite3.Error):
