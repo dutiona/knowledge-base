@@ -198,13 +198,12 @@ answer that sits in a table, and how a question in French finds a French answer.
    questions were corrected by hand: numbers written as riddles became numbers in words, and one word was replaced.
 3. **One question was replaced.** The table passage of q0216 holds its values and not the name of what they
    measure: that name was a line of its own, cut from the table (#819, fixed since for new cuts). Its place was taken
-   by another table of the same paper, whose header row names it. That one question was not written blind: the fact
-   and the question were written after reading the passage, and the check for shared rare words passes.
-4. **Graded to the end of the pool**, by the same two readers, blind, the lower grade standing: 7 rounds, 803 passages.
-   The readers gave the same grade 723 times and were one grade apart 80 times, never two. All 32 stayed: each
-   passage a question was written from is a full answer for both readers. Another 17 passages were read for the
-   first q0216 and are not counted.
-5. **Every grade is written**: 43 full answers, 61 partial ones, 699 grades of 0. 24 of the 43 full answers have a
+   by another table of the same paper, whose header row names it, and the question was written blind like the others.
+4. **Graded to the end of the pool**, by the same two readers, blind, the lower grade standing: 807 passages, in 5
+   rounds, and 2 more for the replaced question. The readers gave the same grade 725 times and were one grade apart
+   82 times, never two. All 32 stayed: each passage a question was written from is a full answer for both readers.
+   Another 40 passages were read for the two earlier wordings of q0216 and are not counted.
+5. **Every grade is written**: 43 full answers, 61 partial ones, 703 grades of 0. 24 of the 43 full answers have a
    span; for a table the row alone seldom answers without its header row, and the second reader said so 10 times.
 
 **What this set can and cannot say.** The table questions ask in plain words what a row says in abbreviations, by the
