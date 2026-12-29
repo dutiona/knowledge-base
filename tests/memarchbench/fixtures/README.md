@@ -63,7 +63,8 @@ papers and no passage. Their passages were graded on 2026-12-26:
 2. **Two graders, blind.** Claude (Sonnet) and a model of another maker (Gemini 4 Hydrogen, medium, through agy) each
    graded the same pool, neither seeing the other's grades. The second received the question and passages of public
    documents, nothing else.
-3. **The lower grade stands.** Grades 1 and 2 are committed; a passage both did not grade is simply not listed. 19
+3. **The lower grade stands.** Grades 1 and 2 were committed then, and the grades of 0 in December 2026 (below); a
+   passage both did not grade is simply not listed. 19
    questions have a grade-2 passage. The 5 others (q0006, q0010, q0018, q0022, q0024) are kept as missed questions: no
    passage of their pool states the answer, so their Coverage is 0 until a passage that does is found and judged.
 
@@ -142,9 +143,9 @@ set to the floors of #716.
 7. **6 questions are in French**, on French passages, all from the one public folder that holds French text.
 
 **What these grades are worth.** On 8 questions, fresh readers were given 200 passages graded 0 and nothing else.
-Neither gave a 2. One gave a 1 to 24 of them and the other to 31; by the rule of the lower grade, 16 would be a 1. So a
-full answer is not missed, and the line between 0 and 1 is soft: about one grade of 0 in twelve could be a partial
-answer. All 72 are `judged_by: model`. The owner was given 20 of them to judge, with passages of every grade and
+Neither gave a 2. One gave a 1 to 24 of them and the other to 31; by the rule of the lower grade, 16 would be a 1. So
+no full answer was found among those 200, and the line between 0 and 1 is soft: about one grade of 0 in twelve could
+be a partial answer. All 72 are `judged_by: model`. The owner was given 20 of them to judge, with passages of every grade and
 without the models' grades.
 
 ## The query vectors
