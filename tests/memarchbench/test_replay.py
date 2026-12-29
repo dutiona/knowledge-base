@@ -40,6 +40,10 @@ def _store(path: Path, documents: list[str]) -> list[str]:
     return hashes
 
 
+def hash_of(conn, chunk_id: int) -> str:
+    return conn.execute("SELECT content_hash FROM chunks WHERE id = ?", (chunk_id,)).fetchone()[0]
+
+
 def _open(path: Path):
     return replay.open_snapshot(path, hashlib.sha256(path.read_bytes()).hexdigest())
 
@@ -151,6 +155,28 @@ def test_a_pool_holds_public_passages_only_and_says_nothing_of_where_they_ranked
     assert {content_hash for content_hash, _text in pooled} == {public, neighbour}
     assert all(len(passage) == 2 for passage in pooled)  # a hash and a text: no document, leg, rank or grade
     assert private not in dict(pooled)
+
+
+def test_a_passage_graded_0_brings_no_neighbours(tmp_path):
+    path = tmp_path / "store.db"
+    conn = get_connection(path)
+    init_schema(conn)
+    uri = f"{FOLDER}/a.pdf"
+    before, named, after = (  # no vector and none of the query's words: only a neighbour's place brings one in
+        hash_of(conn, add_chunk(conn, f"words{i}", source_uri=uri, source_type="pdf", chunk_index=i)) for i in range(3)
+    )
+    conn.commit()
+    conn.close()
+    conn = _open(path)
+
+    def pooled(grade: int) -> set[str]:
+        question = _question(
+            "agent-memory/a.pdf", named, judgments=(golden.Judgment("agent-memory/a.pdf", named, grade),)
+        )
+        return {content_hash for content_hash, _text in replay.pool(conn, question, _vectors(conn, QUERY))}
+
+    assert pooled(1) == {before, named, after}
+    assert pooled(0) == {named}  # else grading a pool to its end would walk through whole documents
 
 
 def test_quotes_finds_a_run_of_eight_words_and_not_of_seven(tmp_path):

@@ -101,14 +101,12 @@ def carry(args: argparse.Namespace) -> None:
             raise SystemExit("carry needs both snapshots to hold the embedder the query vectors were made with")
     if space_query_instruction(require_active_space(old)) != space_query_instruction(require_active_space(new)):
         raise SystemExit("carry needs both snapshots to ask their queries with the same instruction")
-    recorded = {question.id: question for question in questions}
-    pools = (lambda q: replay.pool(new, q, vectors), lambda q: replay.pool(old, recorded[q.id], vectors))
     parts = GOLDEN / "parts.json"
     text, said = carrying.run(
         old,
         new,
         questions,
-        pools,
+        lambda question: replay.pool(new, question, vectors),
         GOLDEN / sha256,
         renamed=dict(pair.split("=", 1) for pair in args.renamed),
         answers=[[Path(path) for path in files] for files in args.grades],

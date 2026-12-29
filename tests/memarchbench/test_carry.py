@@ -49,7 +49,15 @@ def _follow(tmp_path, new_passages: dict[str, list[str]], *judgments: golden.Jud
 def test_an_unchanged_passage_keeps_its_judgment(tmp_path):
     followed = _follow(tmp_path, {DOC: [OLD]}, _full())
     assert followed.questions[0].judgments == (_full(),)
-    assert followed.counts == {"kept": 1, "by span": 0, "whole": 0, "covered": 0, "to grade": 0, "listed": 0}
+    assert followed.counts == {
+        "kept": 1,
+        "by span": 0,
+        "whole": 0,
+        "covered": 0,
+        "to grade": 0,
+        "listed": 0,
+        "zeros dropped": 0,
+    }
 
 
 def test_a_full_answer_follows_its_span_into_the_passage_that_holds_it(tmp_path):
@@ -150,7 +158,7 @@ def test_a_judgment_whose_words_are_all_gone_is_listed_and_stops_the_carry(tmp_p
     assert followed.listed == ["q1: a judgment of agent-memory/a.pdf finds no new passage that holds its words"]
     assert (followed.counts["to grade"], followed.counts["listed"]) == (0, 1)
 
-    text, said = carry.run(old, new, questions, (lambda _q: [], lambda _q: []), tmp_path / "golden")
+    text, said = carry.run(old, new, questions, NO_POOL, tmp_path / "golden")
     assert text is None and "nothing was written" in said[-1]
 
 
@@ -203,7 +211,15 @@ def test_every_judgment_is_kept_carried_to_grade_or_listed(tmp_path):
     judgments = (_full(), golden.Judgment(DOC, hash_of("kept as it is"), 1))
     gone = golden.Judgment("agent-memory/gone.pdf", hash_of("a passage of a paper"), 1)
     followed = carry.follow(old, new, [_question(*judgments, gone)])
-    assert followed.counts == {"kept": 1, "by span": 0, "whole": 0, "covered": 0, "to grade": 1, "listed": 1}
+    assert followed.counts == {
+        "kept": 1,
+        "by span": 0,
+        "whole": 0,
+        "covered": 0,
+        "to grade": 1,
+        "listed": 1,
+        "zeros dropped": 0,
+    }
     assert sum(followed.counts.values()) == 3
 
 
@@ -211,26 +227,98 @@ def test_every_judgment_is_kept_carried_to_grade_or_listed(tmp_path):
 # What goes to the readers, and their answers
 # ---------------------------------------------------------------------------
 
-NO_POOL = (lambda _q: [], lambda _q: [])
+
+def NO_POOL(_question):
+    return []
+
+
 NEW_TEXT = "A passage the new cut made, about the adjoint pair and its filters."
-SEEN = "A passage the recorded pool already held, graded when the set was made."
+SEEN = "A passage the recorded pool already held, graded 0 when the set was made."
+REJECTED = golden.Judgment(DOC, hash_of(SEEN), 0)
 
 
-def _wanted(tmp_path, *judgments, parts: int = 1, category: str = "paraphrase"):
-    """One question whose judged passage was read again, and whose new pool holds one new and one seen passage."""
+def _wanted(tmp_path, *judgments, parts: int = 1, category: str = "paraphrase", rejected: bool = True):
+    """One question whose judged passage was read again, and whose new pool holds one new passage and one that the
+    recorded snapshot held, graded 0 then unless *rejected* is false."""
+    if rejected and category != "unanswerable":
+        judgments = (*judgments, REJECTED)
     read_again = OLD.replace("adjoint", "adjunct")
     new = _store(tmp_path, "new", {DOC: [read_again, NEW_TEXT, SEEN], "private-notes/n.pdf": ["A private note."]})
     old = _store(tmp_path, "old", {DOC: [OLD, SEEN]})
     question = dataclasses.replace(_question(*judgments, parts=parts), category=category)
     followed = carry.follow(old, new, [question])
     pooled = [(hash_of(text), text) for text in (read_again, NEW_TEXT, SEEN, "A private note.")]
-    wanted = carry.wanted(new, followed, lambda _q: pooled, lambda _q: [(hash_of(SEEN), SEEN)])
+    wanted = carry.wanted(new, followed, lambda _q: pooled)
     return followed, wanted, read_again
 
 
-def test_the_readers_get_what_could_not_follow_and_what_is_new_in_the_pool(tmp_path):
+def test_the_readers_get_what_could_not_follow_and_what_has_no_line_in_the_pool(tmp_path):
     _followed, wanted, read_again = _wanted(tmp_path, _full())
-    assert wanted == {"q1": {hash_of(read_again): DOC, hash_of(NEW_TEXT): DOC}}  # not the seen one, not the private one
+    assert wanted == {
+        "q1": {hash_of(read_again): DOC, hash_of(NEW_TEXT): DOC}
+    }  # not the one graded 0, not the private one
+
+
+def test_a_passage_without_a_line_is_asked_for(tmp_path):
+    """The pool of the day is no record of what was graded: only a line is."""
+    _followed, wanted, _read_again = _wanted(tmp_path, _full(), rejected=False)
+    assert hash_of(SEEN) in wanted["q1"]
+
+
+def test_a_0_follows_only_an_unchanged_passage(tmp_path):
+    """A larger passage that holds a 0's text may hold an answer beside it: the 0 is dropped, with no home sought."""
+    rejected = "A passage about something else, graded and rejected."
+    old = _store(tmp_path, "old", {DOC: [OLD, rejected]})
+    zero = golden.Judgment(DOC, hash_of(rejected), 0)
+
+    same = carry.follow(old, _store(tmp_path, "same", {DOC: [OLD, rejected]}), [_question(_full(), zero)])
+    assert zero in same.questions[0].judgments and same.counts["kept"] == 2
+
+    grown = carry.follow(
+        old, _store(tmp_path, "grown", {DOC: [OLD, rejected + " " + ANSWER]}), [_question(_full(), zero)]
+    )
+    assert grown.questions[0].judgments == (_full(),)
+    assert (grown.counts["zeros dropped"], grown.counts["whole"], grown.counts["to grade"]) == (1, 0, 0)
+    assert not grown.to_grade and not grown.listed
+
+
+def test_a_passage_that_lost_its_0_for_one_part_is_asked_for(tmp_path):
+    """Part 1 follows its span into a larger passage; the 0 for part 2 is dropped, so the passage is read for it."""
+    grown = OLD + " And here is what the second part asks for."
+    old, new = _store(tmp_path, "old", {DOC: [OLD]}), _store(tmp_path, "new", {DOC: [grown]})
+    question = _question(_full(), golden.Judgment(DOC, hash_of(OLD), 0, 2), parts=2)
+
+    followed = carry.follow(old, new, [question])
+
+    assert [(j.content_hash, j.relevance, j.part) for j in followed.questions[0].judgments] == [(hash_of(grown), 2, 1)]
+    assert carry.wanted(new, followed, lambda _q: [(hash_of(grown), grown)]) == {"q1": {hash_of(grown): DOC}}
+    assert carry.wanted(new, followed, NO_POOL) == {}  # only when the pool holds it
+
+
+def test_a_second_run_asks_for_the_neighbours_of_a_new_answer(tmp_path):
+    """One run asks once. With the lines as the only record, the next run on the same snapshot asks for the rest."""
+    conn = _store(tmp_path, "new", {DOC: [OLD, NEW_TEXT, SEEN]})
+
+    def pool(question):  # as replay.pool: the first passage, the answers and their neighbours
+        answers = {judgment.content_hash for judgment in question.judgments if judgment.relevance > 0}
+        texts = [OLD, NEW_TEXT, SEEN]
+        near = {
+            texts[j]
+            for i, text in enumerate(texts)
+            if hash_of(text) in answers
+            for j in (i - 1, i, i + 1)
+            if 0 <= j < 3
+        }
+        return [(hash_of(text), text) for text in {OLD, *near}]
+
+    folder = tmp_path / "golden"
+    first = [_question()]
+    assert carry.run(conn, conn, first, pool, folder)[1][-1].startswith("1 passages to grade")
+    grades = [[_answers(tmp_path, name, f"q1 {hash_of(OLD)} 2")] for name in ("one", "two")]
+    text, _said = carry.run(conn, conn, first, pool, folder, answers=grades)
+    second = [_question(golden.Judgment(DOC, hash_of(OLD), 2))]
+    assert text == carry.lines(second)
+    assert carry.wanted(conn, carry.follow(conn, conn, second), pool) == {"q1": {hash_of(NEW_TEXT): DOC}}
 
 
 def test_a_passage_the_recorded_snapshot_held_is_no_home_and_a_carried_one_is_not_asked_again(tmp_path):
@@ -243,8 +331,8 @@ def test_a_passage_the_recorded_snapshot_held_is_no_home_and_a_carried_one_is_no
     old = _store(tmp_path, "old", {DOC: [OLD, neighbour]})
     new = _store(tmp_path, "new", {DOC: [first, second, neighbour]})
     followed = carry.follow(old, new, [_question(_full(), _partial())])
-    wanted = carry.wanted(new, followed, lambda _q: [], lambda _q: [])
-    assert wanted == {"q1": {hash_of(second): DOC}}  # not the neighbour, graded then; not the half that took the 2
+    wanted = carry.wanted(new, followed, NO_POOL)
+    assert wanted == {"q1": {hash_of(second): DOC}}  # not the neighbour, which is not new; not the half that took the 2
 
 
 def test_one_reader_alone_writes_no_set_and_a_reader_may_not_contradict_itself(tmp_path):
@@ -298,7 +386,7 @@ def test_the_lower_grade_stands_and_a_pair_two_grades_apart_is_listed(tmp_path):
     taken = carry.take(followed, wanted, [[first], [second]])
 
     written = {(j.doc, j.content_hash, j.relevance, j.part, j.span) for j in taken.questions[0].judgments}
-    assert written == {(DOC, again, 0, 1, None), (DOC, fresh, 1, 1, None)}
+    assert written == {(DOC, again, 0, 1, None), (DOC, fresh, 1, 1, None), (DOC, hash_of(SEEN), 0, 1, None)}
     assert taken.for_owner == [f"q1 {again} part 1: the readers say 0 and 2"]
     assert taken.missing == 0
 
@@ -342,7 +430,7 @@ def test_a_store_that_did_not_change_gives_the_same_set_and_writes_no_batch(tmp_
     text, said = carry.run(old, new, questions, NO_POOL, tmp_path / "golden")
 
     assert text == carry.lines(questions)
-    assert said[0] == "judgments: 1 kept, 0 by span, 0 whole, 0 covered, 0 to grade, 0 listed"
+    assert said[0] == "judgments: 1 kept, 0 by span, 0 whole, 0 covered, 0 to grade, 0 listed, 0 zeros dropped"
     assert not (tmp_path / "golden").exists()
 
 
@@ -436,7 +524,10 @@ def test_the_commands_carry_a_set_to_a_named_snapshot_and_record_adopts_it(tmp_p
     monkeypatch.setattr(commands, "PAGE", page)
 
     commands.carry(argparse.Namespace(snapshot=names["new"], renamed=[], grades=[]))
-    assert "judgments: 1 kept, 0 by span, 0 whole, 0 covered, 0 to grade, 0 listed" in capsys.readouterr().out
+    assert (
+        "judgments: 1 kept, 0 by span, 0 whole, 0 covered, 0 to grade, 0 listed, 0 zeros dropped"
+        in capsys.readouterr().out
+    )
     assert committed.read_text() == json.dumps(line) + "\n" and not (tmp_path / "golden").exists()
 
     commands.record(argparse.Namespace(snapshot=names["new"]))

@@ -13,9 +13,9 @@ the recorded run.
 <!-- golden:begin -->
 Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.9.
 
-**0 of 48 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
+**0 of 120 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
-Questions the corpus cannot answer, kept unscored: 4.
+Questions the corpus cannot answer, kept unscored: 12.
 
 ### Questions that name their paper's own terms
 
@@ -31,17 +31,17 @@ Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
 ### Hard questions
 
-20 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
+84 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fts | 0.250 | 0.300 | 0.400 | 0.350 | 0.400 | 0.475 | 0.281 | 0.383 |
-| vec | 0.350 | 0.450 | 0.500 | 0.475 | 0.550 | 0.575 | 0.395 | 0.464 |
-| hybrid | 0.400 | 0.500 | 0.500 | 0.475 | 0.575 | 0.575 | 0.429 | 0.506 |
+| fts | 0.250 | 0.298 | 0.345 | 0.363 | 0.423 | 0.476 | 0.269 | 0.384 |
+| vec | 0.298 | 0.345 | 0.440 | 0.399 | 0.482 | 0.560 | 0.330 | 0.368 |
+| hybrid | 0.310 | 0.357 | 0.429 | 0.417 | 0.494 | 0.560 | 0.343 | 0.412 |
 
-Answers in the first 20 of the keyword or the vector leg: 11 of 20.
+Answers in the first 20 of the keyword or the vector leg: 41 of 84.
 
-No judged passage in the first 20 of any leg: q0101, q0103, q0108.
+No judged passage in the first 20 of any leg: q0101, q0103, q0108, q0129, q0141, q0162, q0168.
 <!-- golden:end -->
 
 ## What the numbers mean
@@ -98,12 +98,17 @@ as for a new set.
 document, character for character but for runs of white space. A full answer (grade 2) follows its span, into every
 passage that holds it; any other judgment follows only a passage that holds the whole judged passage. Nothing else is
 guessed: it is graded again, in the new passages of its document that share its words, unless a carried judgment
-already speaks for those passages and that part (it is then counted as covered). So are the passages that
-are new in a question's pool. A passage the recorded pool
-already held is not: it was graded when the set was made.
+already speaks for those passages and that part (it is then counted as covered). So is every passage of a question's
+pool that has no judgment: a written judgment, a 0 too, is the only record that a passage was graded, since the pool is
+made by the search of the day. A 0 follows only a passage that did not change; else it is dropped and counted, because
+a passage that holds its text may hold an answer beside it. One run asks once: when its readers find an answer, run
+`carry` again on the same snapshot, until it asks nothing, so that the answer's neighbours are graded too.
 
 **What it costs.** On a re-cut of 45 of the 260 papers, 281 of the 288 judgments were carried, 7 went to grading, and
-the readers were given 95 passages in all, and no pair of their grades was two apart.
+the readers were given 95 passages in all, and no pair of their grades was two apart. That was measured when `carry`
+still took the recorded pool as graded. Since it reads the written grades alone, it also asks for the passages of a
+pool that nobody graded: 344 on the recorded snapshot, for the first 48 questions. The count on a re-cut was not
+made again.
 
 A new store's baseline is a new baseline: it is not compared with the old one. Two overlapping passages that both
 hold an answer both take its grade, so the best possible order of nDCG can change with the cut alone.
@@ -112,10 +117,14 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
 
 - **The gate sees judged passages of grade 1 or 2 in the first 20, and nothing else.** A wrong passage that
   rises, or an answer nobody has judged, shows only when it moves one of them.
-- **Two small sets.** The first 24 questions name the terms of the paper they expect, which favours the keyword leg.
-  The hard ones have 4 of each kind, which says nothing of a kind taken alone. A difference of one or two questions
-  between two versions is within what sets of this size can tell apart by chance. Do not read Coverage against the 60%
-  and 80% thresholds of #250: that decision needs questions of every kind, judged by the owner.
+- **Two sets, still small by kind.** The first 24 questions name the terms of the paper they expect, which favours the
+  keyword leg. The 84 hard ones hold 12 to 22 of each kind: enough to see that a kind is found far more or far less
+  often than another, not to tell apart two versions of search on one kind, where a difference of two or three
+  questions is within chance. Do not read Coverage against the 60% and 80% thresholds of #250: that decision needs
+  questions judged by the owner.
+- **A grade of 0 is softer than a grade of 2.** Fresh readers given only passages graded 0 found no full answer among
+  200, and a partial one in about one of twelve. Coverage and Recall count full answers only; nDCG also counts the
+  partial ones, so it moves with that line.
 - **The hard set is one that search often misses, on purpose.** It was kept although two of
   the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
   nothing of a question for which no leg finds a judged passage, until one enters.

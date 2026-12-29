@@ -138,13 +138,15 @@ def run(conn: sqlite3.Connection, questions: list[golden.Question], vectors: Vec
 
 def pool(conn: sqlite3.Connection, question: golden.Question, vectors: Vectors) -> list[tuple[str, str]]:
     """The passages to grade for *question*, as ``(content_hash, text)`` in a shuffled order: the first 10 of every
-    run, the passages the question already names and their neighbours in the document (windows overlap).
+    run, the passages the question already names and, for those graded 1 or 2, their neighbours in the document
+    (windows overlap). A passage graded 0 brings none: grading a pool to its end stays around the answers.
 
     Only passages a public document holds, and nothing of where a passage came from or ranked.
     """
     named = _judged(conn, [question])
     chosen = set(named)
-    for chunk_id in named:
+    answers = {judgment.content_hash for judgment in question.judgments if judgment.relevance > 0}
+    for chunk_id in (chunk_id for chunk_id, content_hash in named.items() if content_hash in answers):
         places = conn.execute("SELECT source_uri, chunk_index FROM chunk_occurrences WHERE chunk_id = ?", (chunk_id,))
         for uri, index in places.fetchall():
             near = conn.execute(
