@@ -32,6 +32,7 @@ PUBLIC_FOLDERS = frozenset(
     {
         "agent-memory",
         "geometric-associative-memory",
+        "memory-management",
         "generic-programming-image-processing",
         "static-dynamic-bridge",
         "own-publications",
