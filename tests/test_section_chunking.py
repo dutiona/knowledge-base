@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from knowledge_base.chunking import chunk_by_section as _chunk_by_section
@@ -224,6 +226,19 @@ def test_blank_paragraphs_do_not_shorten_the_pages():
         "a" * 10 + "\n\n" + "b" * 10,
         [0, 1],
     )
+
+
+def test_each_passage_of_a_long_section_names_the_pages_it_stands_on():
+    paragraphs = [f"page{number:02} " + "word " * 5 for number in range(1, 13) for _ in range(20)]
+    pages = {i * (len(paragraphs[0]) + 2): i // 20 + 1 for i in range(0, len(paragraphs), 20)}
+    passages = _chunk_by_section("\n\n".join(paragraphs), max_section_size=500, page_map=pages)
+    assert len(passages) > 12
+    assert all(named == sorted({int(n) for n in re.findall(r"page(\d+)", text)}) for text, named in passages)
+
+
+def test_a_section_that_fits_is_not_cut_at_its_subheadings():
+    text = "## Methods\n\nOpening.\n\n### Data\n\nThe data.\n\n### Model\n\nThe model."
+    assert [passage for passage, _ in _chunk_by_section(text, max_section_size=len(text))] == [text]
 
 
 @pytest.mark.parametrize("between", ["\n\n", "\n"])

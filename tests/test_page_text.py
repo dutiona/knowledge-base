@@ -103,9 +103,10 @@ def test_a_page_file_without_a_key_or_that_is_no_json_is_refused(tmp_path):
     file.write_text(json.dumps({"reader": "some-reader", "pages": {"1": "text"}}))
     with pytest.raises(PageTextError, match=r"paper\.pdf\.pages\.json"):
         read_page_file(pdf)
-    file.write_text("{not json")
-    with pytest.raises(PageTextError, match=r"paper\.pdf\.pages\.json"):
-        read_page_file(pdf)
+    for written in ("{not json", '["text"]'):
+        file.write_text(written)
+        with pytest.raises(PageTextError, match=r"paper\.pdf\.pages\.json"):
+            read_page_file(pdf)
 
 
 # ---------------------------------------------------------------------------

@@ -540,9 +540,9 @@ def test_a_web_figure_stored_cut_records_its_truncation(
     _assert_figure_cut_recorded(conn, bounded_embedder, caplog)
 
 
-def test_reingest_splits_a_chunk_stored_cut(conn, tmp_path, bounded_embedder):
+def test_only_reingest_splits_a_chunk_stored_cut(conn, tmp_path, bounded_embedder):
     """A chunk stored cut (here by a backfill, #620) is split by re-ingesting its document, though its text is known."""
-    from knowledge_base.ingest import reingest_file
+    from knowledge_base.ingest import ingest_file, reingest_file
 
     doc = tmp_path / "long.md"
     doc.write_text(SECTION)
@@ -551,6 +551,9 @@ def test_reingest_splits_a_chunk_stored_cut(conn, tmp_path, bounded_embedder):
     (active,) = conn.execute("SELECT name FROM embed_spaces WHERE status = 'active'").fetchone()
     conn.execute("INSERT INTO embed_truncations VALUES (?, ?, 193, 64)", (cut, active))
     conn.commit()
+
+    ingest_file(conn, doc)
+    assert [r["content"] for r in _stored(conn, uri)] == [SECTION]
 
     result = reingest_file(conn, doc)
 
