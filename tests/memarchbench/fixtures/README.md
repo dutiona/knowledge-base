@@ -46,6 +46,8 @@ One JSON object per line. An unknown field is refused, and so is anything that c
   search, never state how good search is.
 - `set`, on some questions only: `tables` or `french-theses` (`golden.SETS`). A question that names a set is scored
   under that set's own heading and in no other table; a question without the field belongs to the first sets.
+  The format stays v3, and a reader older than this field refuses a line that holds it: the fixture and its reader
+  change together.
 - `source`: `seeded`. Queries from the query log are the set's first source, and they are not here yet: a `query_log`
   line is refused until its release rule exists, so that no real query is published by accident.
 
