@@ -29,6 +29,12 @@ def _table(*rows: str) -> str:
             "| a | b |\n| --- | --- |\n| 1 | 2 |",
         ),
         (_table("<td rowspan=1000>a</td><td>b</td>"), "| a | b |\n| --- | --- |"),
+        # written over several lines, in its parts
+        (
+            "<table>\n <thead>\n  <tr>\n   <th>A</th>\n   <th>B</th>\n  </tr>\n </thead>\n"
+            " <tbody>\n  <tr><td>1</td>\n  <td>2</td></tr>\n </tbody>\n</table>",
+            "| A | B |\n| --- | --- |\n| 1 | 2 |",
+        ),
     ],
 )
 def test_a_table_becomes_a_markdown_table(source, expected):
