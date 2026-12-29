@@ -12,7 +12,7 @@ from knowledge_base.embed_swap import create_space
 from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
 from knowledge_base.ingest import ingest_file
 from knowledge_base.routes.search import search_index
-from knowledge_base.search import MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
+from knowledge_base.search import FUSION_HEAD, MAX_TOP_K, SEARCH_OVERFETCH_MULTIPLIER, SearchTrace, search, _rrf_merge
 from tests.conftest import add_chunk
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
@@ -521,7 +521,7 @@ def _graded(
 
 # The decoys outnumber every leg's depth when top_k and rerank_top_n are at most 5, so a leg that filters after its
 # LIMIT finds nothing; the mixed tail separates each filter from their conjunction.
-DEEP = [("web", "mechanical")] * (SEARCH_OVERFETCH_MULTIPLIER * 5 + 1) + [
+DEEP = [("web", "mechanical")] * (max(SEARCH_OVERFETCH_MULTIPLIER * 5, FUSION_HEAD) + 1) + [
     ("pdf", "mechanical"),
     ("web", "semantic"),
     ("pdf", "semantic"),
@@ -720,3 +720,72 @@ def test_a_chunk_deleted_mid_search_is_replaced_from_the_ranked_tail(graded_stor
         ]
 
     assert found == ids[1:4]
+
+
+# ---------------------------------------------------------------------------
+# The fusion ranks a fixed head of each leg (#810)
+# ---------------------------------------------------------------------------
+
+
+def _crafted_legs(tmp_path, monkeypatch, count: int):
+    """A store of *count* passages, and a way to give each leg its ranking: the legs then return its first ``depth``."""
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+    ids = [add_chunk(conn, f"passage number {i}", source_uri=f"/docs/d{i}.md") for i in range(count)]
+    conn.commit()
+
+    def give(fts: list[int], vec: list[int]) -> None:
+        monkeypatch.setattr(
+            "knowledge_base.search._fts_search", lambda _conn, _query, depth, *_rest: [(c, 0.0) for c in fts[:depth]]
+        )
+        monkeypatch.setattr(
+            "knowledge_base.search._vec_search", lambda _conn, _vector, depth, *_rest: [(c, 0.0) for c in vec[:depth]]
+        )
+
+    return conn, ids, give
+
+
+@patch("knowledge_base.search.embed_query", _fake_embed_single)
+def test_the_first_results_do_not_depend_on_the_number_asked(tmp_path, monkeypatch):
+    """One passage is first in the keyword leg and absent from the vector leg; 25 passages stand in both legs between
+    ranks 31 and 55. Asking for 20 results used to bring those 25 in front of it."""
+    conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 120)
+    lone, only_fts, only_vec, both = ids[0], ids[1:30], ids[30:60], ids[60:85]
+    give([lone, *only_fts, *both, *ids[85:100]], [*only_vec, *both, *ids[100:120]])
+
+    first = {asked: [hit.chunk_id for hit in search(conn, "passage", top_k=asked)][:5] for asked in (5, 10, 20, 30)}
+
+    assert first[5] == first[10] == first[20] == first[30]
+    assert lone in first[20]
+
+
+@patch("knowledge_base.search.embed_query", _fake_embed_single)
+def test_a_request_is_filled_when_a_passage_goes_between_the_legs_and_the_fetch(tmp_path, monkeypatch):
+    conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 120)
+    gone = 10**9  # a passage the legs still rank and the store no longer holds
+    give([gone, *ids], [gone, *reversed(ids)])
+
+    hits = search(conn, "passage", top_k=100)
+
+    assert len(hits) == 100 and gone not in {hit.chunk_id for hit in hits}
+    assert [hit.score for hit in hits] == sorted((hit.score for hit in hits), reverse=True)
+
+
+@patch("knowledge_base.search.embed_query", _fake_embed_single)
+def test_the_reranked_search_is_as_before(tmp_path, monkeypatch):
+    """With the reranker on, the candidates it scores are still the first 20 of the fusion over the whole fetch."""
+    conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 120)
+    fts, vec = [ids[0], *ids[1:30], *ids[60:85], *ids[85:100]], [*ids[30:60], *ids[60:85], *ids[100:120]]
+    give(fts, vec)
+    scored: list[str] = []
+
+    def stub(_query: str, texts: list[str]) -> list[float]:
+        scored.extend(texts)
+        return [0.5] * len(texts)
+
+    monkeypatch.setattr("knowledge_base.reranker.rerank", stub)
+
+    search(conn, "passage", top_k=10, rerank=True)
+
+    as_before = [cid for cid, _ in _rrf_merge([(c, 0.0) for c in fts[:60]], [(c, 0.0) for c in vec[:60]])][:20]
+    assert scored == [f"passage number {ids.index(cid)}" for cid in as_before]
