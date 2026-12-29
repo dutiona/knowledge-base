@@ -985,7 +985,7 @@ def _deleted(_conn, files) -> dict:
             lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "title"},
             r"entry 2 \(.*second\.md\) needs",
         ),
-        (lambda _c, f: {**_record(f["second"]), "file": 7}, r"entry 2 \(7\): file must be"),
+        (lambda _c, f: {**_record(f["second"]), "file": {"doi": "10.1/x"}}, "entry 2: file must be"),
         (lambda _c, f: _record(f["second"], title=" "), r"entry 2 \(.*second\.md\): title must be"),
         (lambda _c, f: _record(f["second"], year="2026"), r"entry 2 \(.*second\.md\): year must be"),
         (lambda _c, f: "second", r"entry 2 needs"),
@@ -1019,6 +1019,9 @@ def test_every_faulty_file_is_named(ingested, tmp_path):
         match=r"1 \(.*first\.md\): year .*; entry 2 needs .*; entry 3 \(.*owned\.md\): title ",
     ):
         register_papers(conn, malformed)
+    unhashed = {"file": str(files["first"]), "title": "T"}
+    with pytest.raises(ValidationError, match=r"entry 1 .* needs file.*; entry 2 .* is the same file as entry 1 "):
+        register_papers(conn, [unhashed, _record(files["first"])])
     twice = [_record(files["first"], year="2026"), _record(files["first"])]
     with pytest.raises(ValidationError, match=r"entry 1 .* year .*; entry 2 .* is the same file as entry 1 "):
         register_papers(conn, twice)

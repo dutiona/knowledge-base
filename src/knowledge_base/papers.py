@@ -325,17 +325,19 @@ def register_papers(conn: sqlite3.Connection, records: list[dict]) -> int:
     faults = []
     for number, record in enumerate(records, 1):
         given = record if isinstance(record, dict) else {}
-        file = given.get("file")
-        entry = f"entry {number} ({file})" if file else f"entry {number}"
+        file, entry = given.get("file"), f"entry {number}"
+        fields = {key: given[key] for key in _CORRECTABLE if key in given}
         try:
+            if isinstance(file, str) and file:
+                entry = f"{entry} ({file})"
+                name = document_name(conn, file)
+                if name in papers:
+                    raise ValidationError(f"{entry} is the same file as {papers[name][0]}")
+                papers[name] = (entry, file, fields)
+            elif "file" in given:
+                raise ValidationError(f"{entry}: file must be a path or a name that a result cites")
             if not {"file", "sha256", "title"} <= given.keys():
                 raise ValidationError(f"{entry} needs file, sha256 and title")
-            if not isinstance(file, str) or not file:
-                raise ValidationError(f"{entry}: file must be a path or a name that a result cites")
-            name, fields = document_name(conn, file), {key: given[key] for key in _CORRECTABLE if key in given}
-            if name in papers:
-                raise ValidationError(f"{entry} is the same file as {papers[name][0]}")
-            papers[name] = (entry, file, fields)
             _check_fields(entry, fields)
         except ValidationError as e:
             faults.append(str(e))
