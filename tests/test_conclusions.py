@@ -307,3 +307,23 @@ def test_a_withdrawn_conclusion_goes_once_nothing_it_replaced_is_left(tmp_path):
 
     _rewrite(conn, tmp_path / "shared.md")
     assert _withdrawn(conn) == {opinion: False}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_conclusion_keeps_its_evidence_when_an_ingest_changes_the_text(tmp_path):
+    """The old passages become history, which `ingest` keeps and a conclusion can still quote."""
+    conn = _setup(tmp_path)
+    source = tmp_path / "a.md"
+    source.write_text("The first reading of the paper.\n")
+    ingest_file(conn, source)
+    (chunk,) = [r["id"] for r in conn.execute("SELECT id FROM chunks")]
+    conclusion = record_conclusion(conn, "A claim", 0.9, [chunk])["conclusion_id"]
+
+    source.write_text("A better reading of the paper.\n")
+    assert ingest_file(conn, source)["chunks_superseded"] == 1
+
+    (entry,) = get_conclusions(conn)
+    assert (entry["id"], entry["withdrawn"]) == (conclusion, False)
+    assert [(c["id"], c["content"].strip()) for c in entry["source_chunks"]] == [
+        (chunk, "The first reading of the paper.")
+    ]
