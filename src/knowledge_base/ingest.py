@@ -433,7 +433,7 @@ def _extract_pdf_markdown(
     for number, raw in pages:
         # Redact each page before its length moves the next offset, so page_map stays exact.
         page_text = scrub(raw)
-        if number is not None and page_text.strip():  # no passage comes from a page without text
+        if number is not None:
             page_map[offset] = number
         texts.append(page_text)
         offset += len(page_text) + len(_PAGE_SEPARATOR)
@@ -611,8 +611,12 @@ def _file_chunks(
             )
         if not md_chunks:
             return [], effective_strategy, notes
+        # No passage comes from a page without text, which the cut names between two others.
+        starts = sorted(page_map)
+        ends = [*starts[1:], len(text)]
+        empty = {page_map[start] for start, end in zip(starts, ends, strict=False) if not text[start:end].strip()}
         # The split counts, and looks up, the text that is stored (#592).
-        md_chunks = [(scrub(chunk_text), pages) for chunk_text, pages in md_chunks]
+        md_chunks = [(scrub(chunk_text), [p for p in pages if p not in empty]) for chunk_text, pages in md_chunks]
         # A piece keeps its parent's pages and lists the images whose reference starts in it. They are read from
         # the whole parent, because a cut can fall inside a reference's caption.
         split: list[tuple[str, dict, list[str]]] = []
@@ -799,8 +803,14 @@ def _damage(texts: Iterable[str]) -> dict[str, int]:
 
 
 def _uncertain_pages(items: list[_Item]) -> dict[str, int]:
-    """How many passages name the pages of the longer text they were cut from, for want of their own; {} for none."""
-    count = sum("pages_uncertain" in json.loads(metadata) for _index, _text, _hash, metadata in items)
+    """How many passages name the pages of the longer text they were cut from, for want of their own; {} for none.
+
+    A text repeated within the *items* is one passage, with the metadata of its first place (``_insert_chunks``).
+    """
+    first: dict[str, str] = {}
+    for _index, _text, text_hash, metadata in items:
+        first.setdefault(text_hash, metadata)
+    count = sum("pages_uncertain" in json.loads(metadata) for metadata in first.values())
     return {"pages_uncertain": count} if count else {}
 
 

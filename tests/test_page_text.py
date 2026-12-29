@@ -592,3 +592,29 @@ def test_no_passage_names_a_page_without_text(kb_conn, tmp_path, strategy, words
     rows = kb_conn.execute("SELECT content, metadata FROM passages ORDER BY chunk_index").fetchall()
     read = [sorted({int(n) for n in re.findall(r"p(\d)w\d{3}", row["content"])}) for row in rows]
     assert [json.loads(row["metadata"])["pages"] for row in rows] == read
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_page_without_text_still_counts_where_running_lines_are_told(kb_conn, tmp_path):
+    """Two pages of three do not make a label a running header (#819), whether or not the third has text."""
+    table = "|A|B|\n|---|---|\n" + "|x|1|\n" * 10
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    page = "The opening keeps the large grains. " * 40 + f"\n\nMean predictor\n\n{table}"
+    with _parsed([(1, f"## Results\n\n{page}"), (2, page), (3, "")]):
+        ingest_file(kb_conn, pdf)
+    stored = [row["content"] for row in kb_conn.execute("SELECT content FROM passages") if "|x|" in row["content"]]
+    assert stored and all("Mean predictor\n\n|A|B|" in content for content in stored)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_passage_held_once_is_counted_once(kb_conn, tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    twice = [(1, "## Results\n\nOn the first"), (2, "and on the second.")]
+    with (
+        _parsed(twice),
+        patch("knowledge_base.ingest._bounded_chunks", lambda _c, texts, _r: [["same"] * 2] * len(texts)),
+    ):
+        result = ingest_file(kb_conn, pdf)
+    assert (result["passages"], result["pages_uncertain"]) == (1, 1)
