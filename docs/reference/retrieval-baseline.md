@@ -13,7 +13,7 @@ the recorded run.
 <!-- golden:begin -->
 Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.9.
 
-**0 of 140 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
+**0 of 152 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
 Questions the corpus cannot answer, kept unscored: 12.
 
@@ -56,6 +56,20 @@ No judged passage in the first 20 of any leg: q0101, q0103, q0108, q0129, q0141,
 Answers in the first 20 of the keyword or the vector leg: 9 of 20.
 
 No judged passage in the first 20 of any leg: q0203, q0204, q0220.
+
+### French, on three theses
+
+12 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
+
+| Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fts | 0.167 | 0.417 | 0.583 | 0.167 | 0.417 | 0.583 | 0.167 | 0.078 |
+| vec | 0.500 | 0.667 | 0.833 | 0.500 | 0.667 | 0.833 | 0.376 | 0.358 |
+| hybrid | 0.417 | 0.583 | 0.750 | 0.417 | 0.583 | 0.750 | 0.394 | 0.348 |
+
+Answers in the first 20 of the keyword or the vector leg: 10 of 12.
+
+No judged passage in the first 20 of any leg: q0226.
 <!-- golden:end -->
 
 ## What the numbers mean
