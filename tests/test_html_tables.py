@@ -59,6 +59,8 @@ def test_a_text_without_an_html_table_is_returned_as_it_is(text):
         pytest.param("<table><tr><td>a</td><tr><td>b</td></tr></table>", id="a row left open before another"),
         pytest.param("<table><td>a</td></table>", id="a cell outside a row"),
         pytest.param("<table><tr></tr><td>a</td></table>", id="a cell after its row"),
+        pytest.param(_table("<td>a</td>", '<td><b title="x>b</b></td>'), id="a quote left open in a cell"),
+        pytest.param('<table><tr><td>a</td></tr><b title="x>b</b></table>', id="a quote left open after the rows"),
         pytest.param(_table("<td>a<![CDATA[b]]></td>"), id="text the parser would drop"),
         pytest.param("<table><tr>loose<td>a</td></tr></table>", id="text between the cells"),
         pytest.param("<table></table>", id="no cell"),

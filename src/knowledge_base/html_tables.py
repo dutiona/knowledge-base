@@ -22,12 +22,16 @@ class _Cell(NamedTuple):
 
 
 class _TableParser(HTMLParser):
-    """The cells of one ``<table>``, row by row; ``ok`` is false when it is not a plain table."""
+    """The cells of one ``<table>``, row by row; ``ok`` is false when it is not a plain table.
+
+    ``closed`` says that ``</table>`` was read: a quote left open in a tag swallows all that follows, without a word.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.rows: list[list[_Cell]] = []
         self.ok = True
+        self.closed = False
         self._in_row = False
         self._parts: list[str] | None = None  # of the open cell
         self._spans = (1, 1)
@@ -58,6 +62,7 @@ class _TableParser(HTMLParser):
         elif tag in ("tr", "table"):
             self.ok &= self._parts is None and self._in_row == (tag == "tr")
             self._in_row = False
+            self.closed = tag == "table"
         elif self._parts is not None and tag != "br":
             self._parts.append(f"</{tag}>")
 
@@ -75,7 +80,7 @@ def _markdown_table(source: str) -> str | None:
     parser = _TableParser()
     parser.feed(source)
     parser.close()
-    if not parser.ok:
+    if not (parser.ok and parser.closed):
         return None
     left = len(parser.rows)
     size = sum(min(c.rows, left - y) * c.columns * (len(c.text) + 3) for y, row in enumerate(parser.rows) for c in row)
