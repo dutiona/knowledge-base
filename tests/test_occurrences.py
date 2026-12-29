@@ -22,7 +22,15 @@ from knowledge_base.db import (
 )
 from knowledge_base.embed_swap import backfill_space, create_space, promote_space, truncated_chunks
 from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
-from knowledge_base.ingest import Figure, ingest_file, ingest_text, reingest_file, remove_document
+from knowledge_base.ingest import (
+    Figure,
+    ingest_directory,
+    ingest_file,
+    ingest_text,
+    pdf_image_dir,
+    reingest_file,
+    remove_document,
+)
 from knowledge_base.search import search
 from knowledge_base.papers import (
     add_relationship,
@@ -333,6 +341,126 @@ def test_an_unchanged_reingest_keeps_ids_conclusions_and_figures(store, stub_doc
     (entry,) = get_conclusions(store)
     assert (entry["id"], entry["source_chunk_ids"]) == (conclusion, list(before.values()))
     assert store.execute("SELECT abstract_chunk_id FROM papers WHERE id = ?", (paper,)).fetchone()[0] == abstract
+
+
+_NO_TEXT = "nothing was {}: no text was found in this file"
+_SAME = "Running this again on the same file gives the same answer."
+_SCAN = "A PDF without text is usually a scan, pictures of its pages."
+_STAYS = "The text stored from it earlier stays."
+
+
+@pytest.mark.parametrize("name", ["paper.pdf", "note.md"])
+@pytest.mark.parametrize("empty", ["", " \n\n"])
+def test_a_reingest_of_a_file_that_comes_back_empty_changes_nothing(store, tmp_path, name, empty):
+    """#844: it deleted the document, and the conclusions that rested on it alone."""
+    path, uri = _file(tmp_path, name, SHARED)
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, SHARED)]):
+        ingest_file(store, path)
+    before = _ids(store, uri)
+    paper = register_paper(store, "P", source_uri=uri)["paper_id"]
+    recorded = store.execute("SELECT content_hash FROM paper_paths WHERE paper_id = ?", (paper,)).fetchone()[0]
+    record_conclusion(store, "claim", source_chunk_ids=list(before.values()))
+
+    path.write_text(empty)
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, empty)]):
+        result = reingest_file(store, path)
+
+    assert (result["file"], result["chunks_deleted"], result["chunks_added"]) == (uri, 0, 0)
+    assert result["warning"] == (
+        "nothing was changed: no text was found in this file, so what was stored from it earlier stays. "
+        "Running this again on the same file gives the same answer. "
+        "To take the document out of the store: delete the file or move it away, "
+        "then run knowledge-base-ingest remove with the server stopped."
+    )
+    assert _ids(store, uri) == before and len(get_conclusions(store)) == 1
+    now = store.execute("SELECT content_hash FROM paper_paths WHERE paper_id = ?", (paper,)).fetchone()[0]
+    assert now == recorded  # of the bytes whose text is stored
+
+    path.unlink()  # the way out that the warning names
+    assert remove_document(store, uri)["chunks_deleted"] == 1
+
+
+@pytest.mark.parametrize("again", [ingest_file, reingest_file])
+def test_a_pdf_that_comes_back_as_images_alone_keeps_its_text(store, tmp_path, again):
+    path, uri = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, SHARED)]):
+        ingest_file(store, path)
+    before = _ids(store, uri)
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, "![](paper.pdf-0001-01.png)"), (2, " ")]):
+        result = again(store, path)
+    assert "no text was found in this file" in result["warning"] and "earlier stays" in result["warning"]
+    assert _ids(store, uri) == before
+
+
+def test_a_new_pdf_of_images_alone_stores_them_and_says_that_it_has_no_text(store, tmp_path):
+    """Its figures can still be described, from the images that its passages name."""
+    path, _ = _file(tmp_path, "photos.pdf", "%PDF-1.4 fake")
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, "![](photos.pdf-0001-01.png)")]):
+        result = ingest_file(store, path)
+        assert result["chunks_added"] == 1
+        assert result["warning"] == f"only its images were stored: no text was found in this file. {_SCAN} {_SAME}"
+        assert ingest_file(store, path)["warning"] == result["warning"]
+
+
+@pytest.mark.parametrize("again", [ingest_file, reingest_file])
+def test_a_pdf_that_comes_back_empty_keeps_its_extracted_images(store, tmp_path, again):
+    path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+
+    def parse(text, image):
+        def parsed(_path, image_dir, *_):
+            image_dir.mkdir(parents=True, exist_ok=True)
+            (image_dir / image).write_bytes(b"png")
+            return [(1, text)]
+
+        return patch("knowledge_base.ingest.parse_pdf", side_effect=parsed)
+
+    with parse(SHARED, "figure.png"):
+        ingest_file(store, path)
+    with parse("", "scan.png"):
+        again(store, path)
+    images = pdf_image_dir(path, store)
+    assert [file.name for file in images.iterdir()] == ["figure.png"]
+    assert [folder.name for folder in images.parent.iterdir()] == [images.name]
+
+
+def test_an_ingest_of_a_file_without_text_says_that_nothing_was_stored(store, tmp_path):
+    scan, _ = _file(tmp_path, "scan.pdf", "%PDF-1.4 pictures")
+    note, _ = _file(tmp_path, "note.md", " \n")
+    paper, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 text")
+    pages = {scan.name: [(1, ""), (2, " ")], paper.name: [(1, SHARED)]}
+    with patch("knowledge_base.ingest.parse_pdf", side_effect=lambda path, *_: pages[path.name]):
+        result = ingest_file(store, scan)
+        assert result["warning"] == f"{_NO_TEXT.format('stored')}. {_SCAN} {_SAME}"
+        assert (result["chunks_added"], result["passages"]) == (0, 0)
+        assert ingest_file(store, note)["warning"] == f"{_NO_TEXT.format('stored')}. {_SAME}"
+
+        by_name = {Path(r["file"]).name: r for r in ingest_directory(store, scan.parent)}
+    assert "warning" in by_name["scan.pdf"] and "error" not in by_name["scan.pdf"]
+    assert "warning" not in by_name["paper.pdf"]
+
+
+def test_an_ingest_of_an_emptied_file_says_that_its_text_stays(store, tmp_path):
+    path, _ = _file(tmp_path, "note.md", SHARED)
+    ingest_file(store, path)
+    path.write_text("")
+    assert ingest_file(store, path)["warning"] == f"{_NO_TEXT.format('stored')}. {_STAYS} {_SAME}"
+
+
+def test_a_paper_is_no_duplicate_of_itself(store, tmp_path):
+    path, uri = _file(tmp_path, "paper.md", SHARED)
+    ingest_file(store, path)
+    paper = register_paper(store, "P", source_uri=uri)["paper_id"]
+    assert "duplicate_of_paper_id" not in ingest_file(store, path)
+
+    copy, copy_uri = _file(tmp_path, "copy.md", SHARED)
+    assert ingest_file(store, copy)["duplicate_of_paper_id"] == paper
+    digest = store.execute("SELECT content_hash FROM paper_paths WHERE path = ?", (uri,)).fetchone()[0]
+    store.execute(
+        "INSERT INTO paper_paths (paper_id, path, content_hash, is_primary) VALUES (?, ?, ?, FALSE)",
+        (paper, copy_uri, digest),
+    )
+    store.commit()
+    assert "duplicate_of_paper_id" not in ingest_file(store, copy)  # a second file of the same paper
 
 
 def test_a_changed_pdf_drops_its_figures(store, tmp_path):

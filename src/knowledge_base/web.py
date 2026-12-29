@@ -43,6 +43,7 @@ from .utils import (
 from .ingest import (
     Figure,
     _embed_with_config,
+    holds_text,
     ingest_text,
     replace_figures,
 )
@@ -1153,7 +1154,12 @@ def ingest_url(
     }
 
     if not text.strip():
-        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0}
+        warning = "the page's text was not stored: no text was found in this page."
+        if rendered_html_for_phase2 is None:
+            warning += " A page that builds its text with a script needs browser rendering."
+        if holds_text(conn, source_uri):
+            warning += " The text stored from it earlier stays."
+        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning}
 
     stored = ingest_text(
         conn,

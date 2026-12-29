@@ -1022,6 +1022,10 @@ def test_ingest_url_no_content(http_requests, tmp_path):
 
     result = ingest_url(conn, "https://example.com/empty")
     assert result["chunks_added"] == 0
+    assert result["warning"] == (
+        "the page's text was not stored: no text was found in this page. "
+        "A page that builds its text with a script needs browser rendering."
+    )
 
 
 # --- AST-aware code chunking ---
@@ -1612,6 +1616,7 @@ def test_ingest_url_browser_fallback_also_empty(mock_render, tmp_path):
 
     result = ingest_url(conn, "https://example.com/spa")
     assert result["chunks_added"] == 0
+    assert result["warning"] == "the page's text was not stored: no text was found in this page."  # a browser tried
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
