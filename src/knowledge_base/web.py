@@ -44,6 +44,7 @@ from .ingest import (
     Figure,
     _embed_with_config,
     ingest_text,
+    no_text_warning,
     replace_figures,
 )
 from .redact import scrub
@@ -1153,7 +1154,8 @@ def ingest_url(
     }
 
     if not text.strip():
-        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0}
+        warning = f"the page's text was not stored: {no_text_warning(conn, source_uri, 'page')}"
+        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning}
 
     stored = ingest_text(
         conn,

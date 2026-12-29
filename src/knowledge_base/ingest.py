@@ -848,6 +848,17 @@ def _store_document(
     return stored
 
 
+def no_text_warning(conn: sqlite3.Connection, source_uri: str, source: str, hint: str = "") -> str:
+    """What an ingest answers when *source*, a file or a page, gave no text (#845): a reason, and none to retry."""
+    held = "SELECT 1 FROM passages WHERE source_uri = ? AND source_type <> 'figure'"
+    stays = conn.execute(held, (source_uri,)).fetchone() is not None
+    return (
+        f"no text was found in this {source}.{hint}"
+        f"{' The text stored from it earlier stays.' if stays else ''}"
+        f" Running this again on the same {source} gives the same answer."
+    )
+
+
 def ingest_file(
     conn: sqlite3.Connection,
     path: Path,
@@ -859,7 +870,8 @@ def ingest_file(
     *source_type* is the extension's unless given. A passage already stored is not stored again, and a file whose text
     changed becomes the document's next revision: what it no longer has is kept as history, which
     :func:`reingest_file` drops. When every passage was skipped, ``duplicate_of_paper_id`` names
-    the paper registered with the same bytes, if there is one.
+    the other paper registered with the same bytes, if there is one. A file without text stores nothing, and its
+    ``warning`` says so.
 
     Returns ``file``, the document's name (``documents.document_name``, which may refuse the file), ``chunks_added`` and
     ``chunks_skipped``, with ``revision`` and ``chunks_superseded`` when it holds text, and for a PDF ``passages`` and
@@ -890,6 +902,9 @@ def ingest_file(
     if source_type == "pdf":
         result |= _damage(stored.held.values()) | _uncertain_pages(items)
     result |= notes.answer()
+    if not items:
+        scan = " A PDF without text is usually a scan, pictures of its pages." if source_type == "pdf" else ""
+        result["warning"] = f"nothing was stored: {no_text_warning(conn, name, 'file', scan)}"
 
     if stored.added == 0 and stored.skipped > 0:
         from .papers import compute_file_hash
@@ -900,8 +915,9 @@ def ingest_file(
             file_hash = None
         if file_hash:
             existing_paper = conn.execute(
-                "SELECT paper_id FROM paper_paths WHERE content_hash = ?",
-                (file_hash,),
+                "SELECT paper_id FROM paper_paths WHERE content_hash = ?"
+                " AND paper_id NOT IN (SELECT paper_id FROM paper_paths WHERE path = ?)",  # its own paper (#845)
+                (file_hash, name),
             ).fetchone()
             if existing_paper:
                 result["duplicate_of_paper_id"] = existing_paper["paper_id"]
@@ -955,7 +971,8 @@ def reingest_file(
     A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
     are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
     a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
-    recorded. Every new passage is embedded before the first write; any failure changes nothing. A PDF's result counts
+    recorded. Every new passage is embedded before the first write; any failure changes nothing, and neither does a file
+    that gives no text (#844): its ``warning`` says so. A PDF's result counts
     its passages and names its ``page_text`` and ``unparsed_pages`` as ``ingest_file``'s does. Raises
     ``NotFoundError`` for a file that is gone or was never ingested, and what ``ingest_file`` raises.
     """
@@ -983,6 +1000,13 @@ def reingest_file(
 
     try:
         items, strategy, notes = _file_chunks(conn, path, source_type, resplit=True, source_uri=source_uri)
+        if not items:  # an emptied file, or one a parser reads as empty, is no wish to delete the document
+            counts = _damage([]) if source_type == "pdf" else {}
+            return {"file": source_uri, "chunks_deleted": 0, "chunks_added": 0, **counts, **notes.answer()} | {
+                "warning": "nothing was changed: no text was found in this file, so the text stored from it earlier "
+                "stays. Running this again on the same file gives the same answer. To take the document out of the "
+                "store: delete the file or move it away, then run knowledge-base-ingest remove with the server stopped."
+            }
         added, _, document, *_ = _insert_chunks(
             conn,
             items,

@@ -1022,6 +1022,10 @@ def test_ingest_url_no_content(http_requests, tmp_path):
 
     result = ingest_url(conn, "https://example.com/empty")
     assert result["chunks_added"] == 0
+    assert result["warning"] == (
+        "the page's text was not stored: no text was found in this page. "
+        "Running this again on the same page gives the same answer."
+    )
 
 
 # --- AST-aware code chunking ---

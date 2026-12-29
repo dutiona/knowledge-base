@@ -59,6 +59,13 @@ Ingest a file or directory into the research index.
 [A Page File](../usage/ingesting-documents.md#a-page-file). A PDF with a page that breaks the parser's limits also
 returns `unparsed_pages`: see [PDF Ingestion](../usage/ingesting-documents.md#pdf-ingestion).
 
+A file that gives no text, a scan for example, stores nothing: every count is 0 and `warning` says why. That is no
+failure, and running it again gives the same answer. In a directory, the file's entry in `details` carries the `warning`,
+and `files_failed` does not count it.
+
+`duplicate_of_paper_id` is there when every passage was stored already and another paper is registered with the same
+bytes: its number. It never names the paper that the file belongs to.
+
 When a file is a registered paper's, a background job finds the
 [links](../usage/auto-relationships.md) between papers again.
 
@@ -105,7 +112,8 @@ stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-doc
 { "file": "/path/to/file.pdf", "chunks_deleted": 8, "chunks_added": 12, "passages": 20, "damaged_passages": 1 }
 ```
 
-An unchanged file reports 0 deleted and 0 added. `passages`, `damaged_passages`, `page_text` and `unparsed_pages` are
+An unchanged file reports 0 deleted and 0 added. So does a file that gives no text: nothing changes, the document keeps
+its text and history, and `warning` says so. `passages`, `damaged_passages`, `page_text` and `unparsed_pages` are
 `ingest`'s, for a PDF only.
 
 ### ingest_url
@@ -153,6 +161,8 @@ its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
   "title": "Example Page Title"
 }
 ```
+
+A page that gives no text keeps the text stored from it earlier, and `warning` says so.
 
 Falls back to browser rendering (if configured) when trafilatura extracts insufficient content (< 200 chars). When browser rendering is active, figures may also be extracted from a viewport screenshot. `figures_failed` counts the images that could not be downloaded, captured or described; the [figures stored for them](../usage/ingesting-documents.md#figures-of-a-page-ingested-again) stay.
 

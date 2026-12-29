@@ -206,6 +206,10 @@ Two things stay outside the promise:
 | The paper's abstract and named entities | stay linked to the text they were read from | linked to the new text |
 | Figures of a changed PDF | stay | deleted |
 
+A file that gives no text, emptied or read as empty, changes nothing in either: the document keeps its text, and the
+answer holds a `warning`. To delete a document, delete its file or move it away, then use
+[`remove`](#removing-a-document).
+
 `ingest` keeps what you may have cited; `reingest` keeps the store small. After `configure_chunking`, a PDF ingested again
 has other passages, so its first cut becomes history.
 
