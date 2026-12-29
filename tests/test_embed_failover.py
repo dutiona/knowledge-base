@@ -417,7 +417,7 @@ def test_a_split_fails_over_whole(pair):
     pair.handlers[BACKUP] = _tokenizer(2)
     text = "one two three four five six seven eight nine"
     (pieces,) = _provider(max_input_tokens=8).split([text])
-    assert len(pieces) > 1 and "".join(pieces) == text
+    assert len(pieces) > 1 and "".join(piece for _at, piece in pieces) == text
     counted = {host for r, host in zip(pair, pair.hosts(), strict=True) if r.url.path == "/tokenize"}
     assert counted == {PRIMARY, BACKUP}
 
@@ -425,7 +425,7 @@ def test_a_split_fails_over_whole(pair):
 def test_a_url_without_tokenize_fails_over(pair):
     pair.handlers[PRIMARY] = lambda r: httpx.Response(404)
     pair.handlers[BACKUP] = _tokenizer(1)
-    assert _provider(max_input_tokens=8).split(["one two"]) == [["one two"]]
+    assert _provider(max_input_tokens=8).split(["one two"]) == [[(0, "one two")]]
     assert PRIMARY in _hosts(pair) and BACKUP in _hosts(pair)
 
 

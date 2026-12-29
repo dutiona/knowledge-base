@@ -197,6 +197,33 @@ def test_a_space_recording_another_limit_is_refused_before_any_request(conn, bou
     assert http_requests == []
 
 
+def test_a_long_table_of_a_pdf_repeats_its_header_and_keeps_its_images(conn, bounded_embedder, tmp_path):
+    """#330: the header repeated in a piece moves neither the images it lists nor what a second ingest finds stored."""
+    from knowledge_base.ingest import ingest_file
+
+    head = "| name | value |\n| --- | --- |\n"
+    rows = [f"| row{i} | {f'![](/img/f{i}.png)' if i % 7 == 0 else i} |" for i in range(40)]
+    path = tmp_path / "paper.pdf"
+    path.write_bytes(b"%PDF-1.4 a paper")
+    pages = [(1, "## Results\n\n" + "Some prose. " * 100), (2, "Table 1: Values"), (3, head + "\n".join(rows))]
+    with patch("knowledge_base.ingest.parse_pdf", return_value=pages):
+        ingest_file(conn, path)
+        stored = [row for row in _stored(conn, path.resolve().as_posix()) if "| row" in row["content"]]
+        again = ingest_file(conn, path)
+
+    assert len(stored) > 3 and all(count(row["content"]) <= LIMIT for row in stored)
+    assert all(row["content"].startswith(head) for row in stored[1:])
+    assert "".join(row["content"].removeprefix(head) for row in stored[1:]) in "\n".join(rows)
+    for row in stored:
+        held = [
+            f"f{i}.png" for i in range(0, 40, 7) if f"/f{i}.png" in row["content"] or f"(f{i}.png" in row["content"]
+        ]
+        meta = json.loads(row["metadata"])
+        assert meta.get("images", []) == held
+        assert (meta["pages"], meta["pages_uncertain"]) == ([2, 3], True)
+    assert again["chunks_added"] == 0
+
+
 def test_re_ingesting_an_unchanged_file_counts_nothing(conn, bounded_embedder, http_requests, tmp_path):
     from knowledge_base.ingest import ingest_file
 
@@ -213,7 +240,7 @@ def test_a_piece_the_limit_split_cuts_is_still_a_redaction_fixpoint(conn, bounde
     from knowledge_base import ingest
     from knowledge_base.redact import scrub
 
-    monkeypatch.setattr(ingest, "split_inputs", lambda texts, cfg: [[t[:400], t[400:]] for t in texts])
+    monkeypatch.setattr(ingest, "split_inputs", lambda texts, cfg: [[(0, t[:400]), (400, t[400:])] for t in texts])
     text = "x" * 399 + "_me_" + "0" * 32 + " plain words"
     ingest.ingest_text(conn, text, source_uri="/docs/cut.md", source_type="markdown")
     contents = [r[0] for r in conn.execute("SELECT content FROM passages WHERE source_uri = '/docs/cut.md'")]
@@ -252,7 +279,7 @@ def test_the_limit_split_does_not_cut_a_link_that_fits(before, repeat):
     def by_chars(t: str) -> int:  # cuts anywhere, as a subword tokenizer can
         return len(t) // 4 + 1
 
-    pieces = split_to_limit(text, 100, by_chars)
+    pieces = [piece for _at, piece in split_to_limit(text, 100, by_chars)]
     assert "".join(pieces) == text
     cuts, at = [], 0
     for piece in pieces[:-1]:
@@ -277,7 +304,7 @@ def test_the_limit_split_still_ends_when_a_link_cannot_be_kept_whole(text):
     def by_chars(t: str) -> int:
         return len(t) // 4 + 1
 
-    pieces = split_to_limit(text, 100, by_chars)
+    pieces = [piece for _at, piece in split_to_limit(text, 100, by_chars)]
     assert "".join(pieces) == text
     assert all(by_chars(p) <= 100 for p in pieces)
 

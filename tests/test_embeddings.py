@@ -656,7 +656,7 @@ class TestSplitToLimit:
     def _check(self, text: str, limit: int, count) -> list[str]:
         from knowledge_base.embeddings import split_to_limit
 
-        pieces = split_to_limit(text, limit, count)
+        pieces = [piece for _at, piece in split_to_limit(text, limit, count)]
         assert "".join(pieces) == text
         assert all(piece and count(piece) <= limit for piece in pieces)
         return pieces
