@@ -178,7 +178,25 @@ def test_migrate_aborts_when_db_busy(tmp_path, monkeypatch):  # E (offline guard
         holder.close()
 
 
-def test_failed_migration_restores_backup(tmp_path, monkeypatch):  # AC-4 keystone
+def test_a_store_that_is_locked_is_not_read_as_a_new_one(tmp_path):
+    """No version means a new store, which ``migrate`` then builds: only a missing table may say so."""
+    db = tmp_path / "k.db"
+    conn = get_connection(db)
+    init_schema(conn)
+    conn.execute("PRAGMA journal_mode = DELETE")  # in WAL mode a writer does not lock a reader out
+    conn.close()
+    holder, reader = sqlite3.connect(db, isolation_level=None), sqlite3.connect(db, timeout=0)
+    try:
+        holder.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            m.get_schema_version(reader)
+    finally:
+        holder.close()
+        reader.close()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_failed_migration_restores_backup(tmp_path, monkeypatch, committed):  # AC-4 keystone
     db = tmp_path / "k.db"
     conn = get_connection(db)
     init_schema(conn)
@@ -186,6 +204,8 @@ def test_failed_migration_restores_backup(tmp_path, monkeypatch):  # AC-4 keysto
 
     def boom(c: sqlite3.Connection) -> None:
         c.execute("DELETE FROM chunk_occurrences")  # destructive mutation
+        if committed:  # beyond the step's own rollback: only the backup undoes it
+            c.execute("COMMIT")
         raise RuntimeError("boom")
 
     current = m.CURRENT_SCHEMA_VERSION
@@ -204,6 +224,7 @@ def test_failed_migration_restores_backup(tmp_path, monkeypatch):  # AC-4 keysto
     try:
         assert m.get_schema_version(conn2) == current, "version must NOT advance"
         assert conn2.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == before
+        assert conn2.execute("SELECT COUNT(*) FROM chunk_occurrences").fetchone()[0] == before
         assert conn2.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         conn2.close()
