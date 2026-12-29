@@ -52,8 +52,10 @@ def to_markdown(path, pages, image_path="", **kwargs):
 HEAVIEST = 0
 """
 HANGS = """
-import time
-def to_markdown(path, pages, **kwargs):
+import pathlib, time
+def to_markdown(path, pages, image_path="", **kwargs):
+    for p in pages if image_path else ():
+        pathlib.Path(image_path, f"page-{p + 1}-of-a-slice-of-{len(pages)}.png").write_bytes(b"x")
     time.sleep(30)
     return [{"metadata": {"page_number": p + 1}, "text": "late"} for p in pages]
 """
@@ -227,7 +229,13 @@ def test_one_page_over_a_limit_gives_its_flat_text_and_the_others_are_parsed(
     assert pages[3][1] == "flat words 4"
     assert all("flat" not in text for number, text in pages if number != 4)
     assert unparsed == {4: 0}
-    assert [file.name for file in figures.iterdir() if "page-4" in file.name] == []
+    # Slices of 5, then 2 and 3, then 1 and 2 of the last 3: only those that ended keep their figures.
+    assert sorted(file.name for file in figures.iterdir()) == [
+        "page-1-of-a-slice-of-2.png",
+        "page-2-of-a-slice-of-2.png",
+        "page-3-of-a-slice-of-1.png",
+        "page-5-of-a-slice-of-1.png",
+    ]
 
 
 def test_type_too_small_to_read_is_left_out_and_counted(fake_parser, tmp_path, monkeypatch):
@@ -246,6 +254,19 @@ def test_type_too_small_to_read_is_left_out_and_counted(fake_parser, tmp_path, m
 
     assert " ".join((pages[0][1]).split()) == "The factors are weakly correlated. Second line."
     assert unparsed == {1: 6}
+
+
+def test_a_space_set_apart_still_parts_two_words(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 1"))
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
+    with fitz.open() as doc:
+        writer, at = fitz.TextWriter(doc.new_page().rect), fitz.Point(72, 72)
+        for text, font in (("Factor", "helv"), (" ", "cour"), ("Miner", "tiro")):
+            _, at = writer.append(at, text, font=fitz.Font(font), fontsize=9)
+        writer.write_text(doc[0])
+        doc.new_page()
+        doc.save(str(tmp_path / "fonts.pdf"))
+    assert parse_pdf(tmp_path / "fonts.pdf")[0][1] == "Factor Miner"
 
 
 def test_a_document_that_breaks_no_limit_names_no_page(fake_parser, tmp_path):
@@ -276,22 +297,24 @@ def test_half_of_a_heavy_slice_keeps_its_time(children, tmp_path):
 
 def test_a_parser_that_hangs_on_every_page_is_given_up(children, tmp_path):
     children.pages, children.broken = 200, set(range(1, 201))
-    with pytest.raises(PdfParseError, match="the pages that broke a limit are 1, 2, 3, 4"):
+    with pytest.raises(PdfParseError, match="over; pages 1, 2, 3 had broken a limit before"):
         parse_pdf(tmp_path / "a.pdf")
     assert children.now == 1380 and len([launch for launch in children.launches if launch[0] == "markdown"]) == 10
 
 
 def test_a_document_that_loses_too_much_time_is_given_up(children, tmp_path):
     children.pages, children.broken = 200, {11, 61, 111}
-    with pytest.raises(PdfParseError, match="s went to slices that broke a limit"):
+    with pytest.raises(
+        PdfParseError, match=r"2925 s went to slices that broke a limit; pages 11, 61 had broken a limit before"
+    ):
         parse_pdf(tmp_path / "a.pdf")
     assert 2400 < children.now <= 3000
 
 
-@pytest.mark.parametrize("pages", [1, 3])
-def test_a_document_without_one_parsed_page_is_refused(children, tmp_path, pages):
+@pytest.mark.parametrize(("pages", "said"), [(1, "over$"), (3, "over; pages 1, 2 had broken a limit before$")])
+def test_a_document_without_one_parsed_page_is_refused(children, tmp_path, pages, said):
     children.pages, children.broken = pages, set(range(1, pages + 1))
-    with pytest.raises(PdfParseError, match=r"a\.pdf: over$"):
+    with pytest.raises(PdfParseError, match=said):
         parse_pdf(tmp_path / "a.pdf")
 
 

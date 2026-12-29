@@ -14,7 +14,7 @@ If pymupdf4llm is not installed, ingestion falls back to flat text extraction vi
 
 The parser runs in a child process, 20 pages at a time, and each child is killed at 3 GB of memory or after 600 seconds. A slice over a limit is parsed again in two halves, down to one page; half of a slice that was too slow gets half its time, 30 seconds at least.
 
-A page that breaks a limit alone, such as one with a figure of many thousand drawings, gives its flat text instead: no table, no figure, and no type under 2 points, which nobody reads on paper (the numbers in the cells of a heat map, for instance). The other pages are parsed as usual. The result names such a page and says how many pieces of its text were left out, and so does the metadata of its passages (`unparsed_pages`):
+A page that breaks a limit alone, such as one with a figure of many thousand drawings, gives its flat text instead: no table, no figure, and no type under 2 points, which nobody reads on paper (the numbers in the cells of a heat map, for instance). The other pages are parsed as usual. The result names such a page and says how many pieces of its text were left out; the metadata of its passages names it too (`unparsed_pages`):
 
 ```json
 { "file": "/home/user/papers/heat-map.pdf", "chunks_added": 60, "unparsed_pages": { "6": { "text_left_out": 12100 } } }

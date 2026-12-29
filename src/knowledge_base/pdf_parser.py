@@ -70,9 +70,9 @@ def parse_pdf(
             lost += time.monotonic() - started
             held, half = part["held"], part["held"] // 2
             if mode == "flat" or not held or len(given_up) + 1 == part["page_count"]:
-                raise PdfParseError(part["over"])
+                raise _refused(part["over"], given_up)
             if lost > MOST_LOST_S:
-                raise PdfParseError(f"{part['over']}, and {lost:.0f} s went to slices that broke a limit")
+                raise _refused(f"{part['over']}, and {lost:.0f} s went to slices that broke a limit", given_up)
             if half:
                 logger.warning("%s: parsing its %d pages again in two halves", part["over"], held)
                 if part["slow"]:
@@ -80,12 +80,11 @@ def parse_pdf(
                 slices += [(first + half, held - half, limit), (first, half, limit)]
                 continue
             if len(given_up) == MOST_UNPARSED_PAGES:
-                broken = ", ".join(map(str, [*given_up, first + 1]))
-                raise PdfParseError(f"{part['over']}; the pages that broke a limit are {broken}")
+                raise _refused(part["over"], given_up)
             logger.warning("%s: taking its flat text", part["over"])
             part = _run_child(path, "readable", first, 1, None, TIME_LIMIT_S)
             if "over" in part:
-                raise PdfParseError(part["over"])
+                raise _refused(part["over"], given_up)
             given_up[first + 1] = part["left_out"]
         if "refusal" in part:
             logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", part["refusal"])
@@ -99,6 +98,11 @@ def parse_pdf(
     if unparsed is not None:
         unparsed.update(given_up)
     return pages
+
+
+def _refused(error: str, given_up: dict[int, int]) -> PdfParseError:
+    before = f"; pages {', '.join(map(str, given_up))} had broken a limit before" if given_up else ""
+    return PdfParseError(error + before)
 
 
 def _files(directory: Path | None) -> set[Path]:
@@ -216,15 +220,17 @@ def _markdown_pages(path: str, wanted: range, image_dir: str | None) -> list[tup
 
 def _readable(page: Any) -> tuple[str, int]:
     """The text of *page* set in type of ``LEAST_TYPE_PT`` or more, and how many pieces of text are smaller."""
+    import fitz  # pymupdf
+
     blocks, left_out = [], 0
-    for block in page.get_text("dict", flags=0)["blocks"]:
+    for block in page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]:  # as get_text() reads it, no image
         lines = []
         for line in block.get("lines", []):
-            spans = [span for span in line["spans"] if span["text"].strip()]
-            kept = [span["text"] for span in spans if span["size"] >= LEAST_TYPE_PT]
-            left_out += len(spans) - len(kept)
-            if kept:
-                lines.append("".join(kept).strip())
+            spans = line["spans"]
+            left_out += sum(span["size"] < LEAST_TYPE_PT and bool(span["text"].strip()) for span in spans)
+            # A space can be a span of its own: without it two words become one.
+            if kept := "".join(span["text"] for span in spans if span["size"] >= LEAST_TYPE_PT).strip():
+                lines.append(kept)
         if lines:
             blocks.append("\n".join(lines))
     return "\n\n".join(blocks), left_out

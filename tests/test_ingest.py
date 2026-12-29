@@ -3152,10 +3152,12 @@ def test_unparsed_pages_are_named_in_the_result_and_in_their_passages(kb_conn, t
     pdf.write_bytes(b"%PDF-1.4 fake")
     pages = [(1, "## One\n" + "first " * 60), (2, "## Two\n" + "second " * 60), (3, "## Three\n" + "third " * 60)]
     with _parsed_but(pages, {2: 12100}):
-        first, again = ingest_file(kb_conn, pdf), reingest_file(kb_conn, pdf)
+        (first,) = ingest_directory(kb_conn, tmp_path)
+        again = [reingest_file(kb_conn, pdf) for _ in range(2)]
 
-    assert first["unparsed_pages"] == again["unparsed_pages"] == {"2": {"text_left_out": 12100}}
-    assert (again["chunks_added"], again["chunks_deleted"]) == (0, 0)
+    for result in (first, *again):
+        assert result["unparsed_pages"] == {"2": {"text_left_out": 12100}}
+    assert [(result["chunks_added"], result["chunks_deleted"]) for result in again] == [(0, 0)] * 2
     assert _pages_named(kb_conn) == {"## One": None, "## Two": [2], "## Three": None}
 
 
@@ -3180,6 +3182,10 @@ def test_a_pdf_parsed_whole_says_nothing_of_unparsed_pages(kb_conn, tmp_path):
 
     assert "unparsed_pages" not in result
     assert set(_pages_named(kb_conn).values()) == {None}
+    before = [row[0] for row in kb_conn.execute("SELECT content_hash FROM passages ORDER BY chunk_index")]
+    with _parsed_but(_SIMPLE_PAGES, {2: 0}):  # the notice is metadata: it changes no passage
+        assert ingest_file(kb_conn, pdf)["chunks_added"] == 0
+    assert [row[0] for row in kb_conn.execute("SELECT content_hash FROM passages ORDER BY chunk_index")] == before
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
