@@ -1,7 +1,7 @@
 """Parse a PDF in child processes that a memory ceiling and a time limit bound (#687).
 
 pymupdf4llm keeps about 20 MB a page until its call returns, so a document is parsed a slice of pages at a time, each
-slice in its own child, and a slice over the ceiling again in two halves (#696). The limits are enforced from this
+slice in its own child, and a slice over a limit again in two halves (#696, #818). The limits are enforced from this
 side: MuPDF holds the GIL, so a thread of the child could not run, and macOS ignores ``RLIMIT_AS``. The calling
 process never loads the parser.
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import math
 import os
 import signal
 import subprocess
@@ -30,6 +31,10 @@ logger = logging.getLogger(__name__)
 PAGES_PER_CHILD = 20
 MEMORY_LIMIT_MB = 3072
 TIME_LIMIT_S = 600  # a slice of OCR pages can take minutes
+LEAST_TIME_S = 30.0  # half of a slow slice gets half its time, never less than this
+MOST_UNPARSED_PAGES = 3
+MOST_LOST_S = 4 * TIME_LIMIT_S  # in killed slices: pages far apart cost a full descent of halves each
+LEAST_TYPE_PT = 2.0  # smaller type is not read on paper: the cells of a heat map, say
 
 _POLL_S = 0.05
 _EXIT_GRACE_S = 5
@@ -40,34 +45,59 @@ _PHYS_FOOTPRINT = 9  # index in rusage_info_v0 read as uint64: a 16-byte uuid, t
 _one_child = threading.Lock()
 
 
-def parse_pdf(path: Path, image_dir: Path | None = None) -> list[tuple[int | None, str]]:
+def parse_pdf(
+    path: Path, image_dir: Path | None = None, unparsed: dict[int, int] | None = None
+) -> list[tuple[int | None, str]]:
     """The ``(page number, markdown)`` of every page of *path*, its figures written to *image_dir*.
 
-    When pymupdf4llm is missing or refuses the document, every page is its flat text instead, numbered ``None``.
-    Raises :class:`PdfParseError`, naming the file, when a single page breaks the memory limit, a slice breaks the
-    time limit or the parser fails.
+    A slice over a limit is parsed again in two halves, down to one page; a page that breaks a limit alone gives its
+    flat text instead, and *unparsed* takes its number and how many pieces of that text were left out as too small to
+    read (#818). When pymupdf4llm is missing or refuses the document, every page is its flat text, numbered ``None``.
+    Raises :class:`PdfParseError`, naming the file, when the parser fails, when no page can be parsed or more than
+    ``MOST_UNPARSED_PAGES`` cannot, and when the killed slices have cost more than ``MOST_LOST_S``.
     """
     earlier = _files(image_dir)
     pages: list[tuple[int | None, str]] = []
-    mode, slices = "markdown", [(0, PAGES_PER_CHILD)]  # a stack of (first page, page count), the next slice last
+    given_up: dict[int, int] = {}
+    lost = 0.0
+    # A stack of (first page, page count, time limit), the next slice last.
+    mode, slices = "markdown", [(0, PAGES_PER_CHILD, float(TIME_LIMIT_S))]
     while slices:
-        first, count = slices.pop()
-        part = _run_child(path, mode, first, count, image_dir)
-        if "over_memory" in part:
+        first, count, limit = slices.pop()
+        started = time.monotonic()
+        part = _run_child(path, mode, first, count, image_dir, limit)
+        if "over" in part:
+            lost += time.monotonic() - started
             held, half = part["held"], part["held"] // 2
-            if half == 0:
-                raise PdfParseError(part["over_memory"])
-            logger.warning("%s: parsing its %d pages again in two halves", part["over_memory"], held)
-            slices += [(first + half, held - half), (first, half)]
-            continue
+            if mode == "flat" or not held or len(given_up) + 1 == part["page_count"]:
+                raise PdfParseError(part["over"])
+            if lost > MOST_LOST_S:
+                raise PdfParseError(f"{part['over']}, and {lost:.0f} s went to slices that broke a limit")
+            if half:
+                logger.warning("%s: parsing its %d pages again in two halves", part["over"], held)
+                if part["slow"]:
+                    limit = max(LEAST_TIME_S, limit / 2)
+                slices += [(first + half, held - half, limit), (first, half, limit)]
+                continue
+            if len(given_up) == MOST_UNPARSED_PAGES:
+                broken = ", ".join(map(str, [*given_up, first + 1]))
+                raise PdfParseError(f"{part['over']}; the pages that broke a limit are {broken}")
+            logger.warning("%s: taking its flat text", part["over"])
+            part = _run_child(path, "readable", first, 1, None, TIME_LIMIT_S)
+            if "over" in part:
+                raise PdfParseError(part["over"])
+            given_up[first + 1] = part["left_out"]
         if "refusal" in part:
             logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", part["refusal"])
             _remove_new_files(image_dir, earlier)  # flat text refers to no figure
-            pages, mode, slices = [], "flat", [(0, PAGES_PER_CHILD)]
+            given_up.clear()  # nothing is left out of the flat text of a whole document
+            pages, mode, slices = [], "flat", [(0, PAGES_PER_CHILD, float(TIME_LIMIT_S))]
             continue
         pages += [(number, text) for number, text in part["pages"]]
         if not slices and first + count < part["page_count"]:
-            slices.append((first + count, PAGES_PER_CHILD))
+            slices.append((first + count, PAGES_PER_CHILD, float(TIME_LIMIT_S)))
+    if unparsed is not None:
+        unparsed.update(given_up)
     return pages
 
 
@@ -80,17 +110,17 @@ def _remove_new_files(directory: Path | None, earlier: set[Path]) -> None:
         file.unlink()
 
 
-def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | None) -> dict[str, Any]:
+def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | None, limit: float) -> dict[str, Any]:
     """Parse the *count* pages of *path* from the 0-based page *first*, fewer at its end, in one watched child.
 
-    A child over the memory limit gives ``over_memory``, the error, and ``held``, the pages of its slice: 0 when it
-    died before it could tell.
+    A child over the memory limit or its time *limit* gives ``over``, the error, ``slow``, whether it was the time,
+    ``held``, the pages of its slice, and ``page_count``, the document's: both 0 when it died before it could tell.
     """
     where = f"{path}: the slice of the PDF from page {first + 1}"
     with _one_child, tempfile.TemporaryDirectory(prefix="kb-pdf-") as tmp:
         out, held, err = (Path(tmp) / name for name in ("pages.json", "pages.held", "stderr"))
         # -P keeps the working directory off the child's import path.
-        argv = [sys.executable, "-P", "-m", __name__, mode, str(path), str(first), str(count), str(out)]
+        argv = [sys.executable, "-P", "-m", __name__, mode, str(path), str(first), str(count), str(limit), str(out)]
         if image_dir is not None:
             argv.append(str(image_dir))
         figures = _files(image_dir)
@@ -99,17 +129,19 @@ def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | 
                 argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr
             )
         try:
-            broken = _watch(child)
+            broken = _watch(child, limit)
         finally:
             child.kill()
             child.wait()
-        if broken == "memory":
+        if broken in ("memory", "time"):
             _remove_new_files(image_dir, figures)
-            pages = int(held.read_text() or 0) if held.exists() else 0
+            told = held.read_text().split() if held.exists() else []
+            pages, page_count = map(int, told) if len(told) == 2 else (0, 0)
             if pages == 1:
                 where = f"{path}: page {first + 1} of the PDF"
-            error = f"{where} exceeded the parser's memory limit of {MEMORY_LIMIT_MB} MB"
-            return {"over_memory": error, "held": pages}
+            what = f"memory limit of {MEMORY_LIMIT_MB} MB" if broken == "memory" else f"time limit of {limit:g} s"
+            error = f"{where} exceeded the parser's {what}"
+            return {"over": error, "slow": broken == "time", "held": pages, "page_count": page_count}
         if broken is not None:
             raise PdfParseError(f"{where} {broken}")
         if child.returncode != 0:
@@ -118,9 +150,9 @@ def _run_child(path: Path, mode: str, first: int, count: int, image_dir: Path | 
         return json.loads(out.read_text())
 
 
-def _watch(child: subprocess.Popen) -> str | None:
-    """Wait for *child* to exit; what it did wrong if it must be killed instead, ``memory`` for the memory limit."""
-    deadline = time.monotonic() + TIME_LIMIT_S
+def _watch(child: subprocess.Popen, limit: float) -> str | None:
+    """Wait for *child* to exit; what it did wrong if it must be killed instead, ``memory`` or ``time`` for a limit."""
+    deadline = time.monotonic() + limit
     while child.poll() is None:
         used = _memory_mb(child.pid)
         if used is None:  # it is exiting, or nothing bounds it
@@ -131,8 +163,7 @@ def _watch(child: subprocess.Popen) -> str | None:
         elif used > MEMORY_LIMIT_MB:
             return "memory"
         elif time.monotonic() > deadline:
-            # Not retried in halves: the time is spent, and a parser that hangs would hang in each of them.
-            return f"exceeded the parser's time limit of {TIME_LIMIT_S} s"
+            return "time"
         time.sleep(_POLL_S)
     return None
 
@@ -183,20 +214,39 @@ def _markdown_pages(path: str, wanted: range, image_dir: str | None) -> list[tup
     return pages
 
 
+def _readable(page: Any) -> tuple[str, int]:
+    """The text of *page* set in type of ``LEAST_TYPE_PT`` or more, and how many pieces of text are smaller."""
+    blocks, left_out = [], 0
+    for block in page.get_text("dict", flags=0)["blocks"]:
+        lines = []
+        for line in block.get("lines", []):
+            spans = [span for span in line["spans"] if span["text"].strip()]
+            kept = [span["text"] for span in spans if span["size"] >= LEAST_TYPE_PT]
+            left_out += len(spans) - len(kept)
+            if kept:
+                lines.append("".join(kept).strip())
+        if lines:
+            blocks.append("\n".join(lines))
+    return "\n\n".join(blocks), left_out
+
+
 def main() -> None:
+    mode, path, first, count, limit, out, *image_dir = sys.argv[1:]
     # The kernel ends this process at the limit even when the parent that watches it is gone.
-    signal.alarm(TIME_LIMIT_S + 5)
-    mode, path, first, count, out, *image_dir = sys.argv[1:]
+    signal.alarm(math.ceil(float(limit)) + 5)
 
     import fitz  # pymupdf
 
     with fitz.open(path) as doc:
         page_count = doc.page_count
         wanted = range(int(first), min(int(first) + int(count), page_count))
-        # The parent splits a slice it kills by this count.
-        Path(out).with_suffix(".held").write_text(str(len(wanted)))
+        # The parent splits a slice it kills by the first count, and knows the last page of a document by the second.
+        Path(out).with_suffix(".held").write_text(f"{len(wanted)} {page_count}")
         flat = [(None, doc[i].get_text()) for i in wanted] if mode == "flat" else []
-    result: dict[str, Any] = {"page_count": page_count, "pages": flat}
+        result: dict[str, Any] = {"page_count": page_count, "pages": flat}
+        if mode == "readable":
+            text, result["left_out"] = _readable(doc[wanted[0]])
+            result["pages"] = [(wanted[0] + 1, text)]
     if mode == "markdown" and wanted:
         try:
             result["pages"] = _markdown_pages(path, wanted, image_dir[0] if image_dir else None)
