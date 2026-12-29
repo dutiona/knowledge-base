@@ -436,6 +436,69 @@ def test_a_hit_names_every_document_that_holds_it(store):
     assert "also_in" not in own
 
 
+# --- the page of a passage (#825) --------------------------------------------------
+
+
+def _pages(conn: sqlite3.Connection, **options) -> dict[str, list[int] | None]:
+    """What each result of a search says of its pages, None when it says nothing, by the first word of its text."""
+    from knowledge_base.routes.search import search_index
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=conn):
+        hits = json.loads(search_index("opening", top_k=20, **options))
+    return {hit["content"].removeprefix("## ").split()[0]: hit.get("pages") for hit in hits}
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_a_result_from_a_pdf_says_its_page_when_it_is_one_or_two(store, tmp_path):
+    pdf = tmp_path / "a.pdf"
+    pdf.write_text("%PDF-1.4")
+    pages = [
+        (1, "## First\n\nThe opening of the paper."),
+        (2, "## Second\n\nThe opening goes on"),
+        (3, "over the page.\n\n## Third\n\nAn opening on three"),
+        (4, "pages, here"),
+        (5, "and there."),
+    ]
+    with patch("knowledge_base.ingest.parse_pdf", return_value=pages):
+        ingest_file(store, pdf)
+    assert _pages(store) == {"First": [1], "Second": [2, 3], "Third": None}
+
+
+@pytest.mark.usefixtures("query_vector")
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"pages": []},
+        {"pages": [0]},
+        {"pages": [True]},
+        {"pages": ["7"]},
+        {"pages": 7},
+        {"pages": [7], "pages_uncertain": True},
+    ],
+    ids=json.dumps,
+)
+def test_a_page_that_is_not_known_closely_is_not_shown(store, metadata):
+    ingest_text(store, OWN + " An opening.", source_uri="/p/a.pdf", source_type="pdf", metadata=metadata)
+    assert list(_pages(store).values()) == [None]
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_the_pages_are_those_of_the_document_that_is_cited(store):
+    opening = "opening of a text that two documents hold"
+    ingest_text(store, opening, source_uri=NOTE, source_type="markdown")
+    ingest_text(store, opening, source_uri="/p/a.pdf", source_type="pdf", metadata={"pages": [7]})
+    assert _pages(store) == {"opening": None}
+    assert _pages(store, source_type="pdf") == {"opening": [7]}
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_a_passage_of_an_earlier_revision_has_its_own_page(store):
+    for word, page in (("before", 4), ("after", 5)):
+        ingest_text(store, f"{word} the opening", source_uri="/p/a.pdf", source_type="pdf", metadata={"pages": [page]})
+    assert _pages(store, include_superseded=True) == {"before": [4], "after": [5]}
+
+
 # --- a document with several revisions (#677) --------------------------------------
 
 LATER = "What the document says since it was revised."

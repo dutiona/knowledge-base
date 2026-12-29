@@ -275,13 +275,15 @@ search did not finish in time; use a shorter query".
     "revision": 2,
     "ingested_at": "2026-12-20 08:31:07",
     "observed_at": "2026-12-27 21:02:44",
-    "also_in": ["/path/to/draft.pdf"]
+    "also_in": ["/path/to/draft.pdf"],
+    "pages": [3]
   }
 ]
 ```
 
 A passage is returned once, cited by the first document holding it that passes the filters. `also_in` names the other
-documents that hold it, and is absent when there are none. Both filters must hold for one document.
+documents that hold it, and is absent when there are none. Both filters must hold for one document. `pages` are the
+cited PDF's, and are absent when [they are not known closely](../usage/searching.md#the-page-of-a-passage).
 
 `revision` is the cited document's revision that holds the passage: a number that counts for that document only, and can
 be zero or negative after two names became one. `ingested_at` is when the passage's row was stored: the publication of
