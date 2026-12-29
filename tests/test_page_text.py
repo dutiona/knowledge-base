@@ -114,7 +114,8 @@ def test_a_page_file_without_a_key_or_that_is_no_json_is_refused(tmp_path):
 _PROSE = _paragraph("erode", 40)
 _DAMAGED_PAGE = f"## Methods\n\n{_PROSE}\n\nThe opening f\ufffdx\ufffd keeps the large grains.\n"
 _REPAIRED = f"## Methods\n\n{_PROSE}\n\nThe opening $f(x)$ keeps the large grains.\n"
-_CLEAN_PAGE = "## Results\n\n" + _paragraph("grain", 40) + "\n"
+_PROSE_OF_THE_CLEAN_PAGE = _paragraph("grain", 40)
+_CLEAN_PAGE = f"## Results\n\n{_PROSE_OF_THE_CLEAN_PAGE}\n"
 _PAGES = [(1, _CLEAN_PAGE), (2, _DAMAGED_PAGE)]
 
 
@@ -317,6 +318,64 @@ def test_a_second_reingest_with_the_same_page_file_adds_nothing(kb_conn, tmp_pat
 
 
 # ---------------------------------------------------------------------------
+# A formula or a table is a reason to use a page (#799)
+# ---------------------------------------------------------------------------
+
+_FORMULA = "\n$$\n\\delta(f) = \\max_{b \\in B} f(x + b)\n$$\n"
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    ("extra", "stored"),
+    [
+        (_FORMULA, "\\max_{b \\in B}"),
+        ("\n$$E = 1$$\n", "$$E = 1$$"),
+        ("\n| disk | kept |\n| --- | --- |\n| 3 | 12 |\n", "| 3 | 12 |"),
+        ("\n|disk|kept|\n|:--|--:|\n|3|12|\n", "|3|12|"),
+        ("\n<table><tr><td>disk</td></tr><tr><td>3</td></tr></table>\n", "| disk |\n| --- |\n| 3 |"),
+    ],
+)
+def test_a_supplied_formula_or_table_replaces_an_undamaged_page(kb_conn, tmp_path, extra, stored):
+    pdf = _pdf(tmp_path, {"1": _CLEAN_PAGE + extra})
+    with _parsed([(1, _CLEAN_PAGE)]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"] == {"reader": "some-reader", "used": [1], "refused": {}, "unneeded": 0}
+    assert stored in _texts(kb_conn) and _used_pages(kb_conn) == {1}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    "extra", ["", "\nThe opening $f(x)$ keeps them.\n", "\n$$$$\n", "\n$$ $$\n", "\n---\n", "\na | b\n"]
+)
+def test_a_supplied_page_without_a_formula_or_a_table_is_not_needed(kb_conn, tmp_path, extra):
+    pdf = _pdf(tmp_path, {"1": _CLEAN_PAGE + "\nThe reader's own words.\n" + extra})
+    with _parsed([(1, _CLEAN_PAGE)]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"] == {"reader": "some-reader", "used": [], "refused": {}, "unneeded": 1}
+    assert "The reader's own words." not in _texts(kb_conn)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    ("supplied", "reason"),
+    [
+        ("## Results\n" + _FORMULA, "dropped text"),
+        (_CLEAN_PAGE + "\n<table><tr><td>3", "table"),
+        (_CLEAN_PAGE + _FORMULA + "\x01", "damaged"),
+    ],
+)
+def test_a_refused_formula_or_table_leaves_the_undamaged_page(kb_conn, tmp_path, supplied, reason):
+    pdf = _pdf(tmp_path, {"1": supplied})
+    with _parsed([(1, _CLEAN_PAGE)]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == {"1": reason} and result["page_text"]["used"] == []
+    assert _PROSE_OF_THE_CLEAN_PAGE in _texts(kb_conn) and _used_pages(kb_conn) == set()
+
+
+# ---------------------------------------------------------------------------
 # A repair is not undone quietly
 # ---------------------------------------------------------------------------
 
@@ -366,6 +425,27 @@ def test_a_parser_page_that_is_no_longer_damaged_does_not_undo_a_repair_quietly(
     pdf = _repaired(kb_conn, tmp_path)
     with _parsed([(1, _CLEAN_PAGE), (2, _REPAIRED)]), pytest.raises(PageTextError, match="no longer damaged"):
         reingest_file(kb_conn, pdf)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda tmp_path: _page_file(tmp_path, {"1": _CLEAN_PAGE}), "no formula or table for it"),
+        (lambda tmp_path: (tmp_path / "paper.pdf.pages.json").unlink(), "no page file is read for it"),
+    ],
+)
+def test_a_used_formula_page_is_not_undone_quietly(kb_conn, tmp_path, change, reason):
+    pdf = _pdf(tmp_path, {"1": _CLEAN_PAGE + _FORMULA})
+    with _parsed([(1, _CLEAN_PAGE)]):
+        ingest_file(kb_conn, pdf)
+    before = _hashes(kb_conn)
+    change(tmp_path)
+
+    with _parsed([(1, _CLEAN_PAGE)]), pytest.raises(PageTextError, match=f"page 1: .*{reason}"):
+        reingest_file(kb_conn, pdf)
+
+    assert _hashes(kb_conn) == before and _used_pages(kb_conn) == {1}
 
 
 @pytest.mark.usefixtures("stub_document_embedder")

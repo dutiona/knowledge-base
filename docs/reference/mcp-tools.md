@@ -56,7 +56,7 @@ Ingest a file or directory into the research index.
 `passages` and `damaged_passages` are there for a PDF only: see
 [Damaged PDF Text](../usage/ingesting-documents.md#damaged-pdf-text). A PDF with a page file beside it also returns
 `page_text`, what became of the file's pages: see
-[A Page File for Damaged Pages](../usage/ingesting-documents.md#a-page-file-for-damaged-pages).
+[A Page File](../usage/ingesting-documents.md#a-page-file).
 
 When a file is a registered paper's, a background job finds the
 [links](../usage/auto-relationships.md) between papers again.

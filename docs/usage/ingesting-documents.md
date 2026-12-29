@@ -44,10 +44,11 @@ its pages have to be read as images. KB does not read them itself
 ([#108](https://github.com/dutiona/knowledge-base/issues/108),
 [#534](https://github.com/dutiona/knowledge-base/issues/534)); it takes their text from a page file.
 
-### A Page File for Damaged Pages
+### A Page File
 
 Whatever reads the pages of a PDF as images, an OCR model for instance, can hand KB its text in a page file beside the
-PDF: `old-journal.pdf.pages.json` for `old-journal.pdf`.
+PDF: `old-journal.pdf.pages.json` for `old-journal.pdf`. It repairs damaged pages, and it makes formulas and tables
+searchable: the parser stores a display formula as a picture.
 
 ```json
 {
@@ -60,22 +61,30 @@ PDF: `old-journal.pdf.pages.json` for `old-journal.pdf`.
 `pdf_sha256` is the SHA-256 of the PDF, `reader` a name of your choice for what read the pages, and `pages` the Markdown
 of each page that was read, by its number from 1. It need not hold every page.
 
-`ingest` and `reingest` use a supplied page in place of the parser's when all three hold:
+`ingest` and `reingest` need a supplied page when the parser's page holds a damaged character, or when the supplied text
+holds a display formula (`$$…$$`; an inline `$x$` does not count) or a table, in Markdown or HTML. They use it in place
+of the parser's unless one of these holds, and the parser's page then stays:
 
-1. the parser's page holds a damaged character;
-2. the supplied text holds none;
-3. the supplied text kept the parser's prose.
+- `flat text`: the parser could only read the PDF as flat text, without pages;
+- `table`: an HTML table of the supplied text cannot be converted;
+- `damaged`: the supplied text holds a damaged character;
+- `dropped text`: the supplied text lost some of the parser's prose.
 
-Every other page keeps the parser's text, so a page file changes nothing for a PDF whose text layer is sound. A used
-page keeps the figures the parser found on it; image references of the reader's own are dropped. A PDF that the parser
-could only read as flat text uses no supplied page.
+Every other page keeps the parser's text. A used page keeps the figures the parser found on it; image references of the
+reader's own are dropped.
 
-The third condition exists because a reader of images can drop text: a model was seen to stop after the first column of
+**HTML tables become Markdown tables**, which are kept whole where other text is cut every 1,000 characters; a table past
+the embedding model's input limit is still cut, and only its first piece then has the header. The first row is the
+header, and a merged cell is repeated in each cell it covers. A table with a hole, a table inside it, a tag left open,
+text between its cells, or merged cells that would repeat into a million characters cannot be converted. This is for
+supplied pages only: Markdown files and web pages keep their HTML.
+
+The last condition exists because a reader of images can drop text: a model was seen to stop after the first column of
 a page. KB compares each stretch of prose of the parser's page (a paragraph of 25 words or more, in windows of 60 words
 when it is longer) with the supplied page, and refuses the page when under a quarter of a stretch's three-word sequences
 are found there. It sees dropped prose only. It does not see an invented word, a wrong symbol in a formula, a dropped
-item of under 25 words, or text the parser itself did not read as prose. How often it refuses a sound page is not
-known for undamaged pages, which are never replaced; it refused none of 383 damaged pages it was measured on.
+item of under 25 words, or text the parser itself did not read as prose. It refused none of the 383 damaged pages it was
+measured on, and 28 of 535 undamaged ones with a formula or a table; how many of those 28 were sound is not known.
 
 The result says what became of the page file:
 
@@ -88,7 +97,7 @@ The result says what became of the page file:
 ```
 
 `used` lists the pages taken from the file, `refused` those that were needed and failed a condition, with the reason
-(`dropped text`, `damaged`, or `flat text`), and `unneeded` counts the supplied pages whose parser page is not damaged.
+above, and `unneeded` counts the other supplied pages.
 A passage that came from a used page names the reader and the pages in its metadata, under `page_text`.
 
 A page file of another shape, written for another file (its `pdf_sha256` is not the PDF's), or holding a page beyond the
@@ -97,11 +106,11 @@ on with the parser, which would quietly bring the damage back. In a directory th
 never ingested as a document.
 
 **A repair is not undone quietly.** Once a page is stored from a page file, `ingest` and `reingest` refuse the PDF when
-reading it now would put the parser's text back: the page file is gone, no longer holds the page, or the page now
-fails a condition. The error names the pages. Put the page file back as it was; or, to go back to the parser's text on
-purpose, move the PDF away, `knowledge-base-ingest remove` its document, put the PDF back and ingest it. That second
-way drops every revision of the document, its figures, its links to its paper and entities, and what rests on a passage
-that no other document holds.
+reading it now would put the parser's text back: the page file is gone, no longer holds the page, or the page is no
+longer needed or is refused. The error names the pages. Put the page file back as it was; or, to go back to the parser's
+text on purpose, move the PDF away, `knowledge-base-ingest remove` its document, put the PDF back and ingest it. That
+second way drops every revision of the document, its figures, its links to its paper and entities, and what rests on a
+passage that no other document holds.
 
 ## Markdown and Text Files
 

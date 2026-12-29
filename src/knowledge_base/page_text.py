@@ -1,4 +1,5 @@
-"""Another reader's text for the pages of a PDF that the parser read damaged (#776).
+"""Another reader's text for the pages of a PDF that the parser read damaged (#776), or that hold a formula or a table
+(#799), which the parser reads worse.
 
 Beside ``<name>.pdf``, ``<name>.pdf.pages.json`` holds ``pdf_sha256``, ``reader`` and ``pages``: the Markdown of
 each page the reader read, by its number from 1. Whatever reads the pages writes that file: nothing here calls a model.
@@ -23,6 +24,10 @@ _PICTURE_TEXT_RE = re.compile(r"\*\*----- Start of picture text.*?End of picture
 _BROKEN_WORD_RE = re.compile(r"-\s*\n\s*")
 _WORD_RE = re.compile(r"[a-z]{2,}")
 _PARAGRAPH_BREAK_RE = re.compile(r"\n\s*\n")
+# A display formula with something in it, or the separator row of a Markdown table.
+_FORMULA_OR_TABLE_RE = re.compile(
+    r"\$\$(?=[^$]*[^$\s]).+?\$\$|^[ \t]*\|(?=[ \t:|]*-)[ \t:|-]*\|[ \t]*$", re.DOTALL | re.MULTILINE
+)
 
 # Chosen on 2,546 pages that an OCR model read (#776): none of the 383 damaged pages is refused, and 298 of 339 prose
 # paragraphs removed on purpose are caught. Stricter values refuse sound pages.
@@ -122,12 +127,12 @@ def keeps_prose(parser_page: str, supplied: str) -> bool:
 def choose(
     pages: list[tuple[int | None, str]], file: PageFile, is_damaged: Callable[[str], bool], where: Path
 ) -> tuple[list[tuple[int | None, str]], Chosen]:
-    """The parser's *pages* with those of *file* that repair a damaged one put in their place, and what became of each.
+    """The parser's *pages* with those of *file* that read one better put in their place, and what became of each.
 
-    A supplied page is used when the parser's page is damaged, its own HTML tables become Markdown ones, it is not
-    damaged itself, and it keeps the parser's prose. It then carries the image references the parser wrote for the
-    page, in place of the reader's own. Pages are matched by their order in the PDF. ``PageTextError`` names *where*
-    when *file* holds a page beyond the PDF.
+    A supplied page is needed when the parser's page is damaged, or when its own text holds a display formula or a
+    table. It is used when its HTML tables become Markdown ones, it is not damaged itself, and it keeps the parser's
+    prose. It then carries the image references the parser wrote for the page, in place of the reader's own. Pages are
+    matched by their order in the PDF. ``PageTextError`` names *where* when *file* holds a page beyond the PDF.
     """
     beyond = sorted(number for number in file.pages if number > len(pages))
     if beyond:
@@ -139,11 +144,13 @@ def choose(
     out = list(pages)
     for number, supplied in sorted(file.pages.items()):
         parser_number, parser_page = pages[number - 1]
-        if not is_damaged(parser_page):
+        converted = markdown_tables(supplied)
+        better = converted is None or _FORMULA_OR_TABLE_RE.search(converted)
+        if not is_damaged(parser_page) and not better:
             chosen.unneeded.append(number)
         elif parser_number is None:
             chosen.refused[number] = "flat text"
-        elif (converted := markdown_tables(supplied)) is None:
+        elif converted is None:
             chosen.refused[number] = "table"
         elif is_damaged(converted):
             chosen.refused[number] = "damaged"
