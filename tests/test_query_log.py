@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sqlite3
 import subprocess
-import sys
 import time
 from collections.abc import Iterator
 from contextlib import closing
@@ -303,11 +303,12 @@ def _log(path: Path) -> list[dict]:
 
 
 def _carry_as_the_readme_says(new: Path, old: Path) -> subprocess.CompletedProcess[str]:
-    """Run the very script the README gives an operator who replaces the database file."""
+    """Run the very block the README gives an operator who replaces the database file, its two names filled in."""
     readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8")
-    (script,) = re.findall(r"python3 - <new knowledge\.db> <old knowledge\.db> <<'PY'\n(.*?)\nPY\n", readme, re.S)
-    command = [sys.executable, "-", new, old]
-    return subprocess.run(command, input=script, capture_output=True, text=True)  # noqa: S603  # this repository's script
+    (block,) = re.findall(r"^```bash\n(python3 - <new knowledge\.db> .*?)^```$", readme, re.S | re.M)
+    for name, path in (("<new knowledge.db>", new), ("<old knowledge.db>", old)):
+        block = block.replace(name, shlex.quote(str(path)))
+    return subprocess.run(["bash", "-c", block], capture_output=True, text=True)  # noqa: S603, S607  # our own page
 
 
 def test_the_readmes_script_puts_the_old_files_log_in_the_new_file(tmp_path):
@@ -330,6 +331,8 @@ def test_the_readmes_script_leaves_the_new_files_log_when_it_fails(tmp_path):
     new = _file_with_searches(tmp_path / "new.db", "a trial")
     kept = _log(new)
 
-    assert _carry_as_the_readme_says(new, old).returncode != 0
+    done = _carry_as_the_readme_says(new, old)
 
+    assert done.returncode != 0
+    assert "values were supplied" in done.stderr  # the rows of the old log do not fit
     assert _log(new) == kept
