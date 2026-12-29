@@ -456,16 +456,18 @@ def _reading_images(
         return
     kept.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=kept.parent, prefix=f"{kept.name}.", ignore_cleanup_errors=True) as tmp:
-        read = Path(tmp) / "read"
+        read, earlier = Path(tmp) / "read", Path(tmp) / "earlier"
 
         def keep() -> None:
             try:
                 if kept.exists():
-                    kept.rename(Path(tmp) / "earlier")
+                    kept.rename(earlier)
                 if read.exists():
                     read.rename(kept)
-            except OSError:  # the text is stored: another reading put its own images there at this very moment
+            except OSError:  # a full disk, or another reading's images at this very moment; the text is stored
                 logger.warning("the images of %s were not replaced", path, exc_info=True)
+                if earlier.exists() and not kept.exists():
+                    earlier.rename(kept)
 
         yield read, keep
 

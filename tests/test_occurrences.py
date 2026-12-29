@@ -494,6 +494,26 @@ def test_a_failed_ingest_gives_the_images_back(store, tmp_path, stub_document_em
         assert [folder.name for folder in images.parent.iterdir()] == [images.name]
 
 
+def test_images_that_cannot_be_replaced_stay(store, tmp_path, monkeypatch, caplog):
+    path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    with _parsed_with_image(SHARED, "figure.png"):
+        ingest_file(store, path)
+    rename = Path.rename
+
+    def failing(self, target):
+        if self.name == "read":
+            raise OSError("no space left on device")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", failing)
+    with _parsed_with_image(OWN, "other.png"):
+        assert ingest_file(store, path)["chunks_added"] == 1  # the text is stored all the same
+    images = pdf_image_dir(path, store)
+    assert [file.name for file in images.iterdir()] == ["figure.png"]
+    assert [folder.name for folder in images.parent.iterdir()] == [images.name]
+    assert "were not replaced" in caplog.text
+
+
 def test_two_readings_of_one_pdf_at_once_leave_the_images_of_the_stored_text(store, tmp_path):
     """Another process can read the same PDF meanwhile: neither may delete what the other reads or has stored."""
     path, uri = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
