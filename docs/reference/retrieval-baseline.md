@@ -161,6 +161,10 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
   the rows speak in abbreviations; 12 questions in French on three theses of one folder. They show where search is
   weak, on purpose, and are too few to compare two versions of search on their own
   (`tests/memarchbench/fixtures/README.md`). The other tables do not count them.
+- **On the table questions the vector leg alone finds more than the fusion**: Coverage@5 of 0.300 against 0.100. The
+  keyword leg finds one answer in twenty there, since a table speaks in abbreviations and the question in plain words,
+  and fused in equal parts it pushes answers of the vector leg out of the first 5. This is 20 questions: it says where
+  to look, and decides nothing about how to fuse.
 - **The questions the corpus cannot answer are not replayed.** They wait for a rule of abstention to test.
 - **Recall equals Coverage in the first table**, whose questions have one part. They differ in the second, where
   some have two.
