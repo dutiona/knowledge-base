@@ -38,7 +38,7 @@ CHUNK_OVERLAP = 200
 _HEADING_RE = re.compile(r"^(#{1,6}) ", re.MULTILINE)
 _TABLE_LINE_RE = re.compile(r"^\|.*\|", re.MULTILINE)
 _TABLE_RE = re.compile(r"(?:^\|.*\|.*(?:\n|\Z))+", re.MULTILINE)
-_SEPARATOR_RE = re.compile(r"\|[\s:|-]*-[\s:|-]*\|\s*")
+_SEPARATOR_RE = re.compile(r"\|[\s:|-]*-[\s:|-]*")
 # "Table 3: ...", "**TABLE IV**", "_Tableau 2._ ..."; "Table 3 shows ..." is a sentence.
 _TABLE_TITLE_RE = re.compile(
     r"[*_~`]*(?i:table|tableau)\s+[*_~`]*(?>[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?|[A-Z]+)"

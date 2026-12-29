@@ -89,13 +89,26 @@ def test_the_largest_header_and_the_largest_row_that_fit(part, wider, repeated):
     assert all(piece.startswith(head) for piece in pieces[1:]) is repeated
 
 
-def test_a_moved_cut_is_counted_again():
-    """A count that does not grow with length can refuse the shorter piece: the cut then stays where it fits."""
-    long = "| long | " + "x " * 70 + "|\n"
-    text = HEAD + _rows(4) + long + _rows(4, first=100)
-    refused = len(HEAD + _rows(4))
-    pieces = _cut(text, count=lambda t: 999 if len(t) == refused else len(t))
-    assert len(pieces[0]) != refused
+@pytest.mark.parametrize("before", [0, 18, 60, 120])
+def test_a_count_that_does_not_grow_with_length_doubles_no_text(before):
+    """It can refuse the text up to a row and take a longer one: the cut then goes to a place that fits."""
+    prose, rows = "w" * before + "\n\n", _rows(4) + "| long | " + "x " * 70 + "|\n" + _rows(6, first=100)
+    text = prose + HEAD + rows
+    refused = {text[: text.index(row)] for row in rows.splitlines()} | {prose}
+    _cut(text, count=lambda t: 999 if t in refused else len(t))  # checks that each piece moves on, and fits
+
+
+def test_a_row_stays_whole_though_the_cut_before_it_is_refused():
+    rows = _rows(4) + "| long | " + "x " * 70 + "|\n" + _rows(4, first=100)
+    refused = HEAD + _rows(4)
+    pieces = _cut(HEAD + rows, count=lambda t: 999 if t == refused else len(t))
+    assert _once_each(pieces, rows)
+    assert all(piece.startswith(HEAD) for piece in pieces)
+
+
+def test_a_table_without_closing_pipes_repeats_its_header():
+    pieces = _cut("| name | value\n| --- | ---\n" + _rows(20).replace(" |\n", "\n"))
+    assert len(pieces) > 1 and all(piece.startswith("| name | value\n| --- | ---\n| row") for piece in pieces)
 
 
 def test_a_header_of_many_characters_and_few_tokens_is_never_a_piece_alone():

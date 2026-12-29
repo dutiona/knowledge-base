@@ -205,7 +205,7 @@ def test_a_long_table_of_a_pdf_repeats_its_header_and_keeps_its_images(conn, bou
     rows = [f"| row{i} | {f'![](/img/f{i}.png)' if i % 7 == 0 else i} |" for i in range(40)]
     path = tmp_path / "paper.pdf"
     path.write_bytes(b"%PDF-1.4 a paper")
-    pages = [(1, "## Results\n\n" + "Some prose. " * 100), (2, "Table 1: Values\n\n" + head + "\n".join(rows))]
+    pages = [(1, "## Results\n\n" + "Some prose. " * 100), (2, "Table 1: Values"), (3, head + "\n".join(rows))]
     with patch("knowledge_base.ingest.parse_pdf", return_value=pages):
         ingest_file(conn, path)
         stored = [row for row in _stored(conn, path.resolve().as_posix()) if "| row" in row["content"]]
@@ -219,7 +219,8 @@ def test_a_long_table_of_a_pdf_repeats_its_header_and_keeps_its_images(conn, bou
             f"f{i}.png" for i in range(0, 40, 7) if f"/f{i}.png" in row["content"] or f"(f{i}.png" in row["content"]
         ]
         meta = json.loads(row["metadata"])
-        assert meta.get("images", []) == held and meta["pages"] == [2]
+        assert meta.get("images", []) == held
+        assert (meta["pages"], meta["pages_uncertain"]) == ([2, 3], True)
     assert again["chunks_added"] == 0
 
 

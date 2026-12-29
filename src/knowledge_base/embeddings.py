@@ -336,9 +336,10 @@ def split_to_limit(text: str, limit: int, count: Callable[[str], int]) -> list[t
         # A count is not monotone, so a moved cut is counted again, as _fit does.
         cut = next((c for c in _cuts_outside_link(rest, cut) if count(rest[:c]) <= limit), cut)
         end = max(at + cut - len(header), row_end)
-        row = next((start for start, (stop, _) in rows.items() if start < end < stop), end)
-        if row != end and count(header + text[at:row]) <= limit:
-            end = row
+        if any(start < end < stop for start, (stop, _) in rows.items()):
+            starts = (start for start in reversed(rows) if at < start < end)
+            fits = (start for start in starts if count(header + text[at:start]) <= limit)
+            end = next(fits, row_end if row_end > at else end)
         pieces.append((at, header + text[at:end]))
         at, planned = end, planned - 1
     return pieces
