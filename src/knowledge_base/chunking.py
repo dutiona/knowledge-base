@@ -43,7 +43,7 @@ _TABLE_TITLE_RE = re.compile(
 )
 # What a table's label is told by (#819): see _is_label and _running_lines.
 _EMPHASIS_RE = re.compile(r"[*_~`]+")
-_NO_LABEL_RE = re.compile(r"\s*(?:#|\||!\[|```|~~~|[-*+] |>|<|\*\*-----)")
+_NO_LABEL_RE = re.compile(r"\s*(?:#|\||!\[|```|~~~|[-*+] |\d+[.)] |>|<|\*\*-----)")
 _LABEL_MAX_CHARS = 100
 _RUNNING_MAX_CHARS = 120
 _RUNNING_PAGES = 3

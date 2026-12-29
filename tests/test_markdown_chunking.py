@@ -370,6 +370,8 @@ def test_each_table_under_one_title_keeps_its_own_label():
         "xii",
         "42",
         "- an item",
+        "1. Prepare the samples",
+        "2) Weigh them",
         "> a quotation",
         "![](figure-1.png)",
         "```",
