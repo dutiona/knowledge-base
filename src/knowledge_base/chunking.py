@@ -10,6 +10,7 @@ import ast
 import re
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from .redact import link_extents
@@ -36,6 +37,8 @@ CHUNK_OVERLAP = 200
 
 _HEADING_RE = re.compile(r"^(#{1,6}) ", re.MULTILINE)
 _TABLE_LINE_RE = re.compile(r"^\|.*\|", re.MULTILINE)
+_TABLE_RE = re.compile(r"(?:^\|.*\|.*(?:\n|\Z))+", re.MULTILINE)
+_SEPARATOR_RE = re.compile(r"\|[\s:|-]*-[\s:|-]*\|\s*")
 # "Table 3: ...", "**TABLE IV**", "_Tableau 2._ ..."; "Table 3 shows ..." is a sentence.
 _TABLE_TITLE_RE = re.compile(
     r"[*_~`]*(?i:table|tableau)\s+[*_~`]*(?>[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?|[A-Z]+)"
@@ -256,6 +259,14 @@ def _split_prose_table_segments(body_lines: list[str]) -> list[tuple[str, str]]:
     flush_prose()
     flush_table()
     return segments
+
+
+def tables(text: str) -> Iterator[tuple[int, list[str]]]:
+    """Each Markdown table of *text* that has rows: its start, and its lines, the header and the separator first."""
+    for run in _TABLE_RE.finditer(text):
+        lines = re.findall(r".+\n?", run.group())  # splitlines also ends a line at a damaged character
+        if len(lines) > 2 and _SEPARATOR_RE.fullmatch(lines[1]):
+            yield run.start(), lines
 
 
 def _bare(line: str) -> str:

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 import httpx
 
+from .chunking import IMAGE_REF_RE, tables
 from .exceptions import ValidationError
 from .redact import link_extents
 from .settings import VARIABLES, declared_embed_hosts
@@ -283,31 +284,63 @@ def _cuts_outside_link(text: str, cut: int) -> list[int]:
     return []
 
 
-def split_to_limit(text: str, limit: int, count: Callable[[str], int]) -> list[str]:
-    """*text* as consecutive slices that each count at most *limit*; joined, they are *text* again.
+def _uncut_rows(text: str, limit: int, count: Callable[[str], int]) -> dict[int, tuple[int, str]]:
+    """The rows that no cut may enter: where each starts, its end, and the header a piece that starts there repeats.
+
+    A table is decided as a whole (#330): its header takes at most a quarter of *limit*, holds no image, which only one
+    piece would list, and fits with each single row. The first row and the header above it are one.
+    """
+    rows: dict[int, tuple[int, str]] = {}
+    for start, lines in tables(text):
+        header = "".join(lines[:2])
+        if IMAGE_REF_RE.search(header) or count(header) > limit // 4:
+            continue
+        if all(count(header + row) <= limit for row in lines[2:]):
+            at = start + len(header) + len(lines[2])
+            rows[start] = (at, "")
+            for row in lines[3:]:
+                rows[at] = (at + len(row), header)
+                at += len(row)
+    return rows
+
+
+def split_to_limit(text: str, limit: int, count: Callable[[str], int]) -> list[tuple[int, str]]:
+    """*text* as pieces that each count at most *limit*, each with the place in *text* where its own part starts.
+
+    A piece that starts at a later row of a table repeats the table's header before its own part (``_uncut_rows``). The
+    own parts, joined, are *text* again.
 
     The pieces but the last aim at an even share of the content, each with the tokens the server adds to every input
-    (``count("")``, its EOS), so the last one is not a stray word; the last aims at the limit to take what the cuts
-    left over.
+    (``count("")``, its EOS) and the header it repeats, so the last one is not a stray word;
+    the last aims at the limit to take what the cuts left over.
     """
     total = count(text)
     if total <= limit:
-        return [text]
-    overhead = count("")
-    if limit <= overhead:
+        return [(0, text)]
+    if limit <= count(""):
         raise _nothing_fits(limit)
-    planned = math.ceil((total - overhead) / (limit - overhead))
-    share = math.ceil((total - overhead) / planned) + overhead
-    pieces = []
-    while text:
-        aim = share if len(pieces) < planned - 1 else limit
-        cut = _fit(text, aim, count) or _fit(text, limit, count)
+    rows = _uncut_rows(text, limit, count)
+    pieces: list[tuple[int, str]] = []
+    at = planned = share = 0
+    while at < len(text):
+        row_end, header = rows.get(at, (at, ""))
+        rest = header + text[at:]
+        if header or not pieces:
+            fixed = count(header)  # in every piece from here on: the server's own tokens, and the header
+            content = (count(rest) if header else total) - fixed
+            planned = max(1, math.ceil(content / (limit - fixed)))
+            share = math.ceil(content / planned) + fixed
+        cut = _fit(rest, share if planned > 1 else limit, count) or _fit(rest, limit, count)
         if not cut:
             raise _nothing_fits(limit)
         # A count is not monotone, so a moved cut is counted again, as _fit does.
-        cut = next((c for c in _cuts_outside_link(text, cut) if count(text[:c]) <= limit), cut)
-        pieces.append(text[:cut])
-        text = text[cut:]
+        cut = next((c for c in _cuts_outside_link(rest, cut) if count(rest[:c]) <= limit), cut)
+        end = max(at + cut - len(header), row_end)
+        row = next((start for start, (stop, _) in rows.items() if start < end < stop), end)
+        if row != end and count(header + text[at:row]) <= limit:
+            end = row
+        pieces.append((at, header + text[at:end]))
+        at, planned = end, planned - 1
     return pieces
 
 
@@ -760,11 +793,11 @@ class OpenAICompatProvider:
                     raise
         return results, cuts
 
-    def split(self, texts: list[str]) -> list[list[str]]:
-        """Each text as the pieces that fit ``max_input_tokens``, counted at the server's ``/tokenize`` (#604)."""
+    def split(self, texts: list[str]) -> list[list[tuple[int, str]]]:
+        """Each text as ``split_to_limit`` cuts it to ``max_input_tokens``, counted at the server (#604)."""
         limit = self._max_input_tokens
         if limit is None or not texts:  # nothing to count: nothing is sent, so nothing answered
-            return [[text] for text in texts]
+            return [[(0, text)] for text in texts]
         return self._failover(lambda i, *_: [split_to_limit(text, limit, self.token_counter(i)) for text in texts])
 
     def _call_api(
@@ -900,10 +933,10 @@ def embed_with_cuts(
     return provider.embed(texts, model=model, expected_dim=expected_dim), {}
 
 
-def split_inputs(texts: list[str], cfg: ProviderConfig) -> list[list[str]]:
-    """Each text as the pieces that fit *cfg*'s ``max_input_tokens``; one piece per text when it has none (#604)."""
+def split_inputs(texts: list[str], cfg: ProviderConfig) -> list[list[tuple[int, str]]]:
+    """Each text as ``split_to_limit`` cuts it to *cfg*'s ``max_input_tokens``; one piece when it has none (#604)."""
     if cfg.max_input_tokens is None:
-        return [[text] for text in texts]
+        return [[(0, text)] for text in texts]
     # Settings declare a limit only for an endpoint that counts, which _build_provider makes an OpenAICompatProvider.
     return cast("OpenAICompatProvider", get_provider(cfg=cfg)).split(texts)
 

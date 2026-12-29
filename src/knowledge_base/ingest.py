@@ -142,21 +142,21 @@ def _embed_with_config(conn: sqlite3.Connection, texts: list[str]) -> tuple[list
     return space_embedder(conn, require_active_space(conn))(texts)
 
 
-def _bounded_chunks(conn: sqlite3.Connection, texts: list[str], resplit: bool = False) -> list[list[str]]:
-    """Each chunk as the consecutive pieces that fit the active space's ``max_input_tokens`` (#604).
+def _bounded_chunks(conn: sqlite3.Connection, texts: list[str], resplit: bool = False) -> list[list[tuple[int, str]]]:
+    """Each chunk as the pieces that fit the active space's ``max_input_tokens`` (#604), as from ``split_to_limit``.
 
     A chunk already stored whole is kept whole without being counted, so dedup skips it and an unchanged
     re-ingest sends the embedder nothing. With *resplit*, one a space stores cut (#620) is counted again.
     """
     cfg = declared_provider_config(conn, require_active_space(conn))
     if cfg.max_input_tokens is None:
-        return [[text] for text in texts]
+        return [[(0, text)] for text in texts]
     known_whole = "SELECT 1 FROM chunks WHERE content_hash = ?"
     if resplit:
         known_whole += " AND id NOT IN (SELECT chunk_id FROM embed_truncations)"
     stored = [conn.execute(known_whole, (_content_hash(text),)).fetchone() is not None for text in texts]
     split = iter(split_inputs([text for text, known in zip(texts, stored, strict=True) if not known], cfg))
-    return [[text] if known else next(split) for text, known in zip(texts, stored, strict=True)]
+    return [[(0, text)] if known else next(split) for text, known in zip(texts, stored, strict=True)]
 
 
 _WHOLE_URL = re.compile(r"(?i)https?://\S+")
@@ -486,7 +486,7 @@ def _text_chunks(conn: sqlite3.Connection, clean: str, resplit: bool = False) ->
     windows = [scrub(c) for c in _chunk_text(clean)]
     if not windows:
         return []
-    return [scrub(piece) for pieces in _bounded_chunks(conn, windows, resplit) for piece in pieces]
+    return [scrub(piece) for pieces in _bounded_chunks(conn, windows, resplit) for _at, piece in pieces]
 
 
 def _stored_repairs(conn: sqlite3.Connection, source_uri: str) -> set[int]:
@@ -588,7 +588,7 @@ def _file_chunks(
             for ac, pieces in zip(
                 ast_chunks, _bounded_chunks(conn, [scrub(ac["text"]) for ac in ast_chunks], resplit), strict=True
             )
-            for k, piece in enumerate(pieces)
+            for k, (_at, piece) in enumerate(pieces)
         ]
         items: list[_Item] = []
         for i, ac in enumerate(ast_chunks):
@@ -626,11 +626,9 @@ def _file_chunks(
             uncertain = at_chunk in unplaced or (len(pieces) > 1 and len(pages) > 1)
             where = {"pages": pages} | ({"pages_uncertain": True} if uncertain else {})
             refs = [(m.start(), Path(m.group(2)).name) for m in _IMAGE_REF_RE.finditer(chunk_text)]
-            start = 0
-            for piece in pieces:
-                end = start + len(piece)
+            ends = [start for start, _piece in pieces[1:]] + [len(chunk_text)]
+            for (start, piece), end in zip(pieces, ends, strict=True):
                 split.append((piece, where, [name for at, name in refs if start <= at < end]))
-                start = end
         try:
             extractor_tag = f"pymupdf4llm@{version('pymupdf4llm')}"
         except PackageNotFoundError:

@@ -86,7 +86,7 @@ Every other page keeps the parser's text. A used page keeps the figures the pars
 reader's own are dropped.
 
 **HTML tables become Markdown tables**, which are kept whole where other text is cut every 1,000 characters; a table past
-the embedding model's input limit is still cut, and only its first piece then has the header. The first row is the
+the embedding model's input limit is cut between its rows, and each piece begins with the header. The first row is the
 header, and a merged cell is repeated in each cell it covers. A table with a hole, a table inside it, a row or cell left
 open, text between its cells, or merged cells that would repeat into a million characters cannot be converted. This is
 for supplied pages only: Markdown files and web pages keep their HTML.
@@ -512,7 +512,7 @@ Two chunking strategies are available for PDFs, selectable via the `configure_ch
 
 **Why two strategies?** Models like Qwen3-Embedding-0.6B have 32K context windows, making 1000-char chunks unnecessarily granular. Semantic chunking produces complete sections (Abstract, Methods, Results, etc.) as individual chunks, eliminating boundary artifacts and overlap waste. See [#100](https://github.com/dutiona/knowledge-base/issues/100) for the design rationale.
 
-**How it works:** When `chunk_strategy` is set to `'semantic'`, PDF ingestion splits at `#`/`##` heading boundaries. Oversized sections fall back to `###` sub-headings, then paragraph boundaries. A heading with no text of its own opens the chunk that follows it, and a table is not parted from its title. Abstract always gets its own chunk. References always get their own chunk. Tables are never split. Non-PDF content (markdown, code, web) always uses mechanical chunking regardless of this setting.
+**How it works:** When `chunk_strategy` is set to `'semantic'`, PDF ingestion splits at `#`/`##` heading boundaries. Oversized sections fall back to `###` sub-headings, then paragraph boundaries. A heading with no text of its own opens the chunk that follows it, and a table is not parted from its title. Abstract always gets its own chunk. References always get their own chunk. Tables are never split, unless they pass the embedding model's input limit: then between their rows, with the header in each piece. Non-PDF content (markdown, code, web) always uses mechanical chunking regardless of this setting.
 
 ```json
 { "name": "configure_chunking", "arguments": { "strategy": "semantic" } }

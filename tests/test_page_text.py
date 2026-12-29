@@ -563,7 +563,7 @@ def test_a_passage_cut_again_for_the_embedder_is_counted_when_it_runs_over_pages
     pdf.write_bytes(b"%PDF-1.4 a paper")
 
     def halves(_conn, texts, _resplit):
-        return [[text[: len(text) // 2], text[len(text) // 2 :]] for text in texts]
+        return [[(0, text[: len(text) // 2]), (len(text) // 2, text[len(text) // 2 :])] for text in texts]
 
     pages = [
         (1, "## Methods\n\nOn the first page alone."),
@@ -614,7 +614,7 @@ def test_a_passage_held_once_is_counted_once(kb_conn, tmp_path):
     twice = [(1, "## Results\n\nOn the first"), (2, "and on the second.")]
     with (
         _parsed(twice),
-        patch("knowledge_base.ingest._bounded_chunks", lambda _c, texts, _r: [["same"] * 2] * len(texts)),
+        patch("knowledge_base.ingest._bounded_chunks", lambda _c, texts, _r: [[(0, "same"), (4, "same")]] * len(texts)),
     ):
         result = ingest_file(kb_conn, pdf)
     assert (result["passages"], result["pages_uncertain"]) == (1, 1)

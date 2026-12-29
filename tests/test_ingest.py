@@ -3212,7 +3212,7 @@ def test_the_label_of_a_table_is_stored_with_it(kb_conn, tmp_path, monkeypatch, 
     pdf.write_bytes(b"%PDF-1.4 fake")
     monkeypatch.setattr(
         "knowledge_base.ingest._bounded_chunks",
-        lambda _conn, texts, _resplit=False: [[t[i : i + limit] for i in range(0, len(t), limit)] for t in texts],
+        lambda _conn, texts, _resplit=False: [[(i, t[i : i + limit]) for i in range(0, len(t), limit)] for t in texts],
     )
     with _parsed([(1, page), (2, prose), (3, prose)]):
         ingest_file(kb_conn, pdf)
