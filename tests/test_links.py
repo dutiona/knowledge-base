@@ -132,6 +132,22 @@ def test_a_title_cut_by_a_border_is_found_in_the_first_of_the_two_passages(conn)
     assert _cites(conn) == {(citing, cited): ids[1]}
 
 
+def test_a_title_cut_by_a_border_is_cited_there_though_the_text_goes_on(conn):
+    cited, _ = _paper(conn, "/cited.pdf", LONG, "its own text")
+    citing, ids = _citing(
+        conn, "[1] Doe. A Generic Library for Digital", "Topology and Its Uses. 2019.", "An appendix.", "Its end."
+    )
+    link_citations(conn)
+    assert _cites(conn) == {(citing, cited): ids[0]}
+
+
+def test_a_paper_does_not_cite_the_one_whose_title_holds_its_own(conn):
+    """A preprint and its longer-named version: the longer title in the text is the paper's own heading."""
+    _paper(conn, "/longer.pdf", LONG, "its own text")
+    _paper(conn, "/shorter.pdf", "Digital Topology and Its Uses", f"{LONG}. By Jane Doe.")
+    assert link_citations(conn)["citations"] == 0
+
+
 def test_a_match_inside_a_passage_beats_a_later_border(conn):
     cited, _ = _paper(conn, "/cited.pdf", LONG, "its own text")
     citing, ids = _citing(conn, f"We extend {LONG}.", "[1] A Generic Library for Digital", "Topology and Its Uses.")
@@ -517,6 +533,10 @@ def test_a_quote_shows_the_reference_and_little_else():
 def test_a_quote_holds_the_whole_title_or_doi_or_is_none(passage, title, doi, quote):
     found = _quote(passage, _work(title, doi))
     assert (found or "").startswith(quote or "") and (found is None) is (quote is None)
+
+
+def test_a_title_that_opens_the_passage_is_quoted():
+    assert _quote(f"{LONG}. Doe. 2019.", _work(LONG)) == f"{LONG}. Doe. 2019."
 
 
 def test_a_quote_takes_the_last_mention():
