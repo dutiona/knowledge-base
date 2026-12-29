@@ -201,6 +201,51 @@ def test_a_secret_in_a_supplied_text_is_redacted(kb_conn, tmp_path):
     assert "$f(x)$" in _texts(kb_conn) and secret not in _texts(kb_conn)
 
 
+def _html_table(rows: int) -> str:
+    """A table with a header over two columns and a first cell over all its rows."""
+    body = "".join(f"<tr><td>operator {i}</td><td>{i} grains kept</td></tr>" for i in range(rows))
+    head = f"<tr><td rowspan='{rows + 1}'>Openings</td><td colspan='2'>Measured on disks</td></tr>"
+    return f"<table>{head}{body}</table>"
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_an_html_table_of_a_supplied_page_is_stored_whole(kb_conn, tmp_path):
+    table = _html_table(40)
+    pdf = _pdf(tmp_path, {"2": f"{_REPAIRED}\n{table}\n"})
+    with _parsed(_PAGES):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["used"] == [2] and len(table) > 1000
+    assert "<td" not in _texts(kb_conn)
+    rows = kb_conn.execute("SELECT content FROM passages WHERE content LIKE '%operator%'").fetchall()
+    assert len(rows) == 1
+    assert "| Openings | Measured on disks | Measured on disks |\n| --- |" in rows[0]["content"]
+    assert "| Openings | operator 39 | 39 grains kept |" in rows[0]["content"]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    ("table", "reason"),
+    [("<table><tr><td>a", "table"), ("<table><tr><td>f&#xFFFD;x</td></tr></table>", "damaged")],
+)
+def test_a_table_that_cannot_be_stored_leaves_the_parsers_page(kb_conn, tmp_path, table, reason):
+    pdf = _pdf(tmp_path, {"2": f"{_REPAIRED}\n{table}\n"})
+    with _parsed(_PAGES):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == {"2": reason} and "f\ufffdx\ufffd" in _texts(kb_conn)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_secret_spelled_with_a_character_reference_is_redacted(kb_conn, tmp_path):
+    rest = "p_" + "a1B2" * 9
+    pdf = _pdf(tmp_path, {"2": f"{_REPAIRED}\n<table><tr><td>gh{rest.replace('p', '&#112;', 1)}</td></tr></table>\n"})
+    with _parsed(_PAGES):
+        ingest_file(kb_conn, pdf)
+
+    assert "$f(x)$" in _texts(kb_conn) and "a1B2a1B2" not in _texts(kb_conn)
+
+
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_flat_text_uses_no_supplied_page(kb_conn, tmp_path):
     pdf = _pdf(tmp_path, {"2": _REPAIRED})

@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 from .chunking import IMAGE_REF_RE
 from .exceptions import PageTextError
+from .html_tables import markdown_tables
 from .utils import compute_file_hash
 
 PAGE_FILE_SUFFIX = ".pages.json"
@@ -123,9 +124,10 @@ def choose(
 ) -> tuple[list[tuple[int | None, str]], Chosen]:
     """The parser's *pages* with those of *file* that repair a damaged one put in their place, and what became of each.
 
-    A supplied page is used when the parser's page is damaged, the supplied text is not, and it keeps the parser's
-    prose. It then carries the image references the parser wrote for the page, in place of the reader's own. Pages are
-    matched by their order in the PDF. ``PageTextError`` names *where* when *file* holds a page beyond the PDF.
+    A supplied page is used when the parser's page is damaged, its own HTML tables become Markdown ones, it is not
+    damaged itself, and it keeps the parser's prose. It then carries the image references the parser wrote for the
+    page, in place of the reader's own. Pages are matched by their order in the PDF. ``PageTextError`` names *where*
+    when *file* holds a page beyond the PDF.
     """
     beyond = sorted(number for number in file.pages if number > len(pages))
     if beyond:
@@ -141,9 +143,11 @@ def choose(
             chosen.unneeded.append(number)
         elif parser_number is None:
             chosen.refused[number] = "flat text"
-        elif is_damaged(supplied):
+        elif (converted := markdown_tables(supplied)) is None:
+            chosen.refused[number] = "table"
+        elif is_damaged(converted):
             chosen.refused[number] = "damaged"
-        elif not (text := IMAGE_REF_RE.sub("", supplied).strip()) or not keeps_prose(parser_page, supplied):
+        elif not (text := IMAGE_REF_RE.sub("", converted).strip()) or not keeps_prose(parser_page, converted):
             chosen.refused[number] = "dropped text"  # a page without text drops all of it, and no passage could name it
         else:
             references = [match.group(0) for match in IMAGE_REF_RE.finditer(parser_page)]
