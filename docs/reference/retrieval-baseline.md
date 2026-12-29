@@ -13,7 +13,7 @@ the recorded run.
 <!-- golden:begin -->
 Snapshot `72f1d57388bfaec75d6ceebc220424572afffd41f8110f3319e743fc601bc4e1`, recorded on arm64 with SQLite 3.53.1 and sqlite-vec v0.1.9.
 
-**0 of 120 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
+**0 of 152 questions were judged by the owner: provisional. Use these numbers to compare two versions of search, not as its quality.**
 
 Questions the corpus cannot answer, kept unscored: 12.
 
@@ -42,6 +42,34 @@ Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 Answers in the first 20 of the keyword or the vector leg: 41 of 84.
 
 No judged passage in the first 20 of any leg: q0101, q0103, q0108, q0129, q0141, q0162, q0168.
+
+### Tables, one question a paper
+
+20 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
+
+| Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fts | 0.050 | 0.050 | 0.150 | 0.050 | 0.050 | 0.150 | 0.100 | 0.058 |
+| vec | 0.300 | 0.350 | 0.450 | 0.300 | 0.350 | 0.450 | 0.260 | 0.219 |
+| hybrid | 0.100 | 0.150 | 0.350 | 0.100 | 0.150 | 0.350 | 0.159 | 0.087 |
+
+Answers in the first 20 of the keyword or the vector leg: 9 of 20.
+
+No judged passage in the first 20 of any leg: q0203, q0204, q0220.
+
+### French, on three theses
+
+12 scored questions; for 0 of them no passage states the whole answer, so their Coverage is 0.
+
+| Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fts | 0.167 | 0.417 | 0.583 | 0.167 | 0.417 | 0.583 | 0.167 | 0.078 |
+| vec | 0.500 | 0.667 | 0.833 | 0.500 | 0.667 | 0.833 | 0.376 | 0.358 |
+| hybrid | 0.417 | 0.583 | 0.750 | 0.417 | 0.583 | 0.750 | 0.394 | 0.348 |
+
+Answers in the first 20 of the keyword or the vector leg: 10 of 12.
+
+No judged passage in the first 20 of any leg: q0226.
 <!-- golden:end -->
 
 ## What the numbers mean
@@ -129,6 +157,16 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
 - **The hard set is one that search often misses, on purpose.** It was kept although two of
   the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
   nothing of a question for which no leg finds a judged passage, until one enters.
+- **The third set is two small sets, scored apart.** 20 questions on tables, one a paper, asked in plain words where
+  the rows speak in abbreviations; 12 questions in French on three theses of one folder. They show where search is
+  weak, on purpose, and are too few to compare two versions of search on their own
+  (`tests/memarchbench/fixtures/README.md`). The other tables do not count them.
+- **On the table questions the vector leg alone finds more than the fusion**: Coverage@5 of 0.300 against 0.100. For
+  four questions (q0202, q0210, q0213, q0219) the full answer stands at rank 1 to 4 of the vector leg and at rank 10 to
+  14 of the fused list; for three of them the keyword leg does not hold it in its first 20 at all. No question goes
+  the other way. Why the keyword leg misses is not shown here: tables speak in abbreviations and these questions in
+  plain words, which is a likely reason and no more. This is 20 questions: it says where to look, and decides nothing
+  about how to fuse.
 - **The questions the corpus cannot answer are not replayed.** They wait for a rule of abstention to test.
 - **Recall equals Coverage in the first table**, whose questions have one part. They differ in the second, where
   some have two.

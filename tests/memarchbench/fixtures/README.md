@@ -44,6 +44,10 @@ One JSON object per line. An unknown field is refused, and so is anything that c
   has a grade-2 passage, *missed* otherwise (it can never be covered, and it is kept). A draft is not committed.
 - `judged_by`: `model` or `owner`. A line judged by a model is **provisional**: the set may compare two versions of
   search, never state how good search is.
+- `set`, on some questions only: `tables` or `french-theses` (`golden.SETS`). A question that names a set is scored
+  under that set's own heading and in no other table; a question without the field belongs to the first sets.
+  The format stays v3, and a reader older than this field refuses a line that holds it: the fixture and its reader
+  change together.
 - `source`: `seeded`. Queries from the query log are the set's first source, and they are not here yet: a `query_log`
   line is refused until its release rule exists, so that no real query is published by accident.
 
@@ -173,6 +177,40 @@ that the quote alone does not answer.
 **The first 24 questions hold grades of two kinds.** The passages graded on 2026-12-26 keep those grades: each was read
 beside the others of its pool. The passages graded on 2026-12-29 were each read as if alone, which gives a 2 more easily.
 So a passage that comes close to an answer may be a 1 among the first and a 2 among the second.
+
+### The third set: tables, and French on three theses
+
+32 questions (q0201 to q0232), each with its `set`, made to ask two things the 120 could not: how search finds an
+answer that sits in a table, and how a question in French finds a French answer. They are scored apart, and
+`test_the_set_meets_its_floors` counts only the questions without a set, so nothing of the 120 moves.
+
+1. **The draw.** A new seeded sequence, `random.Random(2503)`. For `tables`: 20 public papers that hold an undamaged
+   table passage of 400 characters or more, without the papers of the 120's table questions, drawn in proportion to
+   their folders; then each paper's table passages in a seeded order of their own, the first usable one taken (the
+   first for 16 papers, the second for 3, the third for one). For `french-theses`: the three theses written in French
+   that the public folders hold, four passages each, drawn among their French passages. One question a table paper,
+   and every table question is `table_or_footnote`.
+2. **Written blind**, as before: one model restates the fact, another writes the question from that sentence alone.
+   17 of the 20 table facts shared a rare word with their passage at first and were written again. The French
+   questions follow a rule of their own: a word counts as rare when few of the store's *French* passages hold it,
+   not few of all passages. Under the rule of the 120, any ordinary French word is rare in a store that is mostly in
+   English, and the six French questions of the 120 read unnaturally for it; these 12 are in plain French. Two
+   questions were corrected by hand: numbers written as riddles became numbers in words, and one word was replaced.
+3. **One question was replaced.** The table passage of q0216 holds its values and not the name of what they
+   measure: that name was a line of its own, cut from the table (#819, fixed since for new cuts). Its place was taken
+   by another table of the same paper, whose header row names it, and the question was written blind like the others.
+4. **Graded to the end of the pool**, by the same two readers, blind, the lower grade standing: 807 passages, in 5
+   rounds, and 2 more for the replaced question. The readers gave the same grade 725 times and were one grade apart
+   82 times, never two. All 32 stayed: each passage a question was written from is a full answer for both readers.
+   Another 40 passages were read for the two earlier wordings of q0216 and are not counted.
+5. **Every grade is written**: 43 full answers, 61 partial ones, 703 grades of 0. 24 of the 43 full answers have a
+   span; for a table the row alone seldom answers without its header row, and the second reader said so 10 times.
+
+**What this set can and cannot say.** The table questions ask in plain words what a row says in abbreviations, by the
+rule that a question may not use its passage's rare words: someone who types a table's own labels is served better
+than these figures. The French questions are on three documents of one folder, by authors who share a subject, and
+12 questions cannot tell two versions of search apart; they show whether French is found at all. All 32 are
+`judged_by: model`. No model that re-reads results was shown this set before its rule was written.
 
 ## The query vectors
 

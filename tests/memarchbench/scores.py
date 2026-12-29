@@ -41,6 +41,11 @@ def score(question: golden.Question, ranks: dict[str, int]) -> Score:
     return Score(coverage, recall, dcg / ideal if ideal else 0.0, 1 / first if first else 0.0)
 
 
+#: The heading of each named set. The French questions are on three documents: the heading says so wherever they
+#: are reported.
+SET_TITLES = {"tables": "Tables, one question a paper", "french-theses": "French, on three theses"}
+
+
 def _mean(values: list[float]) -> str:
     return f"{sum(values) / len(values):.3f}"
 
@@ -89,9 +94,11 @@ def render(questions: list[golden.Question], baseline: dict) -> str:
     if unscored := sum(not question.scored for question in questions):
         lines += ["", f"Questions the corpus cannot answer, kept unscored: {unscored}."]
     scored = [question for question in questions if question.scored]
+    first = [q for q in scored if not q.set]  # a named set is reported apart, so that these two stay comparable (#811)
     for title, group in (
-        ("Questions that name their paper's own terms", [q for q in scored if q.category == "named_terms"]),
-        ("Hard questions", [q for q in scored if q.category != "named_terms"]),
+        ("Questions that name their paper's own terms", [q for q in first if q.category == "named_terms"]),
+        ("Hard questions", [q for q in first if q.category != "named_terms"]),
+        *((SET_TITLES[name], [q for q in scored if q.set == name]) for name in golden.SETS),
     ):
         if group:
             lines += ["", f"### {title}", "", *_legs(group, baseline["runs"])]

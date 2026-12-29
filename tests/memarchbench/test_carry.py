@@ -413,6 +413,23 @@ def test_a_missing_answer_is_counted(tmp_path):
     assert taken.missing == 1
 
 
+def test_a_carried_line_keeps_its_set(tmp_path):
+    """Load, follow, take and write: a question of a named set comes out with its set, another without the field."""
+    import json
+
+    old, new = _store(tmp_path, "old", {DOC: [OLD]}), _store(tmp_path, "new", {DOC: [OLD]})
+    named = [dataclasses.replace(_question(_full()), id=name, set=name) for name in ("tables", "french-theses")]
+    path = tmp_path / "set.jsonl"
+    path.write_text(carry.lines([_question(_full()), *named]))
+    loaded = golden.load_questions(path)
+
+    followed = carry.follow(old, new, loaded)
+    written = carry.lines(carry.take(followed, {}, []).questions)
+
+    assert [json.loads(line).get("set") for line in written.splitlines()] == [None, "tables", "french-theses"]
+    assert written == path.read_text()
+
+
 def test_the_committed_set_is_written_as_it_is_read():
     """Writing what was loaded gives the committed file back, byte for byte: a carry changes only what it carries."""
     assert carry.lines(golden.load_questions()) == golden.GOLDEN_SET.read_text()
