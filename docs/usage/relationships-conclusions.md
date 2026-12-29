@@ -52,6 +52,17 @@ The rule:
 
 A link that is there keeps its confidence. Its evidence changes only when it has none, or when that passage has left the paper's current text.
 
+## From One Paper to the Next
+
+`related_papers` takes the `source_uri` of a search result and lists the papers linked to that paper: those it cites, those that cite it, and its closest papers. Each has its own `document` name, to ask with in turn. Sessions on other machines have it too, over HTTP.
+
+```json
+{ "name": "related_papers", "arguments": { "document": "corpus:/topology/a.pdf" } }
+```
+
+- **Closeness is an order, not a percentage.** On a store of 260 papers, half of the pairs from two different folders are above 0.50. The closest papers are listed however far they are.
+- **An empty list proves nothing.** A citation can be missed, and the links are made only by a pass that follows an ingest: `warning` says when none may have run.
+
 ## Adding Relationships
 
 ```json
