@@ -283,7 +283,9 @@ search did not finish in time; use a shorter query".
 
 A passage is returned once, cited by the first document holding it that passes the filters. `also_in` names the other
 documents that hold it, and is absent when there are none. Both filters must hold for one document. `pages` are the
-cited PDF's, and are absent when [they are not known closely](../usage/searching.md#the-page-of-a-passage).
+cited PDF's, and are absent when [they are not known closely](../usage/searching.md#the-page-of-a-passage), as for many
+passages of a paper ingested before [#824](https://github.com/dutiona/knowledge-base/issues/824), until it is ingested
+again.
 
 `revision` is the cited document's revision that holds the passage: a number that counts for that document only, and can
 be zero or negative after two names became one. `ingested_at` is when the passage's row was stored: the publication of

@@ -484,6 +484,12 @@ def test_a_page_that_is_not_known_closely_is_not_shown(store, metadata):
 
 
 @pytest.mark.usefixtures("query_vector")
+def test_a_figure_shows_no_page(store):
+    _replace_figures(store, "/p/a.pdf", (0, None), [(9000, "An opening, drawn.", '{"pages": [7]}', VECTOR, None)])
+    assert _pages(store) == {"An": None}
+
+
+@pytest.mark.usefixtures("query_vector")
 def test_the_pages_are_those_of_the_document_that_is_cited(store):
     opening = "opening of a text that two documents hold"
     ingest_text(store, opening, source_uri=NOTE, source_type="markdown")
