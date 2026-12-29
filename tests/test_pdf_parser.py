@@ -192,6 +192,7 @@ def children(monkeypatch):
             self.launches: list[tuple[str, int, int, float]] = []
             self.broken: set[int] = set()
             self.slow, self.pages, self.cost, self.untold, self.refuses_from = True, 0, None, False, None
+            self.flat_holds = 20  # pages that a flat child can take
             self.now = 0.0
 
         def run(self, path, mode, first, count, image_dir, limit):
@@ -200,6 +201,8 @@ def children(monkeypatch):
             if mode == "readable":
                 return {"page_count": self.pages, "pages": [(first + 1, "flat")], "left_out": 7}
             if mode == "flat":
+                if len(wanted) > self.flat_holds:
+                    return {"over": f"{path}: over", "slow": self.slow, "held": len(wanted), "page_count": self.pages}
                 return {"page_count": self.pages, "pages": [(None, "flat") for _ in wanted]}
             if self.refuses_from is not None and first + 1 >= self.refuses_from:
                 return {"refusal": "RuntimeError: no"}
@@ -261,12 +264,31 @@ def test_a_space_set_apart_still_parts_two_words(fake_parser, tmp_path, monkeypa
     monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
     with fitz.open() as doc:
         writer, at = fitz.TextWriter(doc.new_page().rect), fitz.Point(72, 72)
-        for text, font in (("Factor", "helv"), (" ", "cour"), ("Miner", "tiro")):
-            _, at = writer.append(at, text, font=fitz.Font(font), fontsize=9)
+        # Each space is a span of its own; the second is in type too small to read.
+        for text, font, size in (
+            ("Factor", "helv", 9),
+            (" ", "cour", 9),
+            ("Miner", "tiro", 9),
+            (" ", "cour", 1),
+            ("X", "helv", 9),
+        ):
+            _, at = writer.append(at, text, font=fitz.Font(font), fontsize=size)
         writer.write_text(doc[0])
         doc.new_page()
         doc.save(str(tmp_path / "fonts.pdf"))
-    assert parse_pdf(tmp_path / "fonts.pdf")[0][1] == "Factor Miner"
+    assert parse_pdf(tmp_path / "fonts.pdf")[0][1] == "Factor Miner X"
+
+
+def test_a_page_without_text_is_empty_and_named(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 1"))
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
+    with fitz.open() as doc:
+        doc.new_page().draw_rect(fitz.Rect(72, 72, 200, 200))
+        doc.new_page()
+        doc.save(str(tmp_path / "drawing.pdf"))
+    unparsed = {}
+    pages = parse_pdf(tmp_path / "drawing.pdf", None, unparsed)
+    assert pages[0] == (1, "") and [number for number, _ in pages] == [1, 2] and unparsed == {1: 0}
 
 
 def test_a_document_that_breaks_no_limit_names_no_page(fake_parser, tmp_path):
@@ -323,6 +345,22 @@ def test_a_child_killed_before_it_told_its_pages_names_none(children, tmp_path):
     with pytest.raises(PdfParseError, match=r"a\.pdf: over$"):
         parse_pdf(tmp_path / "a.pdf")
     assert len(children.launches) == 1
+
+
+def test_a_flat_document_is_halved_on_memory_and_refused_on_time(children, tmp_path):
+    """As before #818: the flat fallback of a whole document gives up no page."""
+    children.pages, children.refuses_from, children.flat_holds, children.slow = 40, 1, 5, False
+    unparsed = {}
+    assert parse_pdf(tmp_path / "a.pdf", None, unparsed) == [(None, "flat")] * 40 and unparsed == {}
+
+    children.flat_holds = 0
+    with pytest.raises(PdfParseError, match=r"a\.pdf: over$"):
+        parse_pdf(tmp_path / "a.pdf")
+
+    children.flat_holds, children.slow, children.launches = 5, True, []
+    with pytest.raises(PdfParseError, match=r"a\.pdf: over$"):
+        parse_pdf(tmp_path / "a.pdf")
+    assert [launch[0] for launch in children.launches] == ["markdown", "flat"]
 
 
 def test_a_document_refused_later_is_flat_and_names_no_page(children, tmp_path):

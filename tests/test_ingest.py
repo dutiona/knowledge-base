@@ -3183,8 +3183,10 @@ def test_a_pdf_parsed_whole_says_nothing_of_unparsed_pages(kb_conn, tmp_path):
     assert "unparsed_pages" not in result
     assert set(_pages_named(kb_conn).values()) == {None}
     before = [row[0] for row in kb_conn.execute("SELECT content_hash FROM passages ORDER BY chunk_index")]
-    with _parsed_but(_SIMPLE_PAGES, {2: 0}):  # the notice is metadata: it changes no passage
-        assert ingest_file(kb_conn, pdf)["chunks_added"] == 0
+    with _parsed_but(_SIMPLE_PAGES, {2: 0}):  # the notice is metadata: it changes no passage, and reaches a stored one
+        again = ingest_file(kb_conn, pdf)
+    assert again["chunks_added"] == 0 and again["unparsed_pages"] == {"2": {"text_left_out": 0}}
+    assert _pages_named(kb_conn) == {"## Introduction": None, "## Methods": [2]}
     assert [row[0] for row in kb_conn.execute("SELECT content_hash FROM passages ORDER BY chunk_index")] == before
 
 

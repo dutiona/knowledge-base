@@ -69,7 +69,9 @@ def parse_pdf(
         if "over" in part:
             lost += time.monotonic() - started
             held, half = part["held"], part["held"] // 2
-            if mode == "flat" or not held or len(given_up) + 1 == part["page_count"]:
+            # The flat text of a whole document is halved on memory too, but gives up no page and gets no second time.
+            last_resort = mode == "flat" and (part["slow"] or not half)
+            if last_resort or not held or len(given_up) + 1 == part["page_count"]:
                 raise _refused(part["over"], given_up)
             if lost > MOST_LOST_S:
                 raise _refused(f"{part['over']}, and {lost:.0f} s went to slices that broke a limit", given_up)
@@ -228,9 +230,10 @@ def _readable(page: Any) -> tuple[str, int]:
         for line in block.get("lines", []):
             spans = line["spans"]
             left_out += sum(span["size"] < LEAST_TYPE_PT and bool(span["text"].strip()) for span in spans)
-            # A space can be a span of its own: without it two words become one.
-            if kept := "".join(span["text"] for span in spans if span["size"] >= LEAST_TYPE_PT).strip():
-                lines.append(kept)
+            # A space can be a span of its own, in any size: without it two words become one.
+            kept = [span["text"] for span in spans if span["size"] >= LEAST_TYPE_PT or not span["text"].strip()]
+            if text := "".join(kept).strip():
+                lines.append(text)
         if lines:
             blocks.append("\n".join(lines))
     return "\n\n".join(blocks), left_out
@@ -247,7 +250,9 @@ def main() -> None:
         page_count = doc.page_count
         wanted = range(int(first), min(int(first) + int(count), page_count))
         # The parent splits a slice it kills by the first count, and knows the last page of a document by the second.
-        Path(out).with_suffix(".held").write_text(f"{len(wanted)} {page_count}")
+        told = Path(out).with_suffix(".told")
+        told.write_text(f"{len(wanted)} {page_count}")
+        told.replace(Path(out).with_suffix(".held"))  # whole or not at all: it may be killed at any moment
         flat = [(None, doc[i].get_text()) for i in wanted] if mode == "flat" else []
         result: dict[str, Any] = {"page_count": page_count, "pages": flat}
         if mode == "readable":

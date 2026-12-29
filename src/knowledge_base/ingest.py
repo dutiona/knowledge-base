@@ -933,8 +933,8 @@ def reingest_file(
     are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
     a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
     recorded. Every new passage is embedded before the first write; any failure changes nothing. A PDF's result counts
-    its passages and names its ``page_text`` as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone
-    or was never ingested, and what ``ingest_file`` raises.
+    its passages and names its ``page_text`` and ``unparsed_pages`` as ``ingest_file``'s does. Raises
+    ``NotFoundError`` for a file that is gone or was never ingested, and what ``ingest_file`` raises.
     """
     source_uri = document_name(conn, path)
     path = path.resolve()
