@@ -19,6 +19,7 @@ from ..conclusions import (
 )
 from ..exceptions import NotFoundError
 from ..jobs import LINKS_JOB, submit_job
+from ..links import links_of
 from ..papers import (
     add_relationship,
     get_paper,
@@ -285,6 +286,22 @@ def suggest_relationships_tool(paper_id: int) -> str:
     """
     conn = _get_conn()
     return json.dumps(suggest_relationships(conn, paper_id))
+
+
+@tool(mcp)
+def related_papers(document: str) -> str:
+    """List the stored papers linked to one paper: those it cites, those that cite it, and those close in meaning.
+
+    Only registered papers have links. The closest papers, 5 of its folder and 3 of other folders, are close in meaning
+    by their whole text; that tells nothing else about how two papers relate. Citations, newest first, are found in the
+    text or added by hand, and some are missed. A list holds at most 20 papers; ``not_shown`` counts the others, which
+    this tool cannot list. A paper whose ``document`` is null is stored without a file: its links cannot be asked for.
+
+    Args:
+        document: The paper's document name as given: a search result's ``source_uri``, or a listed paper's
+            ``document``.
+    """
+    return json.dumps(links_of(_get_conn(), document))
 
 
 @tool(mcp)

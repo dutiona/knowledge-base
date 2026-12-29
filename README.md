@@ -33,7 +33,7 @@ Part of a [four-layer cognitive architecture](https://dutiona.github.io/papers/m
 └──────────────────┬──────────────────────────┘
                    │ MCP protocol
 ┌──────────────────▼──────────────────────────┐
-│  FastMCP Server (stdio: all tools; HTTP: 3)   │
+│  FastMCP Server (stdio: all tools; HTTP: 5)   │
 ├──────────────────────────────────────────────┤
 │  ingestion.py  │ search.py    │ papers.py    │
 │  embeddings.py │ extraction.py│ operations.py│
@@ -106,7 +106,7 @@ uv run knowledge-base --http 127.0.0.1:<port> --token-file /path/to/token-hashes
 ```
 
 Plain `knowledge-base` serves stdio: the local and maintenance surface, with every tool. `--http` serves only the
-four network tools, `search_index`, `judge_query`, `ingest_text` and `ingest_url`. Either way one `knowledge-base` process serves a
+five network tools, `search_index`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url`. Either way one `knowledge-base` process serves a
 database at a time: it holds the [store lock](#the-store-lock) for its whole life, so a second one, a second Claude
 Code session's stdio server included, exits 78 at start. Several clients share one database through one `--http`
 server.
@@ -502,8 +502,8 @@ stop timeout.
 Only `knowledge-base --http` serves HTTP through the token check; any other HTTP server of either hub (the full stdio
 hub or the network hub) runs no tool.
 
-Over HTTP the model sees exactly four tools: `search_index`, `judge_query` (the user's verdict on a search),
-`ingest_text` (a text or markdown document passed in, stored as `content://<machine>/<name>`) and `ingest_url` (a web
+Over HTTP the model sees exactly five tools: `search_index`, `judge_query` (the user's verdict on a search),
+`related_papers` (the papers linked to one paper), `ingest_text` (a text or markdown document passed in, stored as `content://<machine>/<name>`) and `ingest_url` (a web
 page's text). None takes a server path, configures the
 server, or removes or replaces a document; every failure is a tool error that never names the embedder. A document
 ingested by content from one machine is found by a search from any other. With the header read from standard input
@@ -531,7 +531,7 @@ uv run pytest tests/ -q
 
 ## MCP Tools
 
-48 tools over stdio, 4 over HTTP (`search_index`, `judge_query`, `ingest_text`, `ingest_url`). The tables below list the stdio
+49 tools over stdio, 5 over HTTP (`search_index`, `judge_query`, `related_papers`, `ingest_text`, `ingest_url`). The tables below list the stdio
 tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces.
 
 ### Ingest (6)
@@ -555,7 +555,7 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | `scan_relationships` | Make the links between papers again: citations and closest papers               |
 | `co_occurrence`      | Find papers that co-occur in ingestion sessions                                |
 
-### Papers (9)
+### Papers (10)
 
 | Tool                         | Description                                                      |
 | ---------------------------- | ---------------------------------------------------------------- |
@@ -563,9 +563,10 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | `get_paper_tool`             | Look up papers by ID, title, or DOI                              |
 | `add_relationship_tool`      | Record relationships between papers (extends, contradicts, etc.) |
 | `get_relationships_tool`     | Get all relationships for a paper                                |
+| `related_papers`             | The papers one paper cites, those that cite it, and its closest  |
 | `export_bibtex_tool`         | Export BibTeX for one or all papers                              |
 | `sync_bibtex_tool`           | Sync paper metadata from a .bib file                             |
-| `suggest_relationships_tool` | Suggest relationships based on vector similarity                 |
+| `suggest_relationships_tool` | Suggest citations from DOIs, title words, authors with years     |
 | `relocate_paper_tool`        | Move a paper's associated file to a new path                     |
 | `get_paper_paths_tool`       | List file paths associated with papers                           |
 
@@ -705,7 +706,7 @@ database and checked at every start (see [Configuration](#configuration)).
 ## Limitations
 
 - One process (SQLite WAL mode, no concurrent writers), shared over HTTP by every machine holding a token; each
-  reaches only the four network tools
+  reaches only the five network tools
 - Only the maintenance command `knowledge-base-ingest remove` removes a document ingested by URL or by content, or a
   file document whose file is gone; ingest keeps the earlier text of a changed document as
   [history](docs/usage/ingesting-documents.md#revisions), which only `reingest` (files) or `remove` drops
