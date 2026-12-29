@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import re
 from bisect import bisect_right
+from collections import Counter
 from pathlib import Path
 
 from .redact import link_extents
@@ -40,6 +41,14 @@ _TABLE_TITLE_RE = re.compile(
     r"[*_~`]*(?i:table|tableau)\s+[*_~`]*(?>[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?|[A-Z]+)"
     r"(?![A-Za-z\d,]|[*_~`]*\s+[a-z])(?=\W*\w)"
 )
+# What a table's label is told by (#819): see _is_label and _running_lines.
+_EMPHASIS_RE = re.compile(r"[*_~`]+")
+_NO_LABEL_RE = re.compile(
+    r"\s*(?:#|\||!\[|```|~~~|[-*+]\s|\d+[.)]\s|>|<|\*\*-----|[*_]*(?i:sources?|notes?)[*_]*\s*[:.])"
+)
+_LABEL_MAX_CHARS = 100
+_RUNNING_MAX_CHARS = 120
+_RUNNING_PAGES = 3
 IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 
 _SECTION_HEADING_RE = re.compile(r"^(#{1,2}) ", re.MULTILINE)
@@ -164,10 +173,11 @@ def _paragraph_split(
     base_offset: int,
     page_map: dict[int, int],
     image_dir: Path | None,
+    running: frozenset[str] | None,
 ) -> list[tuple[str, list[int]]]:
     """Split text at paragraph boundaries, respecting atomic tables.
 
-    A table and its title, or a heading and what follows it, are never parted.
+    A table and its title or label, or a heading and what follows it, are never parted.
     """
     paragraphs: list[tuple[str, int]] = []  # (paragraph, char_offset), the blank ones left out
     offset = base_offset
@@ -180,7 +190,7 @@ def _paragraph_split(
     for para, _ in paragraphs:
         body = "\n".join(line for line in para.strip().split("\n") if not _HEADING_RE.match(line)) or para
         kinds.append(("table" if _TABLE_LINE_RE.match(body) else "prose", body))
-    joined = _join_table_titles(kinds, 0)
+    joined = _join_table_titles(kinds, 0, running)
 
     units: list[tuple[str, int, int]] = []  # (text, start, end)
     glued = False  # to the paragraph before
@@ -243,15 +253,62 @@ def _split_prose_table_segments(body_lines: list[str]) -> list[tuple[str, str]]:
     return segments
 
 
-def _join_table_titles(segments: list[tuple[str, str]], tiny: int) -> list[tuple[str, str]]:
+def _bare(line: str) -> str:
+    """*line* without its emphasis marks, its white space collapsed."""
+    return " ".join(_EMPHASIS_RE.sub("", line).split())
+
+
+def _shape(line: str) -> str:
+    """What a running line keeps from page to page: its words, each number, a Roman one too, as ``#``."""
+    return re.sub(r"\d+|\b[ivxlcdm]+\b", "#", _bare(line).lower())
+
+
+def _running_lines(text: str, page_map: dict[int, int] | None) -> frozenset[str] | None:
+    """The shapes of the running headers and footers of *text*; None without pages, where none can be told.
+
+    A short line is one when it is among the first two or the last two paragraphs of three pages, or of every page of
+    a shorter document. On a single page nothing tells a header from a label, so each short line at its edge counts.
+    """
+    if not page_map:
+        return None
+    starts = sorted(page_map)
+    pages_with: Counter[str] = Counter()
+    for start, end in zip(starts, [*starts[1:], len(text)], strict=True):
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text[start:end]) if p.strip()]
+        edges = {*paragraphs[:2], *paragraphs[-2:]}
+        pages_with.update({_shape(p) for p in edges if "\n" not in p and len(_bare(p)) <= _RUNNING_MAX_CHARS})
+    return frozenset(line for line, pages in pages_with.items() if pages >= min(_RUNNING_PAGES, len(starts)))
+
+
+def _is_label(paragraph: str, running: frozenset[str]) -> bool:
+    """Whether *paragraph*, right above a table, says what the table holds: short, no sentence, no running line, and no
+    note or source, which belongs to the table above it."""
+    line = paragraph.strip()
+    bare = _bare(line)
+    return (
+        "\n" not in line
+        and len(bare) <= _LABEL_MAX_CHARS
+        and re.search(r"[^\W\d_]{3}", bare) is not None
+        and not bare.rstrip(")]\"'”’»").endswith((".", ":", ";", ",", "!", "?"))
+        and _NO_LABEL_RE.match(line) is None
+        and re.fullmatch(r"(?i)[ivxlcdm]+", bare) is None
+        and _shape(line) not in running
+    )
+
+
+def _join_table_titles(
+    segments: list[tuple[str, str]], tiny: int, running: frozenset[str] | None
+) -> list[tuple[str, str]]:
     """Move each table's title, the paragraph right above or below it, into the table's segment.
 
     A title between two tables is the upper one's when that one has none yet. What the title leaves of its own segment
-    goes with it when shorter than *tiny*: a page number or a running header is no passage.
+    goes with it when shorter than *tiny*: a page number or a running header is no passage. Without a title above it, a
+    table takes the short label there (``_is_label``), when *running* tells the running lines from it.
     """
     joined: list[tuple[str, str]] = []
     untitled = False  # the segment before is a table without a title
     for kind, text in segments:
+        labelled, title = False, ""
         if kind == "prose" and untitled:
             title, _, rest = text.strip().partition("\n\n")
             if _TABLE_TITLE_RE.match(title):
@@ -266,7 +323,12 @@ def _join_table_titles(segments: list[tuple[str, str]], tiny: int) -> list[tuple
                     title, rest = joined[-1][1].strip(), ""
                 joined[-1] = ("prose", rest)
                 text = f"{title.lstrip()}\n\n{text}"
+            elif running is not None and _is_label(title, running):
+                joined[-1] = ("prose", rest)
+                labelled = True
         untitled = kind == "table" and text.startswith("|")
+        if labelled:
+            text = f"{title.strip()}\n\n{text}"
         joined.append((kind, text))
     return joined
 
@@ -321,6 +383,7 @@ def chunk_markdown(
     merge_offset = 0
     merge_level: int | None = None
     pm = page_map or {}
+    running = _running_lines(text, page_map)
 
     def _flush_buffer() -> None:
         nonlocal merge_buffer, merge_offset, merge_level
@@ -375,7 +438,7 @@ def chunk_markdown(
         sec_pages = pages_for_range(start, sec_offset + len(section_text), pm)
 
         # Walk lines in order, alternating between prose and table segments
-        segments = _join_table_titles(_split_prose_table_segments(body_lines), max_chunk_size // 4)
+        segments = _join_table_titles(_split_prose_table_segments(body_lines), max_chunk_size // 4, running)
 
         heading_emitted = False
         for seg_type, seg_text in segments:
@@ -418,6 +481,7 @@ def chunk_by_section(
         return []
 
     pm = page_map or {}
+    running = _running_lines(text, page_map)
 
     # Split at H1/H2 boundaries
     sections = _split_at_pattern(text, _SECTION_HEADING_RE)
@@ -447,7 +511,7 @@ def chunk_by_section(
             result.append((sanitized, pages_for_range(start, offset + len(part), pm)))
         else:
             # Still too large — paragraph fallback
-            result.extend(_paragraph_split(opened, max_section_size, start, pm, image_dir))
+            result.extend(_paragraph_split(opened, max_section_size, start, pm, image_dir, running))
 
     return result
 

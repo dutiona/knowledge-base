@@ -224,3 +224,21 @@ def test_blank_paragraphs_do_not_shorten_the_pages():
         "a" * 10 + "\n\n" + "b" * 10,
         [0, 1],
     )
+
+
+@pytest.mark.parametrize("between", ["\n\n", "\n"])
+def test_a_short_label_is_not_parted_from_its_table(between):
+    prose, table = "Some text. " * 20, "|A|B|\n|---|---|\n|x|1|"
+    text = f"## A\n\n{prose}\n\nMean reversion predictor{between}{table}\n\n{prose}"
+    pages = {0: 1, len(text) + 2: 2, 2 * len(text): 3}
+    # 45 characters hold the table, but not the label with it: only the rule keeps the two together
+    chunks = [chunk for chunk, _ in _chunk_by_section(text, max_section_size=45, page_map=pages)]
+    assert f"Mean reversion predictor{between}{table}" in chunks
+
+
+def test_a_running_header_is_parted_from_the_table_in_the_section_cut():
+    prose, table = "Some text. " * 20, "|A|B|\n|---|---|\n|x|1|"
+    page = f"Some journal 12\n\n{table}\n\n{prose}"
+    text = "\n\n".join([page] * 3)
+    chunks = _chunk_by_section(text, max_section_size=30, page_map={i * (len(page) + 2): i + 1 for i in range(3)})
+    assert sum(chunk.startswith(table) for chunk, _ in chunks) == 3
