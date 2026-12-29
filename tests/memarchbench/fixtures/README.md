@@ -104,7 +104,8 @@ Every question of these two sets is `judged_by: model`: provisional until the ow
 
 ### The spans
 
-Of the 85 judgments of relevance 2, 67 have a span. A model reader was shown the question, the part and the passage,
+Of the 85 judgments of relevance 2 that these two sets were made with, 67 have a span (the 33 added since are counted
+below). A model reader was shown the question, the part and the passage,
 and quoted the shortest stretch that answers; the quote became a span only when it stands in the passage character for
 character and is at most 600 characters long (2 gave none: the answer is spread over more than that). A second
 model reader was then shown the question, the part and the quote alone, and said whether it answers: for 16 it
@@ -158,7 +159,8 @@ which the first trials did not grade, and a few that entered a run's first 10 si
 more, 9 came into the pools of questions about `C++` with the names whose signs count, #684, and one had a grade for
 one of its question's two parts only.) On 2026-12-29 the same two
 readers graded them, blind, each passage as if alone, the lower grade standing, and then what the new answers brought
-in, until no pool held an ungraded passage: nine rounds, 746 passages. After the fifth round, the 5 or 6 passages of the
+in, until every passage of a published paper in a scored question's pool had a grade for each of its parts: nine
+rounds, 746 passages. After the fifth round, the 5 or 6 passages of the
 document on each side of an ungraded one were given with it, so that a chain of partial answers ended sooner; so the set
 holds some grades of passages outside the pools. The two readers gave the same grade 707 times of 822, were one
 grade apart 115 times, and never two. (3 of the 746 came with their grades from other work by the same readers, #808.)
@@ -168,8 +170,9 @@ The set gained 827 lines: 821 of those grades, one part having had its own alrea
 19 have a span, by the method above: 3 had no stretch of 600 characters that answers, and for 11 the second reader said
 that the quote alone does not answer.
 
-**The first 24 were graded in two ways.** Their first passages were graded beside the others of their pool, and these as if
-alone, which gives a 2 more easily. So a near-answer graded 1 in 2026-12-26's pools might be a 2 today.
+**The first 24 questions hold grades of two kinds.** The passages graded on 2026-12-26 keep those grades: each was read
+beside the others of its pool. The passages graded on 2026-12-29 were each read as if alone, which gives a 2 more easily.
+So a passage that comes close to an answer may be a 1 among the first and a 2 among the second.
 
 ## The query vectors
 
