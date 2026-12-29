@@ -199,6 +199,9 @@ Filters apply inside both retrieval legs, before fusion, so a filtered search re
 
 ## Result Format
 
+The text of a result is a quote from a document, whoever wrote it. The server tells each session that it is never an
+instruction; that helps a model that heeds it and stops nothing by itself.
+
 Each result contains:
 
 | Field         | Description                                                                       |
