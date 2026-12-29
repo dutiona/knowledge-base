@@ -20,6 +20,8 @@ def _table(*rows: str) -> str:
         ),
         (_table("<th>a|b</th>", "<td>1 &lt; 2<br>or\n 3</td>"), "| a\\|b |\n| --- |\n| 1 < 2 or 3 |"),
         ("<TABLE border=1><TR><TD>a</TD></TR></TABLE>", "| a |\n| --- |"),
+        # a pipe that a formula already escapes keeps its one backslash: a second would free it
+        (_table(r"<td>$\|x\|$</td><td>a\\|b</td>"), "| $\\|x\\|$ | a\\\\\\|b |\n| --- | --- |"),
         (_table("<td>x<sup>2</sup></td>", "<td></td>"), "| x<sup>2</sup> |\n| --- |\n|  |"),
         # a row whose cells all come from the row above says nothing more
         (
@@ -53,6 +55,11 @@ def test_a_text_without_an_html_table_is_returned_as_it_is(text):
         pytest.param("Text <TABLE><tr><td>a", id="a table left open, in capitals"),
         pytest.param("a</td></tr></table>", id="a table never opened"),
         pytest.param("<table><tr><td>a<td>b</td></tr></table>", id="a cell left open"),
+        pytest.param("<table><tr><td>a</td></table>", id="a row left open"),
+        pytest.param("<table><tr><td>a</td><tr><td>b</td></tr></table>", id="a row left open before another"),
+        pytest.param("<table><td>a</td></table>", id="a cell outside a row"),
+        pytest.param("<table><tr></tr><td>a</td></table>", id="a cell after its row"),
+        pytest.param(_table("<td>a<![CDATA[b]]></td>"), id="text the parser would drop"),
         pytest.param("<table><tr>loose<td>a</td></tr></table>", id="text between the cells"),
         pytest.param("<table></table>", id="no cell"),
         *(

@@ -346,7 +346,17 @@ def test_a_supplied_formula_or_table_replaces_an_undamaged_page(kb_conn, tmp_pat
 
 @pytest.mark.usefixtures("stub_document_embedder")
 @pytest.mark.parametrize(
-    "extra", ["", "\nThe opening $f(x)$ keeps them.\n", "\n$$$$\n", "\n$$ $$\n", "\n---\n", "\na | b\n"]
+    "extra",
+    [
+        "",
+        "\nThe opening $f(x)$ keeps them.\n",
+        "\n$$$$\n",
+        "\n$$ $$\n",
+        "\n$$$$\nwords\n$$$$\n",
+        "\n|---||\n",
+        "\n---\n",
+        "\na | b\n",
+    ],
 )
 def test_a_supplied_page_without_a_formula_or_a_table_is_not_needed(kb_conn, tmp_path, extra):
     pdf = _pdf(tmp_path, {"1": _CLEAN_PAGE + "\nThe reader's own words.\n" + extra})

@@ -65,7 +65,8 @@ src/knowledge_base/
   documents.py     # document names: a file's place in the corpus folder, or its path; rebase-paths moves them
   ingest.py        # PDF/code/web/markdown ingestion pipeline
   pdf_parser.py    # PDF pages from bounded child processes
-  page_text.py     # Another reader's text for a PDF's damaged pages (the page file)
+  page_text.py     # Another reader's text for a PDF's damaged, formula and table pages (the page file)
+  html_tables.py   # The HTML tables of a supplied page as Markdown tables
   redact.py        # Secret redaction (memory-engine's rules); redact_assignment.py: its password rule; redact_store.py: the redact command
   search.py        # Hybrid search (FTS5 + sqlite-vec + RRF)
   search_names.py  # The names whose signs count in the keyword search (C++ is not C)

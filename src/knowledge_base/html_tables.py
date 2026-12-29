@@ -9,6 +9,8 @@ from typing import NamedTuple
 # The innermost tables: the tags of one around them are left over, and no search runs past the next table.
 _TABLE_RE = re.compile(r"<table\b(?:(?!<table\b).)*?</table\s*>", re.DOTALL | re.IGNORECASE)
 _TABLE_TAG_RE = re.compile(r"</?table\b", re.IGNORECASE)
+# A pipe with no backslash before it, or an even number of them, which leaves it unescaped.
+_BARE_PIPE_RE = re.compile(r"(?<!\\)((?:\\\\)*)\|")
 _SPAN_RE = re.compile(r"[1-9][0-9]{0,2}|1000")
 _MOST_CHARACTERS = 1_000_000  # merged cells are repeated: a few bytes of spans can ask for gigabytes
 
@@ -26,17 +28,19 @@ class _TableParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.rows: list[list[_Cell]] = []
         self.ok = True
+        self._in_row = False
         self._parts: list[str] | None = None  # of the open cell
         self._spans = (1, 1)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "tr":
-            self.ok &= self._parts is None
+            self.ok &= not self._in_row
+            self._in_row = True
             self.rows.append([])
         elif tag in ("td", "th"):
             held = dict(attrs)
             spans = [held.get(name, "1") or "" for name in ("rowspan", "colspan")]
-            if self._parts is not None or not self.rows or not all(map(_SPAN_RE.fullmatch, spans)):
+            if self._parts is not None or not self._in_row or not all(map(_SPAN_RE.fullmatch, spans)):
                 self.ok = False
                 return
             self._parts, self._spans = [], (int(spans[0]), int(spans[1]))
@@ -48,20 +52,23 @@ class _TableParser(HTMLParser):
             if self._parts is None:
                 self.ok = False
                 return
-            text = " ".join("".join(self._parts).split()).replace("|", "\\|")
+            text = _BARE_PIPE_RE.sub(r"\1\\|", " ".join("".join(self._parts).split()))
             self.rows[-1].append(_Cell(text, *self._spans))
             self._parts = None
-        elif self._parts is not None:
-            if tag in ("table", "tr"):
-                self.ok = False
-            elif tag != "br":
-                self._parts.append(f"</{tag}>")
+        elif tag in ("tr", "table"):
+            self.ok &= self._parts is None and self._in_row == (tag == "tr")
+            self._in_row = False
+        elif self._parts is not None and tag != "br":
+            self._parts.append(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
         if self._parts is not None:
             self._parts.append(data)
         elif data.strip():
             self.ok = False
+
+    def unknown_decl(self, data: str) -> None:
+        self.ok = False  # <![CDATA[text]]>, which the parser would drop
 
 
 def _markdown_table(source: str) -> str | None:
@@ -101,8 +108,8 @@ def markdown_tables(text: str) -> str | None:
     """*text* with each HTML table as a Markdown one, or None when one of them cannot be converted.
 
     The first row is the header, and a merged cell is repeated in each place it covers, so that every row keeps its
-    header. A table with a hole, overlapping cells, a table inside it, a tag left open, a span outside 1 to 1000 or
-    a million characters once its merged cells are repeated cannot be converted.
+    header. A table cannot be converted when it has a hole, overlapping cells, a table inside it, a row or cell left
+    open, text between its cells, a span outside 1 to 1000, or a million characters once its merged cells are repeated.
     """
     parts: list[str] = []
     end = 0

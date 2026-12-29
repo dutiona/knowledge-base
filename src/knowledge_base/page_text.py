@@ -24,10 +24,9 @@ _PICTURE_TEXT_RE = re.compile(r"\*\*----- Start of picture text.*?End of picture
 _BROKEN_WORD_RE = re.compile(r"-\s*\n\s*")
 _WORD_RE = re.compile(r"[a-z]{2,}")
 _PARAGRAPH_BREAK_RE = re.compile(r"\n\s*\n")
-# A display formula with something in it, or the separator row of a Markdown table.
-_FORMULA_OR_TABLE_RE = re.compile(
-    r"\$\$(?=[^$]*[^$\s]).+?\$\$|^[ \t]*\|(?=[ \t:|]*-)[ \t:|-]*\|[ \t]*$", re.DOTALL | re.MULTILINE
-)
+_DISPLAY_FORMULA_RE = re.compile(r"\$\$(.*?)\$\$", re.DOTALL)
+# With the pipes at both ends: the chunker keeps no other table whole.
+_TABLE_SEPARATOR_RE = re.compile(r"^[ \t]*\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*$", re.MULTILINE)
 
 # Chosen on 2,546 pages that an OCR model read (#776): none of the 383 damaged pages is refused, and 298 of 339 prose
 # paragraphs removed on purpose are caught. Stricter values refuse sound pages.
@@ -124,6 +123,12 @@ def keeps_prose(parser_page: str, supplied: str) -> bool:
     return all(sum(triple in have for triple in unit) / len(unit) >= _LOST_BELOW for unit in units)
 
 
+def _holds_formula_or_table(text: str) -> bool:
+    return _TABLE_SEPARATOR_RE.search(text) is not None or any(
+        formula.group(1).strip() for formula in _DISPLAY_FORMULA_RE.finditer(text)
+    )
+
+
 def choose(
     pages: list[tuple[int | None, str]], file: PageFile, is_damaged: Callable[[str], bool], where: Path
 ) -> tuple[list[tuple[int | None, str]], Chosen]:
@@ -145,7 +150,7 @@ def choose(
     for number, supplied in sorted(file.pages.items()):
         parser_number, parser_page = pages[number - 1]
         converted = markdown_tables(supplied)
-        better = converted is None or _FORMULA_OR_TABLE_RE.search(converted)
+        better = converted is None or _holds_formula_or_table(converted)
         if not is_damaged(parser_page) and not better:
             chosen.unneeded.append(number)
         elif parser_number is None:

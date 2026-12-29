@@ -62,8 +62,8 @@ searchable: the parser stores a display formula as a picture.
 of each page that was read, by its number from 1. It need not hold every page.
 
 `ingest` and `reingest` need a supplied page when the parser's page holds a damaged character, or when the supplied text
-holds a display formula (`$$…$$`; an inline `$x$` does not count) or a table, in Markdown or HTML. They use it in place
-of the parser's unless one of these holds, and the parser's page then stays:
+holds a display formula (`$$…$$`; an inline `$x$` does not count) or a table: in HTML, or in Markdown with a `|` at both
+ends of its rows. They use it in place of the parser's unless one of these holds, and the parser's page then stays:
 
 - `flat text`: the parser could only read the PDF as flat text, without pages;
 - `table`: an HTML table of the supplied text cannot be converted;
@@ -75,9 +75,9 @@ reader's own are dropped.
 
 **HTML tables become Markdown tables**, which are kept whole where other text is cut every 1,000 characters; a table past
 the embedding model's input limit is still cut, and only its first piece then has the header. The first row is the
-header, and a merged cell is repeated in each cell it covers. A table with a hole, a table inside it, a tag left open,
-text between its cells, or merged cells that would repeat into a million characters cannot be converted. This is for
-supplied pages only: Markdown files and web pages keep their HTML.
+header, and a merged cell is repeated in each cell it covers. A table with a hole, a table inside it, a row or cell left
+open, text between its cells, or merged cells that would repeat into a million characters cannot be converted. This is
+for supplied pages only: Markdown files and web pages keep their HTML.
 
 The last condition exists because a reader of images can drop text: a model was seen to stop after the first column of
 a page. KB compares each stretch of prose of the parser's page (a paragraph of 25 words or more, in windows of 60 words
