@@ -168,7 +168,9 @@ def cmd_reingest(args: argparse.Namespace) -> None:
     _require_current_store(args.db)
     conn = _get_conn(args.db)
     p = Path(args.path).expanduser().resolve()
-    result = reingest_file(conn, p, args.source_type, session_id=args.session_id)  # refuses a missing file
+    result = reingest_file(  # refuses a missing file
+        conn, p, args.source_type, session_id=args.session_id, allow_less_text=args.allow_less_text
+    )
 
     _print(result, quiet=args.quiet)
     unlinked = _link_papers_of(conn, [result])
@@ -452,6 +454,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_reingest.add_argument("path", help="File to re-ingest.")
     p_reingest.add_argument("--source-type", dest="source_type", default=None)
     p_reingest.add_argument("--session-id", dest="session_id", default=None)
+    p_reingest.add_argument(
+        "--allow-less-text",
+        action="store_true",
+        help="Replace the text even when the file now gives less than half of it; without this, nothing changes.",
+    )
 
     # -- ingest-url -----------------------------------------------------------
     p_url = sub.add_parser("ingest-url", help="Ingest a web page by URL.")

@@ -299,14 +299,14 @@ def test_reingesting_one_document_keeps_the_passage_searchable_through_the_other
     ingest_file(store, a)
     ingest_file(store, b)
 
-    a.write_text("Entirely other words.")
+    a.write_text("Entirely other words, on another subject than the one before.")
     assert reingest_file(store, a) == {"file": a_uri, "chunks_deleted": 0, "chunks_added": 1}
     (hit,) = search(store, "grayscale opening", mode="fts")
     assert hit.content == SHARED
     assert _holders(store, SHARED) == [(b_uri, "markdown", 0)]
 
     b.write_text(OWN)
-    assert reingest_file(store, b) == {"file": b_uri, "chunks_deleted": 1, "chunks_added": 0}
+    assert reingest_file(store, b, allow_less_text=True) == {"file": b_uri, "chunks_deleted": 1, "chunks_added": 0}
     assert search(store, "grayscale opening", mode="fts") == []
 
 
@@ -364,6 +364,7 @@ def test_a_reingest_of_a_file_that_comes_back_empty_changes_nothing(store, tmp_p
     path.write_text(empty)
     with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, empty)]):
         result = reingest_file(store, path)
+        assert reingest_file(store, path, allow_less_text=True) == result  # the option is for a shorter text
 
     assert (result["file"], result["chunks_deleted"], result["chunks_added"]) == (uri, 0, 0)
     assert result["warning"] == (
@@ -403,24 +404,94 @@ def test_a_new_pdf_of_images_alone_stores_them_and_says_that_it_has_no_text(stor
 
 
 @pytest.mark.parametrize("again", [ingest_file, reingest_file])
-def test_a_pdf_that_comes_back_empty_keeps_its_extracted_images(store, tmp_path, again):
+@pytest.mark.parametrize("reading", ["", "![](scan.png)"])
+def test_a_pdf_that_comes_back_empty_keeps_its_extracted_images(store, tmp_path, again, reading):
     path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
-
-    def parse(text, image):
-        def parsed(_path, image_dir, *_):
-            image_dir.mkdir(parents=True, exist_ok=True)
-            (image_dir / image).write_bytes(b"png")
-            return [(1, text)]
-
-        return patch("knowledge_base.ingest.parse_pdf", side_effect=parsed)
-
-    with parse(SHARED, "figure.png"):
+    with _parsed_with_image(SHARED, "figure.png"):
         ingest_file(store, path)
-    with parse("", "scan.png"):
+    with _parsed_with_image(reading, "scan.png"):
         again(store, path)
     images = pdf_image_dir(path, store)
     assert [file.name for file in images.iterdir()] == ["figure.png"]
     assert [folder.name for folder in images.parent.iterdir()] == [images.name]
+
+
+def _parts(count: int) -> str:
+    """*count* sections of one passage each, of the same length."""
+    return "\n\n".join(f"## Part {n:02}\n\n" + f"The part {n:02} speaks of grains. " * 20 for n in range(count))
+
+
+def _letters(text: str) -> int:
+    return sum(map(str.isalnum, text))
+
+
+def _parsed_with_image(text: str, image: str):
+    def parsed(_path, image_dir, *_):
+        image_dir.mkdir(parents=True, exist_ok=True)
+        (image_dir / image).write_bytes(b"png")
+        return [(1, text)]
+
+    return patch("knowledge_base.ingest.parse_pdf", side_effect=parsed)
+
+
+def test_a_reingest_of_a_much_shorter_file_changes_nothing(store, tmp_path):
+    """#850: a parser that gives up after the title, or a sync that cuts the file, is no wish to drop the rest."""
+    path, uri = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    with _parsed_with_image(_parts(12), "figure.png"):
+        ingest_file(store, path)
+    before = _ids(store, uri)
+    assert len(before) == 12
+    record_conclusion(store, "claim", source_chunk_ids=list(before.values())[-1:])
+
+    with _parsed_with_image(_parts(4), "other.png"):
+        result = reingest_file(store, path)
+    assert (result["chunks_deleted"], result["chunks_added"]) == (0, 0)
+    assert result["warning"] == (
+        f"nothing was changed: this file now gives {_letters(_parts(4)):,} letters of text, less than half of the "
+        f"{_letters(_parts(12)):,} stored from it. If it was cut by mistake, repair it and run this again. "
+        "If the shorter text is right: knowledge-base-ingest reingest --allow-less-text."
+    )
+    assert _ids(store, uri) == before and len(get_conclusions(store)) == 1
+    assert [file.name for file in pdf_image_dir(path, store).iterdir()] == ["figure.png"]
+
+    with _parsed_with_image(_parts(4), "other.png"):
+        allowed = reingest_file(store, path, allow_less_text=True)
+    assert "warning" not in allowed and allowed["chunks_deleted"] == 8
+    assert len(_ids(store, uri)) == 4 and get_conclusions(store) == []
+    assert [file.name for file in pdf_image_dir(path, store).iterdir()] == ["other.png"]
+
+
+@pytest.mark.parametrize(("parts", "goes_through"), [(9, True), (7, True), (5, False)])
+def test_a_reingest_drops_up_to_half_of_the_text(store, tmp_path, parts, goes_through):
+    path, uri = _file(tmp_path, "note.md", _parts(12))
+    ingest_file(store, path)
+    held = len(_ids(store, uri))
+    path.write_text(_parts(parts))
+    assert ("warning" not in reingest_file(store, path)) is goes_through
+    assert (len(_ids(store, uri)) < held) is goes_through
+
+
+def test_the_text_compared_is_the_current_one_not_the_history(store, tmp_path):
+    path, uri = _file(tmp_path, "note.md", _parts(12))
+    ingest_file(store, path)
+    path.write_text(_parts(4))
+    assert "warning" not in ingest_file(store, path)  # keeps the longer text as history
+    result = reingest_file(store, path)
+    assert "warning" not in result and result["chunks_deleted"] > 0
+    assert {revision for revision, *_ in _revisions(store, uri)} == {2}
+
+
+def test_a_failed_ingest_gives_the_images_back(store, tmp_path, stub_document_embedder):
+    path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    with _parsed_with_image(SHARED, "figure.png"):
+        ingest_file(store, path)
+    failing = patch("knowledge_base.ingest._embed_with_config", side_effect=httpx.ConnectError("down"))
+    for again in (ingest_file, reingest_file):
+        with _parsed_with_image(OWN, "other.png"), failing, pytest.raises(httpx.ConnectError):
+            again(store, path)
+        images = pdf_image_dir(path, store)
+        assert [file.name for file in images.iterdir()] == ["figure.png"]
+        assert [folder.name for folder in images.parent.iterdir()] == [images.name]
 
 
 def test_an_ingest_of_a_file_without_text_says_that_nothing_was_stored(store, tmp_path):
