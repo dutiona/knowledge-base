@@ -79,11 +79,37 @@ def test_a_row_that_fits_beside_the_header_alone_keeps_the_header():
     assert sum(title in piece for piece in pieces) == 1
 
 
-def test_the_line_before_a_table_is_repeated_only_when_it_is_its_title():
+@pytest.mark.parametrize(
+    "before",
+    [
+        "The text goes on here, and ends.",
+        "The text goes on\n\n## Results",
+        "Table 1: it goes on\n\n## Results",
+        "The text.\n\nPage 4: it goes on",
+    ],
+)
+def test_the_line_before_a_table_is_repeated_only_when_it_is_its_title(before):
     rows = _rows(20)
-    pieces = _cut(f"The text goes on here, and ends.\n\n{HEAD}{rows}")
+    pieces = _cut(f"{before}\n\n{HEAD}{rows}")
     assert sum("goes on" in piece for piece in pieces) == 1
     assert all(piece.startswith(HEAD) for piece in pieces[1:])
+
+
+@pytest.mark.parametrize("after", ["", "\n\nTable 2: Second"])
+def test_a_title_between_two_tables_is_the_upper_ones_alone(after):
+    first, second = _rows(20), _rows(20, first=500)
+    pieces = _cut(f"{HEAD}{first}\nTable 1: First\n\n{HEAD}{second}{after}")
+    for piece in pieces:
+        rows = [line for line in piece.splitlines() if line.startswith("| row")]
+        assert ("Table 1" in piece) == any(row in first for row in rows)
+        assert ("Table 2" in piece) == (bool(after) and any(row in second for row in rows))
+
+
+def test_a_cut_between_a_title_and_its_table_leaves_the_title_with_both():
+    rows, title = _rows(20), "Table 2: Values"
+    pieces = _cut(f"{'word ' * 28}\n\n{title}\n\n{HEAD}{rows}")
+    assert title in pieces[0] and "| row" not in pieces[0]
+    assert all(piece.startswith(f"{title}\n\n{HEAD}| row") for piece in pieces[1:])
 
 
 def test_each_piece_has_the_header_of_its_own_table():

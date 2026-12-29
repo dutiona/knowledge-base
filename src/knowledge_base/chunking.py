@@ -36,19 +36,21 @@ CHUNK_OVERLAP = 200
 # ---------------------------------------------------------------------------
 
 _HEADING_RE = re.compile(r"^(#{1,6}) ", re.MULTILINE)
+_HEADING_LINE_RE = re.compile(r"^#{1,6} .*\n?", re.MULTILINE)
 _TABLE_LINE_RE = re.compile(r"^\|.*\|", re.MULTILINE)
 _TABLE_RE = re.compile(r"(?:^\|.*\|.*(?:\n|\Z))+", re.MULTILINE)
 _SEPARATOR_RE = re.compile(r"\|[\s:|-]*-[\s:|-]*")
 _TABLE_NUMBER = r"[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?"
 # "Table 3: ...", "**TABLE IV** ...", "Tab. 2.1 : ...", "Table1 ...", "- Table 3: ..."; "Table 3 shows" is a sentence.
 _TABLE_TITLE_RE = re.compile(
-    rf"(?:[-*+]\s+)?[*_~`]*(?:(?i:table|tableau)\s+[*_~`]*(?>{_TABLE_NUMBER}|[A-Z]+)"
-    rf"|(?i:table|tableau|tab\.\s*)[*_~`]*(?>{_TABLE_NUMBER}))"
+    rf"(?:(?:[-*+]|\d+[.)])\s+)?[*_~`]*(?:(?i:table|tableau)\s+[*_~`]*(?>{_TABLE_NUMBER}|[A-Z]+)"
+    rf"|(?i:table|tableau)[*_~`]*(?>{_TABLE_NUMBER})|(?i:tab)\.\s*[*_~`]*(?>{_TABLE_NUMBER}|[IVXLC]+))"
     r"(?![A-Za-z\d,]|[*_~`]*\s+[a-z])(?=\W*\w)"
 )
 # "TABLE III" alone: the next paragraph is what it says (#841).
 _TABLE_NUMBER_RE = re.compile(rf"[*_~`]*(?i:table|tableau|tab\.)\s*[*_~`]*(?:{_TABLE_NUMBER}|[IVXLC]+)[*_~`.:]*")
 _TITLE_TEXT_MAX_CHARS = 300
+_FIGURE_RE = re.compile(r"\W*(?i:figure|fig\.)")
 # What a table's label is told by (#819): see _is_label and _running_lines.
 _EMPHASIS_RE = re.compile(r"[*_~`]+")
 _NO_LABEL_RE = re.compile(
@@ -197,7 +199,7 @@ def _paragraph_split(
     for para in text.split("\n\n"):
         if para.strip():
             before, at = paragraphs[-1] if paragraphs else ("", 0)
-            if at + len(before) + 2 == offset and _is_split_title(before, para):
+            if _is_split_title(before, para):
                 paragraphs[-1] = (f"{before}\n\n{para}", at)
             else:
                 paragraphs.append((para, offset))
@@ -322,12 +324,13 @@ def _is_label(paragraph: str, running: frozenset[str]) -> bool:
 
 
 def _is_split_title(number: str, text: str) -> bool:
-    """Whether two paragraphs are a table's title: its *number* alone, then its *text*, neither long nor a table."""
-    said = text.strip()
+    """Whether two paragraphs are a table's title: its *number* alone, then its *text*, which is short and no heading,
+    list item, note, table, or caption of a figure."""
     return (
         _TABLE_NUMBER_RE.fullmatch(number.strip()) is not None
-        and 0 < len(said) <= _TITLE_TEXT_MAX_CHARS
-        and _TABLE_LINE_RE.match(said) is None
+        and 0 < len(text.strip()) <= _TITLE_TEXT_MAX_CHARS
+        and _NO_LABEL_RE.match(text) is None
+        and _FIGURE_RE.match(text) is None
     )
 
 
@@ -349,16 +352,28 @@ def _title_at_start(text: str) -> tuple[str, str] | None:
     return (f"{first}\n\n{second}", after) if _is_split_title(first, second) else None
 
 
-def table_title(text: str, start: int, end: int) -> tuple[str, bool]:
-    """The title, or the short label, of the table at *start* to *end* of a passage, and whether it stands above it."""
-    above = "\n".join(line for line in text[:start].split("\n") if not _HEADING_RE.match(line))
-    if found := _title_at_end(above):
-        return found[1].strip(), True
-    label = above.rstrip().rpartition("\n\n")[2].strip()
-    if label and _is_label(label, frozenset()):
-        return label, True
-    below = _title_at_start(text[end:])
-    return (below[0] if below else ""), False
+def titled_tables(text: str) -> Iterator[tuple[int, list[str], str, bool]]:
+    """Each table of ``tables``, with its title or label in this passage ("" for none) and whether that stands above it.
+
+    As in ``_join_table_titles``, a title between two tables is the upper one's when that one has none above. Which
+    lines run through the paper is not known here, so a label counts only as the first text of its section.
+    """
+    own = 0  # where the text that no table before has taken begins
+    for start, lines in tables(text):
+        end = start + sum(map(len, lines))
+        above = text[own:start]
+        if headings := list(_HEADING_LINE_RE.finditer(above)):
+            above = above[headings[-1].end() :]
+        found = _title_at_end(above)
+        title = found[1].strip() if found else above.strip()
+        own = end
+        if found or _is_label(title, frozenset()):
+            yield start, lines, title, True
+        elif below := _title_at_start(text[end:]):
+            own = text.index(below[0], end) + len(below[0])
+            yield start, lines, below[0], False
+        else:
+            yield start, lines, "", False
 
 
 def _join_table_titles(

@@ -279,6 +279,8 @@ PROSE = " ".join(f"word{i}" for i in range(300))  # 2,600 characters: its sectio
         "Tab. 4.7 : Impact",
         "**Table1** Results",
         "- Table 3: Results",
+        "1. Table 3: Results",
+        "Tab. III: Results",
         "TABLE III\n\nA COMPARISON OF THE BEST CONSTANTS",
         "**Table C.1**\n\n_Eigenvalues of S_",
         "Table 2.\n\nPercentage of Subjects (Experiment 1).",
@@ -324,6 +326,8 @@ def test_tables_in_a_row_keep_their_own_titles(above):
         "Table1 shows the results.",
         "Tablet 3: A device.",
         "FIGURE 2\n\nThe text of a figure.",
+        "TABLE I\n\nFigure 2: A curve.",
+        "TABLE I\n\n- An item.",
     ],
 )
 def test_a_line_that_is_no_table_title_stays_in_the_text(line):

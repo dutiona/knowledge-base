@@ -190,7 +190,7 @@ def test_a_last_heading_is_kept():
     assert [chunk for chunk, _ in _chunk_by_section("## A\nText.\n\n## Last\n")] == ["## A\nText.", "## Last"]
 
 
-@pytest.mark.parametrize("title", ["Table 1: Results", "TABLE I\n\nRESULTS"], ids=["one", "two paragraphs"])
+@pytest.mark.parametrize("title", ["Table 1: Results", "TABLE I\n\nRESULTS", "TABLE I\n\n\n\nRESULTS"])
 @pytest.mark.parametrize("above", [True, False], ids=["above", "below"])
 def test_a_table_keeps_its_title(above, title):
     """A long section is cut between paragraphs, but never between a table and its title (#767)."""
@@ -205,7 +205,7 @@ def test_a_table_keeps_its_title(above, title):
     chunks = _chunk_by_section(text, max_section_size=size, page_map={0: 0, offset: 1, offset + 5: 2})
     assert "".join("".join(chunk for chunk, _ in chunks).split()) == "".join(text.split())
     ((chunk, pages),) = [(chunk, pages) for chunk, pages in chunks if "|x|" in chunk]
-    assert chunk.startswith(pair)
+    assert "".join(chunk.split()).startswith("".join(pair.split()))
     assert pages[0] == 1
 
 
