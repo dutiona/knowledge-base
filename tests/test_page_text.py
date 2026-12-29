@@ -538,3 +538,39 @@ def test_a_bad_page_file_fails_its_pdf_alone_and_no_page_file_is_a_document(kb_c
     assert [Path(result["file"]).parent.name for result in results] == ["a", "b"]
     assert "pdf_sha256" in results[0]["error"] and results[0]["chunks_added"] == 0
     assert results[1]["page_text"]["used"] == [2]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("read", [ingest_file, reingest_file])
+def test_a_passage_that_cannot_be_placed_names_its_sections_pages_and_is_counted(kb_conn, tmp_path, read):
+    """The paper is stored all the same (#824); an answer without such a passage does not speak of it."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+    with _parsed([(1, "## Methods\n\n" + "one two three " * 100), (2, "four five six " * 100)]):
+        assert "pages_uncertain" not in ingest_file(kb_conn, pdf)
+        with patch("knowledge_base.chunking._place", return_value=None):
+            result = read(kb_conn, pdf)
+    rows = [json.loads(row["metadata"]) for row in kb_conn.execute("SELECT metadata FROM passages")]
+    assert result["pages_uncertain"] == len(rows) > 2
+    assert [(row["pages"], row["pages_uncertain"]) for row in rows] == [([1, 2], True)] * len(rows)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_passage_cut_again_for_the_embedder_is_counted_when_it_runs_over_pages(kb_conn, tmp_path):
+    """Its pieces have the pages of the whole; on one page that is their own."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+
+    def halves(_conn, texts, _resplit):
+        return [[text[: len(text) // 2], text[len(text) // 2 :]] for text in texts]
+
+    pages = [
+        (1, "## Methods\n\nOn the first page alone."),
+        (2, "## Results\n\nOn the second"),
+        (3, "and on the third."),
+    ]
+    with _parsed(pages), patch("knowledge_base.ingest._bounded_chunks", halves):
+        result = ingest_file(kb_conn, pdf)
+    rows = [json.loads(r["metadata"]) for r in kb_conn.execute("SELECT metadata FROM passages ORDER BY chunk_index")]
+    assert [(row["pages"], row.get("pages_uncertain")) for row in rows] == [([1], None)] * 2 + [([2, 3], True)] * 2
+    assert result["pages_uncertain"] == 2

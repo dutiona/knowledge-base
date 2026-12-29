@@ -32,6 +32,8 @@ a quote taken from the page, misses it.
 
 The result of `ingest` and `reingest` counts this for a PDF: `passages` is the number of distinct text passages the file
 gave, and `damaged_passages` how many of them hold U+FFFD or a control character other than a tab or a line break.
+`pages_uncertain` is there only when some passages name more pages than their own: those of the section they are part
+of, when they cannot be placed in its text, or those of a very long passage that was cut again for the embedder.
 
 `knowledge-base-ingest status --damaged` lists the PDFs of a store that hold at least one damaged passage, the largest
 share first. It only reads, and runs beside a server:

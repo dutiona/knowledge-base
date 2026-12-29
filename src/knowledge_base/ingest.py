@@ -602,32 +602,38 @@ def _file_chunks(
             )
             items.append((i, ac["text"], _content_hash(ac["text"]), meta))
     elif source_type == "pdf":
+        unplaced: set[int] = set()
         if effective_strategy == "semantic":
             md_chunks = _chunk_by_section(text, page_map=page_map, image_dir=image_dir if page_map else None)
         else:
-            md_chunks = _chunk_markdown(text, page_map=page_map, image_dir=image_dir if page_map else None)
+            md_chunks = _chunk_markdown(
+                text, page_map=page_map, image_dir=image_dir if page_map else None, unplaced=unplaced
+            )
         if not md_chunks:
             return [], effective_strategy, notes
         # The split counts, and looks up, the text that is stored (#592).
         md_chunks = [(scrub(chunk_text), pages) for chunk_text, pages in md_chunks]
         # A piece keeps its parent's pages and lists the images whose reference starts in it. They are read from
         # the whole parent, because a cut can fall inside a reference's caption.
-        split: list[tuple[str, list[int], list[str]]] = []
+        split: list[tuple[str, dict, list[str]]] = []
         pieces_of = _bounded_chunks(conn, [chunk_text for chunk_text, _ in md_chunks], resplit)
-        for (chunk_text, pages), pieces in zip(md_chunks, pieces_of, strict=True):
+        for at_chunk, ((chunk_text, pages), pieces) in enumerate(zip(md_chunks, pieces_of, strict=True)):
+            # A piece of a passage that the embedder's limit cuts again has no place of its own either.
+            uncertain = at_chunk in unplaced or (len(pieces) > 1 and len(pages) > 1)
+            where = {"pages": pages} | ({"pages_uncertain": True} if uncertain else {})
             refs = [(m.start(), Path(m.group(2)).name) for m in _IMAGE_REF_RE.finditer(chunk_text)]
             start = 0
             for piece in pieces:
                 end = start + len(piece)
-                split.append((piece, pages, [name for at, name in refs if start <= at < end]))
+                split.append((piece, where, [name for at, name in refs if start <= at < end]))
                 start = end
         try:
             extractor_tag = f"pymupdf4llm@{version('pymupdf4llm')}"
         except PackageNotFoundError:
             extractor_tag = "pymupdf4llm"
         items = []
-        for i, (chunk_text, chunk_pages, images) in enumerate(split):
-            chunk_meta: dict = {"extractor": extractor_tag, "pages": chunk_pages}
+        for i, (chunk_text, where, images) in enumerate(split):
+            chunk_meta: dict = {"extractor": extractor_tag, **where}
             if images:
                 chunk_meta["images"] = images
             items.append((i, chunk_text, _content_hash(chunk_text), json.dumps(chunk_meta)))
@@ -792,6 +798,12 @@ def _damage(texts: Iterable[str]) -> dict[str, int]:
     return {"passages": len(damaged), "damaged_passages": sum(damaged)}
 
 
+def _uncertain_pages(items: list[_Item]) -> dict[str, int]:
+    """How many passages name the pages of the longer text they were cut from, for want of their own; {} for none."""
+    count = sum("pages_uncertain" in json.loads(metadata) for _index, _text, _hash, metadata in items)
+    return {"pages_uncertain": count} if count else {}
+
+
 def _store_document(
     conn: sqlite3.Connection,
     items: list[_Item],
@@ -841,12 +853,13 @@ def ingest_file(
 
     Returns ``file``, the document's name (``documents.document_name``, which may refuse the file), ``chunks_added`` and
     ``chunks_skipped``, with ``revision`` and ``chunks_superseded`` when it holds text, and for a PDF ``passages`` and
-    ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character. A PDF with
-    a page file beside it also returns ``page_text``: the reader, the pages ``used``, those ``refused`` with the reason,
-    and how many were ``unneeded`` (``page_text.choose``). One with a page that breaks the parser's limits returns
-    ``unparsed_pages``: each such page, and how many pieces of its text were left out. Raises ``PdfParseError`` or
-    ``NotTextError`` when the file cannot be read as its type, and ``PageTextError`` when its page file is refused or
-    when ingesting it would undo a repair made from one; nothing is then stored.
+    ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character, with
+    ``pages_uncertain`` when some passages name the pages of a longer text (#824). A PDF with a page file beside it also
+    returns ``page_text``: the reader, the pages ``used``, those ``refused`` with the reason, and how many were
+    ``unneeded`` (``page_text.choose``). One with a page that breaks the parser's limits returns ``unparsed_pages``:
+    each such page, and how many pieces of its text were left out. Raises ``PdfParseError`` or ``NotTextError`` when the
+    file cannot be read as its type, and ``PageTextError`` when its page file is refused or when ingesting it would undo
+    a repair made from one; nothing is then stored.
     """
     name = document_name(conn, path)  # first: a refused file is not read
     path = path.resolve()
@@ -865,7 +878,7 @@ def ingest_file(
 
     result: dict = {"file": name, **stored.answer()}
     if source_type == "pdf":
-        result |= _damage(stored.held.values())
+        result |= _damage(stored.held.values()) | _uncertain_pages(items)
     result |= notes.answer()
 
     if stored.added == 0 and stored.skipped > 0:
@@ -1004,7 +1017,7 @@ def reingest_file(
 
     result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
     if source_type == "pdf":
-        result |= _damage(document.values())
+        result |= _damage(document.values()) | _uncertain_pages(items)
     result |= notes.answer()
     return result
 

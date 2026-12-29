@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
@@ -229,12 +230,18 @@ def test_a_heading_without_text_opens_the_next_passage(headings, section):
     assert after == others
 
 
-@pytest.mark.parametrize("body", ["Some text. " * 60, "Some text. " * 200], ids=["one chunk", "split"])
-def test_a_heading_without_text_gives_its_page(body):
-    """The passage a heading opens starts on the heading's page and still ends on the section's last one."""
+@pytest.mark.parametrize(
+    ("body", "pages"),
+    [
+        pytest.param("Some text. " * 60, [0, 1, 2], id="one chunk"),
+        pytest.param("Some text. " * 200, [0, 1], id="split"),
+    ],
+)
+def test_a_heading_without_text_gives_its_page(body, pages):
+    """The passage a heading opens starts on the heading's page and ends where its own text does."""
     heading, section = "## 4 Results\n\n", f"## Next\n{body}"
     page_map = {0: 0, len(heading): 1, len(heading + section) - 5: 2}
-    assert _chunk_markdown(heading + section, page_map=page_map)[0][1] == [0, 1, 2]
+    assert _chunk_markdown(heading + section, page_map=page_map)[0][1] == pages
 
 
 def test_a_last_heading_is_kept():
@@ -443,3 +450,63 @@ def test_a_label_costs_no_word():
     passages = [chunk for chunk, _ in _chunk_markdown(text, page_map=page_map)]
     assert any(passage.startswith("Mean reversion predictor\n\n|A|B|") for passage in passages)
     assert Counter(text.split()) <= Counter(" ".join(passages).split())  # windows overlap: a word can only be more
+
+
+# --- the pages of a piece of a long section (#824) ---
+
+
+def _page(number: int, words: int = 150) -> str:
+    """Prose whose every word says which page it is on."""
+    return " ".join(f"p{number}w{i:03}" for i in range(words)) + "\n\n"
+
+
+def _document(*pages: str) -> tuple[str, dict[int, int]]:
+    """The pages as one text, and where each begins, numbered from 1."""
+    page_map, text = {}, ""
+    for number, page in enumerate(pages, 1):
+        page_map[len(text)] = number
+        text += page
+    return text, page_map
+
+
+def _pages_read(passage: str) -> list[int]:
+    return sorted({int(number) for number in re.findall(r"p(\d+)w\d{3}", passage)})
+
+
+def test_a_piece_of_a_long_section_names_its_own_pages():
+    table = "| p3w900 | p3w901 |\n| --- | --- |\n" + "".join(f"| p3w{i} | p3w{i} |\n" for i in range(902, 920)) + "\n"
+    text, page_map = _document("## Results\n" + _page(1), _page(2), _page(3) + table, _page(4))
+
+    passages = _chunk_markdown(text, page_map=page_map)
+
+    assert len(passages) > 4
+    assert [pages for _, pages in passages] == [_pages_read(passage) for passage, _ in passages]
+    assert next(pages for passage, pages in passages if passage.startswith("| p3w900")) == [3]
+
+
+def test_a_repeated_text_is_found_at_its_own_place():
+    """Windows of one text said again and again differ by nothing but their place."""
+    text, page_map = _document("## Results\n" + "again and " * 200, "again and " * 200, "again and " * 200)
+    pages = [pages for _, pages in _chunk_markdown(text, page_map=page_map)]
+    assert pages[0] == [1] and pages[-1] == [3]
+    assert pages == sorted(pages)
+
+
+def test_a_heading_kept_with_the_text_it_opens_counts_for_its_page():
+    text, page_map = _document("## p1w000\n\n", _page(2))
+    first, *rest = _chunk_markdown(text, page_map=page_map)
+    assert first[1] == [1, 2]
+    assert [pages for _, pages in rest] == [[2]] * len(rest)
+
+
+@pytest.mark.parametrize("gap", ["\n\n", "\n\n\n\n", "\n \n\n"])
+@pytest.mark.parametrize("above", [True, False], ids=["title above", "title below"])
+def test_a_table_kept_with_its_title_names_their_page(gap, above):
+    """The blank lines between the two are not stored, so the passage does not stand in the text as it is."""
+    table, title = "| a | b |\n| --- | --- |\n| p2w900 | p2w901 |", "Table 1: p2w000"
+    text, page_map = _document(
+        "## Results\n" + _page(1), gap.join([title, table] if above else [table, title]) + "\n\n", _page(3)
+    )
+    passages = _chunk_markdown(text, page_map=page_map)
+    assert [pages for passage, pages in passages if "p2w900" in passage and "p2w000" in passage] == [[2]]
+    assert passages[-1][1] == [3]
