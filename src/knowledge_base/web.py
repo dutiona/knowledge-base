@@ -1154,7 +1154,8 @@ def ingest_url(
     }
 
     if not text.strip():
-        warning = f"the page's text was not stored: {no_text_warning(conn, source_uri, 'page')}"
+        script = "" if browser_rendered else " A page that builds its text with a script needs browser rendering."
+        warning = f"the page's text was not stored: {no_text_warning(conn, source_uri, 'page', script)}"
         return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning}
 
     stored = ingest_text(

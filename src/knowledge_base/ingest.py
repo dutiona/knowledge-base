@@ -445,7 +445,8 @@ def _extract_pdf_markdown(
 def _extract_pdf(
     path: Path, image_dir: Path, check: _RepairCheck | None = None
 ) -> tuple[str, dict[int, int], _PageNotes]:
-    """:func:`_extract_pdf_markdown` into a fresh *image_dir*; a failure leaves the figures of an earlier ingest."""
+    """:func:`_extract_pdf_markdown` into a fresh *image_dir*; a failure leaves the figures of an earlier ingest, and so
+    does a PDF without text, which changes nothing stored (#844)."""
     earlier = image_dir.with_name(f"{image_dir.name}.earlier")
     if earlier.exists():  # an ingest killed here left them, and a partial image_dir
         shutil.rmtree(image_dir, ignore_errors=True)
@@ -458,6 +459,9 @@ def _extract_pdf(
         if earlier.exists():
             earlier.rename(image_dir)
         raise
+    if earlier.exists() and not extracted[0].strip():
+        shutil.rmtree(image_dir, ignore_errors=True)
+        earlier.rename(image_dir)
     shutil.rmtree(earlier, ignore_errors=True)
     return extracted
 
@@ -849,14 +853,10 @@ def _store_document(
 
 
 def no_text_warning(conn: sqlite3.Connection, source_uri: str, source: str, hint: str = "") -> str:
-    """What an ingest answers when *source*, a file or a page, gave no text (#845): a reason, and none to retry."""
+    """Why *source*, a file or a page, had no text to store, and that its earlier text stays, if any (#845)."""
     held = "SELECT 1 FROM passages WHERE source_uri = ? AND source_type <> 'figure'"
     stays = conn.execute(held, (source_uri,)).fetchone() is not None
-    return (
-        f"no text was found in this {source}.{hint}"
-        f"{' The text stored from it earlier stays.' if stays else ''}"
-        f" Running this again on the same {source} gives the same answer."
-    )
+    return f"no text was found in this {source}.{hint}{' The text stored from it earlier stays.' if stays else ''}"
 
 
 def ingest_file(
@@ -904,7 +904,10 @@ def ingest_file(
     result |= notes.answer()
     if not items:
         scan = " A PDF without text is usually a scan, pictures of its pages." if source_type == "pdf" else ""
-        result["warning"] = f"nothing was stored: {no_text_warning(conn, name, 'file', scan)}"
+        result["warning"] = (
+            f"nothing was stored: {no_text_warning(conn, name, 'file', scan)}"
+            " Running this again on the same file gives the same answer."
+        )
 
     if stored.added == 0 and stored.skipped > 0:
         from .papers import compute_file_hash
@@ -1003,7 +1006,7 @@ def reingest_file(
         if not items:  # an emptied file, or one a parser reads as empty, is no wish to delete the document
             counts = _damage([]) if source_type == "pdf" else {}
             return {"file": source_uri, "chunks_deleted": 0, "chunks_added": 0, **counts, **notes.answer()} | {
-                "warning": "nothing was changed: no text was found in this file, so the text stored from it earlier "
+                "warning": "nothing was changed: no text was found in this file, so what was stored from it earlier "
                 "stays. Running this again on the same file gives the same answer. To take the document out of the "
                 "store: delete the file or move it away, then run knowledge-base-ingest remove with the server stopped."
             }

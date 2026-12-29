@@ -27,6 +27,7 @@ from knowledge_base.ingest import (
     ingest_directory,
     ingest_file,
     ingest_text,
+    pdf_image_dir,
     reingest_file,
     remove_document,
 )
@@ -353,7 +354,7 @@ def test_a_reingest_of_a_file_that_comes_back_empty_changes_nothing(store, tmp_p
 
     assert (result["file"], result["chunks_deleted"], result["chunks_added"]) == (uri, 0, 0)
     assert result["warning"] == (
-        "nothing was changed: no text was found in this file, so the text stored from it earlier stays. "
+        "nothing was changed: no text was found in this file, so what was stored from it earlier stays. "
         "Running this again on the same file gives the same answer. "
         "To take the document out of the store: delete the file or move it away, "
         "then run knowledge-base-ingest remove with the server stopped."
@@ -364,6 +365,27 @@ def test_a_reingest_of_a_file_that_comes_back_empty_changes_nothing(store, tmp_p
 
     path.unlink()  # the way out that the warning names
     assert remove_document(store, uri)["chunks_deleted"] == 1
+
+
+@pytest.mark.parametrize("again", [ingest_file, reingest_file])
+def test_a_pdf_that_comes_back_empty_keeps_its_extracted_images(store, tmp_path, again):
+    path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+
+    def parse(text, image):
+        def parsed(_path, image_dir, *_):
+            image_dir.mkdir(parents=True, exist_ok=True)
+            (image_dir / image).write_bytes(b"png")
+            return [(1, text)]
+
+        return patch("knowledge_base.ingest.parse_pdf", side_effect=parsed)
+
+    with parse(SHARED, "figure.png"):
+        ingest_file(store, path)
+    with parse("", "scan.png"):
+        again(store, path)
+    images = pdf_image_dir(path, store)
+    assert [file.name for file in images.iterdir()] == ["figure.png"]
+    assert [folder.name for folder in images.parent.iterdir()] == [images.name]
 
 
 def test_an_ingest_of_a_file_without_text_says_that_nothing_was_stored(store, tmp_path):
