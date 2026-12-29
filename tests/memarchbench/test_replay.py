@@ -89,7 +89,7 @@ def test_the_copy_is_brought_to_the_current_schema_and_the_snapshot_is_not(tmp_p
     path = tmp_path / "store.db"
     _store(path, [f"{FOLDER}/a.pdf"])
     before, recorded = path.read_bytes(), migrate.CURRENT_SCHEMA_VERSION
-    monkeypatch.setitem(migrate._MIGRATIONS, recorded + 1, (lambda c: c.execute("CREATE TABLE newer (x)"), False))
+    monkeypatch.setitem(migrate._MIGRATIONS, recorded + 1, lambda c: c.execute("CREATE TABLE newer (x)"))
     monkeypatch.setattr(migrate, "CURRENT_SCHEMA_VERSION", recorded + 1)
 
     conn = _open(path)
