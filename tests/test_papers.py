@@ -947,7 +947,7 @@ def test_two_spellings_of_a_corpus_file_are_one_file(kb_conn, stub_document_embe
     ingest_file(kb_conn, file)
     record = _record(file)
 
-    with pytest.raises(ValidationError, match=r"entry 2: corpus:/a\.md is the file of entry 1"):
+    with pytest.raises(ValidationError, match=r"entry 2 \(corpus:/a\.md\) is the same file as entry 1 \(/.*a\.md\)"):
         register_papers(kb_conn, [record, {**record, "file": "corpus:/a.md"}])
     assert register_papers(kb_conn, [{**record, "file": "corpus:/a.md"}]) == 1
 
@@ -971,18 +971,24 @@ def _deleted(_conn, files) -> dict:
         (lambda _c, f: _record(f["new"]), r"run knowledge-base-ingest ingest on them first: .*new\.md$"),
         (_superseded, r"run knowledge-base-ingest ingest on them first: .*second\.md$"),
         (lambda _c, f: _record(f["owned"]), r"already: .*owned\.md$"),
-        (lambda _c, f: _record(f["first"]), r"entry 2: .*first\.md is the file of entry 1"),
+        (lambda _c, f: _record(f["first"]), r"entry 2 .* is the same file as entry 1 "),
         (_deleted, r"not there: .*second\.md$"),
         (lambda _c, f: _record(f["second"], sha256="0" * 64), r"sha256 of the list: .*second\.md$"),
         (lambda _c, f: _record(f["second"], doi="10.1/taken"), r"doi .*: [^;]*second\.md$"),
         (lambda _c, f: _record(f["second"], doi="10.1/x"), r"doi .*first\.md; .*second\.md$"),
-        (lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "file"}, "entry 2 needs"),
-        (lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "sha256"}, "entry 2 needs"),
-        (lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "title"}, "entry 2 needs"),
-        (lambda _c, f: {**_record(f["second"]), "file": 7}, "entry 2: file"),
-        (lambda _c, f: _record(f["second"], title=" "), r"entry 2: title must be"),
-        (lambda _c, f: _record(f["second"], year="2026"), r"entry 2: year must be"),
-        (lambda _c, f: "second", "entry 2 needs"),
+        (lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "file"}, r"entry 2 needs"),
+        (
+            lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "sha256"},
+            r"entry 2 \(.*second\.md\) needs",
+        ),
+        (
+            lambda _c, f: {k: v for k, v in _record(f["second"]).items() if k != "title"},
+            r"entry 2 \(.*second\.md\) needs",
+        ),
+        (lambda _c, f: {**_record(f["second"]), "file": 7}, r"entry 2 \(7\): file must be"),
+        (lambda _c, f: _record(f["second"], title=" "), r"entry 2 \(.*second\.md\): title must be"),
+        (lambda _c, f: _record(f["second"], year="2026"), r"entry 2 \(.*second\.md\): year must be"),
+        (lambda _c, f: "second", r"entry 2 needs"),
     ],
 )
 def test_one_bad_entry_registers_nothing(ingested, bad, reason):
@@ -1008,8 +1014,14 @@ def test_every_faulty_file_is_named(ingested, tmp_path):
     with pytest.raises(ValidationError, match=r"sha256 of the list: .*first\.md; .*not there: .*second\.md$"):
         register_papers(conn, [_record(files["first"], sha256="0" * 64), _record(files["second"])])
     malformed = [_record(files["first"], year="2026"), "second", _record(files["owned"], title=" ")]
-    with pytest.raises(ValidationError, match=r"entry 1: year .*; entry 2 needs .*; entry 3: title "):
+    with pytest.raises(
+        ValidationError,
+        match=r"1 \(.*first\.md\): year .*; entry 2 needs .*; entry 3 \(.*owned\.md\): title ",
+    ):
         register_papers(conn, malformed)
+    twice = [_record(files["first"], year="2026"), _record(files["first"])]
+    with pytest.raises(ValidationError, match=r"entry 1 .* year .*; entry 2 .* is the same file as entry 1 "):
+        register_papers(conn, twice)
     files["second"].write_text("There again.\n")
     taken = [_record(files["first"], doi="10.1/taken"), _record(files["second"], doi="10.1/also-taken")]
     with pytest.raises(ValidationError, match=r"first\.md.*second\.md"):

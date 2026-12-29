@@ -321,18 +321,24 @@ def register_papers(conn: sqlite3.Connection, records: list[dict]) -> int:
     Raises ``ValidationError``, naming entries by number or by file, when a record is malformed, a file is not there,
     has other bytes, was not ingested or is a paper's already, or a file or a DOI is not the record's alone.
     """
-    papers: dict[str, tuple[int, str, dict]] = {}  # by the document's name: entry, file as listed, fields
+    papers: dict[str, tuple[str, str, dict]] = {}  # by the document's name: entry, file as listed, fields
     faults = []
     for number, record in enumerate(records, 1):
+        given = record if isinstance(record, dict) else {}
+        file = given.get("file")
+        entry = f"entry {number} ({file})" if file else f"entry {number}"
         try:
-            name, file, fields = _listed_paper(conn, f"entry {number}", record)
+            if not {"file", "sha256", "title"} <= given.keys():
+                raise ValidationError(f"{entry} needs file, sha256 and title")
+            if not isinstance(file, str) or not file:
+                raise ValidationError(f"{entry}: file must be a path or a name that a result cites")
+            name, fields = document_name(conn, file), {key: given[key] for key in _CORRECTABLE if key in given}
+            if name in papers:
+                raise ValidationError(f"{entry} is the same file as {papers[name][0]}")
+            papers[name] = (entry, file, fields)
+            _check_fields(entry, fields)
         except ValidationError as e:
             faults.append(str(e))
-            continue
-        if name in papers:
-            faults.append(f"entry {number}: {file} is the file of entry {papers[name][0]}")
-        else:
-            papers[name] = (number, file, fields)
     if faults:
         # once each: a corpus folder that is not declared is the same fault for every entry
         raise ValidationError(f"nothing was registered: {'; '.join(dict.fromkeys(faults))}")
@@ -380,19 +386,6 @@ def register_papers(conn: sqlite3.Connection, records: list[dict]) -> int:
         conn.rollback()
         raise
     return len(papers)
-
-
-def _listed_paper(conn: sqlite3.Connection, entry: str, record: dict) -> tuple[str, str, dict]:
-    """The document's name, the file and the fields that *record* gives; *entry* names it in a refusal."""
-    try:
-        file, _sha256, _title = (record[key] for key in ("file", "sha256", "title"))
-    except (KeyError, TypeError) as e:
-        raise ValidationError(f"{entry} needs file, sha256 and title") from e
-    if not isinstance(file, str) or not file:
-        raise ValidationError(f"{entry}: file must be a path or a name that a result cites")
-    fields = {name: record[name] for name in _CORRECTABLE if name in record}
-    _check_fields(entry, fields)
-    return document_name(conn, file), file, fields
 
 
 def _refuse(faulty: dict[str, list[str]]) -> None:
