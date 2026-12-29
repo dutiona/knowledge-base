@@ -282,6 +282,19 @@ def test_a_0_follows_only_an_unchanged_passage(tmp_path):
     assert not grown.to_grade and not grown.listed
 
 
+def test_a_passage_that_lost_its_0_for_one_part_is_asked_for(tmp_path):
+    """Part 1 follows its span into a larger passage; the 0 for part 2 is dropped, so the passage is read for it."""
+    grown = OLD + " And here is what the second part asks for."
+    old, new = _store(tmp_path, "old", {DOC: [OLD]}), _store(tmp_path, "new", {DOC: [grown]})
+    question = _question(_full(), golden.Judgment(DOC, hash_of(OLD), 0, 2), parts=2)
+
+    followed = carry.follow(old, new, [question])
+
+    assert [(j.content_hash, j.relevance, j.part) for j in followed.questions[0].judgments] == [(hash_of(grown), 2, 1)]
+    assert carry.wanted(new, followed, lambda _q: [(hash_of(grown), grown)]) == {"q1": {hash_of(grown): DOC}}
+    assert carry.wanted(new, followed, NO_POOL) == {}  # only when the pool holds it
+
+
 def test_a_second_run_asks_for_the_neighbours_of_a_new_answer(tmp_path):
     """One run asks once. With the lines as the only record, the next run on the same snapshot asks for the rest."""
     conn = _store(tmp_path, "new", {DOC: [OLD, NEW_TEXT, SEEN]})

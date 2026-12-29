@@ -11,6 +11,7 @@ import dataclasses
 import json
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,7 +164,7 @@ Wanted = dict[str, dict[str, str]]
 
 def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool) -> Wanted:
     """What the readers must grade on the snapshot *new*: the passages named when a judgment could not follow, and
-    the passages of each question's *pool* that have no judgment.
+    the passages of each question's *pool* that lack a judgment for one of its parts.
 
     A written judgment, a 0 too, is the only record that a passage was graded: the pool is the search of the day.
     Only a passage a public document holds is wanted, and no question the corpus cannot answer.
@@ -179,14 +180,11 @@ def wanted(new: sqlite3.Connection, followed: Followed, pool: Pool) -> Wanted:
     for question in followed.questions:
         if not question.scored:
             continue
-        judged = {judgment.content_hash for judgment in question.judgments}
-        fresh = [content_hash for content_hash, _text in pool(question) if content_hash not in judged]
-        parts = dict.fromkeys(judged, 0)
-        for judgment in question.judgments:
-            parts[judgment.content_hash] += 1
-        # A passage that already holds a carried judgment for every part has nothing left to grade.
-        homes = [h for h in followed.to_grade.get(question.id, []) if parts.get(h, 0) < question.parts]
-        held = {content_hash: holder(content_hash) for content_hash in [*homes, *fresh]}
+        parts = Counter(judgment.content_hash for judgment in question.judgments)
+        asked = [*followed.to_grade.get(question.id, []), *(content_hash for content_hash, _text in pool(question))]
+        # A passage that holds a judgment for every part has nothing left to grade; one that lacks a part is asked,
+        # as when a 0 for that part was dropped with the passage it was given to.
+        held = {content_hash: holder(content_hash) for content_hash in asked if parts[content_hash] < question.parts}
         if public := {content_hash: doc for content_hash, doc in sorted(held.items()) if doc}:
             out[question.id] = public
     return out
