@@ -90,6 +90,19 @@ def test_a_second_document_holds_the_passage_too(store, stub_document_embedder):
     assert _holders(store, SHARED) == [(PAGE, "web", 0), (NOTE, "markdown", 0)]
 
 
+@pytest.mark.parametrize("name", ["paper.pdf", "note.md"])
+def test_a_document_that_comes_back_empty_keeps_its_text(store, tmp_path, name):
+    """A PDF that a parser reads as empty, or an emptied file, must not vanish from the searches."""
+    path, uri = _file(tmp_path, name, SHARED)
+    for text in (SHARED, "", " \n"):
+        path.write_text(text)
+        with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, text)]):
+            result = ingest_file(store, path)
+    assert (result["chunks_added"], result["chunks_skipped"]) == (0, 0)
+    assert _holders(store, SHARED) == [(uri, "pdf" if name.endswith("pdf") else "markdown", 0)]
+    assert [hit.content for hit in search(store, "grayscale opening", mode="fts")] == [SHARED]
+
+
 @pytest.mark.parametrize("figure_first", [True, False])
 def test_a_figure_never_takes_a_text_row(store, figure_first):
     def figure():
