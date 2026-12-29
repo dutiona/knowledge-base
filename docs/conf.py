@@ -2,7 +2,7 @@
 
 project = "knowledge-base"
 author = "Michael Roynard"
-release = "0.2.0rc9"
+release = "0.2.0rc10"
 
 extensions = [
     "myst_parser",
