@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sqlite3
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.ingest import _hold
+from knowledge_base.links import link_papers
 from knowledge_base.migrate import CURRENT_SCHEMA_VERSION
 from knowledge_base.indexer import (
     _drain_jobs,
@@ -20,6 +22,7 @@ from knowledge_base.indexer import (
     cmd_status,
     main,
 )
+from knowledge_base.papers import compute_file_hash
 from tests.conftest import add_chunk, fake_embedding_provider, roll_back_v7
 from tests.declared_env import TEST_EMBED_DIM
 
@@ -751,6 +754,7 @@ _WRITING = {
     "migrate": ["migrate"],
     "redact": ["redact", "--rewrite"],
     "correct-papers": ["correct-papers", "{doc}"],
+    "register-papers": ["register-papers", "{doc}"],
     "link-papers": ["link-papers"],
     "names": ["names", "add", "R#"],
 }
@@ -1127,6 +1131,7 @@ _ON_AN_EXISTING_STORE = [
             "rebind",
             "redact",
             "correct-papers",
+            "register-papers",
             "link-papers",
             "names",
         )
@@ -1266,10 +1271,11 @@ def test_correct_papers_refuses_a_file_that_is_no_list(tmp_path, capsys, content
 # --- #557: the links between papers ---
 
 _CITED_TITLE = "A Generic Library for Digital Topology and Its Uses"
+_TITLES = {"cited.md": _CITED_TITLE, "citing.md": "The paper that cites the other one"}
 
 
-def _corpus(tmp_path):
-    """A store and a folder of two papers, one naming the other; both are registered."""
+def _corpus(tmp_path, registered=True):
+    """A store and a folder of two papers, one naming the other; both are *registered*, or only ingested."""
     from knowledge_base.ingest import ingest_directory
     from knowledge_base.papers import register_paper
 
@@ -1280,8 +1286,9 @@ def _corpus(tmp_path):
     (folder / "citing.md").write_text(f"# The citing paper\n\n[1] Doe. {_CITED_TITLE}. 2019.\n")
     with fake_embedding_provider():
         ingest_directory(conn, folder)
-    for name, title in (("cited.md", _CITED_TITLE), ("citing.md", "The paper that cites the other one")):
-        register_paper(conn, title, ["Doe, Jane"], 2020, source_uri=str(folder / name))
+    if registered:
+        for name, title in _TITLES.items():
+            register_paper(conn, title, ["Doe, Jane"], 2020, source_uri=str(folder / name))
     conn.close()
     return db, folder
 
@@ -1340,3 +1347,49 @@ def test_ingest_exits_non_zero_when_the_pass_failed(tmp_path, capsys):
     ):
         assert _exit_of(["--db", str(db), "--quiet", "ingest", str(folder / "citing.md")]) == 1
     assert "boom" in capsys.readouterr().err
+
+
+# --- #815: register-papers ---
+
+
+@pytest.fixture
+def two_papers(tmp_path):
+    """A store with two ingested files, one naming the other's title, and the list that registers them."""
+    db, folder = _corpus(tmp_path, registered=False)
+    records = [
+        {"file": str(folder / name), "sha256": compute_file_hash(folder / name), "title": title}
+        for name, title in _TITLES.items()
+    ]
+    listed = tmp_path / "papers.json"
+    listed.write_text(json.dumps(records), encoding="utf-8")
+    return db, listed
+
+
+def test_register_papers_registers_a_list_and_links_it_once(two_papers, capsys, monkeypatch):
+    db, listed = two_papers
+    for name in ("PROVIDER", "MODEL", "DIM", "URL"):
+        monkeypatch.delenv(f"KNOWLEDGE_BASE_EMBED_{name}", raising=False)
+
+    with patch("knowledge_base.links.link_papers", wraps=link_papers) as linked:
+        assert _exit_of(["--db", str(db), "register-papers", str(listed)]) == 0
+
+    printed = json.loads(capsys.readouterr().out)
+    assert (printed["registered"], printed["links"]["citations_added"]) == (2, 1)
+    assert linked.call_count == 1
+    assert _citations(db) == 1
+
+    before = db.read_bytes()
+    assert _exit_of(["--db", str(db), "register-papers", str(listed)]) == 1  # they are registered now
+    assert "belong to a registered paper already" in json.loads(capsys.readouterr().err)["error"]
+    assert db.read_bytes() == before
+
+
+def test_register_papers_says_when_only_the_links_failed(two_papers, capsys):
+    db, listed = two_papers
+
+    with patch("knowledge_base.links.link_closest", side_effect=sqlite3.OperationalError("disk I/O error")):
+        assert _exit_of(["--db", str(db), "register-papers", str(listed)]) == 1
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error.startswith("2 papers are registered") and "run knowledge-base-ingest link-papers" in error
+    assert _citations(db) == 1  # the citations are stored before the closest papers are looked for

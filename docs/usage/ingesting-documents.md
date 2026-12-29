@@ -383,6 +383,40 @@ images extracted from a removed PDF stay unsearchable under the data directory, 
 bytes stay in the database file's free pages, FTS segments and WAL until `knowledge-base-ingest redact --rewrite`,
 which always purges them.
 
+## Registering Papers from a List
+
+`ingest` stores a paper's text. Its record, which makes it a paper to the [links](relationships-conclusions.md#citations)
+and the paper tools, comes from `register_paper_tool`, one paper at a time, or from a list, with the server stopped:
+
+```bash
+knowledge-base-ingest ingest /home/user/papers           # first: the files
+knowledge-base-ingest register-papers papers.json        # then: their records, and the links between all papers
+```
+
+```json
+[
+  {
+    "file": "/home/user/papers/example.pdf",
+    "sha256": "9f2c…",
+    "title": "An Invented Title",
+    "authors": ["Doe, Jane", "Roe, Richard"],
+    "year": 2017,
+    "venue": "Journal of Examples",
+    "doi": "10.1000/example"
+  }
+]
+```
+
+- `file` is a path, or the name that a search result cites (`corpus:/…`), and `sha256` the hash of its bytes: a record
+  checked against one file is never given to another.
+- `title` is required too. `authors`, `year`, `venue`, `doi` and `bibtex` can be left out, and take the values that
+  [`correct-papers`](#correcting-a-papers-record) takes. Any other key is ignored, so a list can carry its own notes.
+
+The whole list is registered at once, or nothing: the command exits 1 and names the entries when a file was not ingested,
+is a registered paper's already, is not there or has other bytes, or when a file or a DOI is not that entry's alone. It
+embeds nothing. If only the links fail, it says so: the papers are registered, and
+[`link-papers`](relationships-conclusions.md#citations) makes the rest.
+
 ## Correcting a Paper's Record
 
 `knowledge-base-ingest correct-papers <file>` corrects the title, authors, year, venue, DOI or BibTeX of registered papers,

@@ -24,6 +24,7 @@ The store finds which of its papers cite which, from their stored text, with no 
 When it runs, for all registered papers at once:
 
 - after `register_paper_tool` with a `source_uri`, and after an `ingest` or a `reingest` of a paper's file, as a background job; the `ingest` and `reingest` commands wait for it;
+- in `knowledge-base-ingest register-papers`, once, after the whole list;
 - when you run `knowledge-base-ingest link-papers`, with the server stopped. Do so after registering many papers with `skip_links`, or after `correct-papers`.
 
 ```console

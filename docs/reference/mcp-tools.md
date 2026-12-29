@@ -372,6 +372,9 @@ Register a research paper. Optionally link to already-ingested chunks via `sourc
 
 When `source_uri` is provided and `skip_links` is false (default), an `auto_relate` background job is automatically scheduled. It finds the [citations](../usage/relationships-conclusions.md#citations) between all stored papers, and each one's [closest papers](../usage/auto-relationships.md).
 
+To register many papers at once, use
+[`knowledge-base-ingest register-papers`](../usage/ingesting-documents.md#registering-papers-from-a-list).
+
 Registering the same file again makes a second record. To correct the record of a registered paper, use
 [`knowledge-base-ingest correct-papers`](../usage/ingesting-documents.md#correcting-a-papers-record).
 
