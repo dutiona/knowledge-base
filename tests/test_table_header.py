@@ -1,5 +1,7 @@
 """#330: a Markdown table that the input limit cuts repeats its header in every piece."""
 
+import math
+
 import pytest
 
 from knowledge_base.embeddings import split_to_limit
@@ -64,6 +66,33 @@ def test_a_row_over_half_a_piece_stays_whole(before):
     pieces = _cut(HEAD + rows)
     assert _once_each(pieces, rows)
     assert all(piece.startswith(HEAD) for piece in pieces)
+
+
+def test_the_text_counted_grows_in_line_with_the_table():
+    """#839: each count is a request to the embedder, with the text it counts."""
+
+    def counted(rows: int) -> list[int]:
+        sizes: list[int] = []
+        pieces = split_to_limit(HEAD + _rows(rows), LIMIT, lambda text: sizes.append(len(text)) or len(text))
+        assert len(pieces) == math.ceil(rows / 8)
+        return sizes
+
+    short, long = counted(200), counted(800)
+    assert sum(long) < 5 * sum(short)
+    assert len(long) < 5 * len(short)
+
+
+@pytest.mark.parametrize("rows", range(780, 800, 3))
+def test_the_last_pieces_stay_even_when_the_parts_count_more_than_the_whole(rows):
+    """A tokenizer merges characters across a cut, so what is left, told from the pieces, drifts from the truth."""
+    pieces = _cut(HEAD + _rows(rows), count=lambda text: len(text) + 10 if text else 0)
+    assert min(piece.count("| row") for piece in pieces[-3:]) >= 4
+
+
+def test_a_row_that_must_fit_by_its_size_is_not_counted():
+    counted: list[str] = []
+    split_to_limit(HEAD + _rows(100), LIMIT, lambda text: counted.append(text) or len(text))
+    assert not [text for text in counted if text.startswith(HEAD) and text.count("| row") == 1]
 
 
 def test_a_damaged_character_does_not_end_a_row():
