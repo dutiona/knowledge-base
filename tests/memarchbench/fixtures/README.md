@@ -154,8 +154,9 @@ without the models' grades.
 ### The passages of the first 48 that nobody had graded
 
 When every grade was written, 354 passages of the pools of 41 of the first questions had none: neighbours of an answer,
-which the first trials did not grade, and a few that entered a run's first 10 since. (#793 counted 344, before names
-with signs entered the keyword search and before a part of a two-part question without a grade counted.) On 2026-12-29 the same two
+which the first trials did not grade, and a few that entered a run's first 10 since. (#793 counted 344. Of the 10
+more, 9 came into the pools of questions about `C++` with the names whose signs count, #684, and one had a grade for
+one of its question's two parts only.) On 2026-12-29 the same two
 readers graded them, blind, each passage as if alone, the lower grade standing, and then what the new answers brought
 in, until no pool held an ungraded passage: nine rounds, 746 passages. After the fifth round, the 5 or 6 passages of the
 document on each side of an ungraded one were given with it, so that a chain of partial answers ended sooner; so the set
