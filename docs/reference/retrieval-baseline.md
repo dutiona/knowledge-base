@@ -25,7 +25,7 @@ Questions the corpus cannot answer, kept unscored: 12.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | fts | 0.500 | 0.583 | 0.708 | 0.500 | 0.583 | 0.708 | 0.455 | 0.339 |
 | vec | 0.542 | 0.667 | 0.792 | 0.542 | 0.667 | 0.792 | 0.478 | 0.466 |
-| hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.495 | 0.393 |
+| hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.489 | 0.391 |
 
 Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
@@ -37,7 +37,7 @@ Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | fts | 0.250 | 0.298 | 0.345 | 0.363 | 0.423 | 0.476 | 0.264 | 0.384 |
 | vec | 0.298 | 0.345 | 0.440 | 0.399 | 0.482 | 0.560 | 0.322 | 0.368 |
-| hybrid | 0.310 | 0.357 | 0.429 | 0.417 | 0.494 | 0.560 | 0.334 | 0.412 |
+| hybrid | 0.310 | 0.345 | 0.452 | 0.446 | 0.482 | 0.577 | 0.328 | 0.414 |
 
 Answers in the first 20 of the keyword or the vector leg: 41 of 84.
 
@@ -135,8 +135,9 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
 - **In the first set, a grade depends on what else was in the pool**: a near-answer beside a better passage was graded
   1, so Coverage is a lower bound (`tests/memarchbench/fixtures/README.md`). The passages graded since, and the hard set's,
   were graded one by one.
-- **The order depends on the number of results asked for**: each leg contributes three times that number of
-  candidates to the fusion. The runs ask for 20; the tool's default of 10 fuses a shallower pool.
+- **The runs ask for 20 results, and their first 10 are what the tool's default of 10 returns**: the fusion ranks the
+  first 30 passages of each leg whatever the number asked for, up to 30 (#810). Before that the order depended on the
+  number asked for, and the runs recorded a deeper fusion than a default search made.
 - **Another CPU, or another build of SQLite or sqlite-vec, may order near-equal distances differently.** Record on the
   host that gates. A dependency change that moves a rank is a ranking change, recorded like any other; a second gating
   platform gets a recorded run of its own when it exists.

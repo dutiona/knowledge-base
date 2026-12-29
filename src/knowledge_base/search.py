@@ -84,9 +84,14 @@ def _shown_pages(metadata: str) -> list[int] | None:
 # Default parameters for Reciprocal Rank Fusion merge
 RRF_K = 60
 
-# Each leg fetches this multiple of the deeper of top_k and the rerank pool: headroom for fusion. MAX_TOP_K times it
-# must stay within sqlite-vec's 4096-row KNN limit.
+# Each leg fetches this multiple of the deeper of top_k and the rerank pool: headroom to refill what a filter or a
+# concurrent deletion takes away. MAX_TOP_K times it must stay within sqlite-vec's 4096-row KNN limit.
 SEARCH_OVERFETCH_MULTIPLIER = 3
+
+# Without the reranker, the fusion ranks the first FUSION_HEAD passages of each leg, or top_k when that is more (#810):
+# the first results are then the same for every request of up to FUSION_HEAD results. 30 is what a default request of
+# 10 fetched before, so a default search did not change.
+FUSION_HEAD = 30
 
 # Default search parameters
 DEFAULT_TOP_K = 10
@@ -235,6 +240,22 @@ def _rrf_merge(
     return sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
 
+def _fuse(
+    fts_results: list[tuple[int, float]], vec_results: list[tuple[int, float]], head: int
+) -> list[tuple[int, float]]:
+    """The fusion of the first *head* passages of each leg, then, as refill, the fusion of what the legs hold beyond.
+
+    A larger request fetches deeper, and a passage that both legs rank in the middle outscores one that a single leg
+    ranks first: fused over the whole fetch, the first results changed with the number asked for (#810). A refill
+    passage's score is capped at the head's lowest, so scores still go down the list.
+    """
+    first = _rrf_merge(fts_results[:head], vec_results[:head])
+    held = {chunk_id for chunk_id, _ in first}
+    floor = first[-1][1] if first else 0.0
+    rest = [(cid, min(score, floor)) for cid, score in _rrf_merge(fts_results, vec_results) if cid not in held]
+    return first + rest
+
+
 def _fetch_chunk_contents(conn: sqlite3.Connection, chunk_ids: list[int]) -> dict[int, str]:
     """Fetch content for chunk IDs. Returns {chunk_id: content} dict."""
     rows = _batched_select(conn, "SELECT id, content FROM chunks WHERE id IN ({ph})", chunk_ids)
@@ -261,10 +282,14 @@ def search(
     """
     Hybrid search over indexed chunks.
 
-    Stages: each leg returns at most ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
-    eligible ``(chunk_id, raw score)`` pairs, best first. A chunk is eligible for a leg when it passes the filters
-    and that leg can retrieve it: it matches the FTS query, or it has a vector in the queried space. Fusion keeps every
-    candidate; the reranker scores the first ``rerank_top_n``; ``top_k`` is cut last, from the chunks of the ranked pool
+    Stages: each leg is asked for its best ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
+    eligible ``(chunk_id, raw score)`` pairs, or for ``FUSION_HEAD`` when that is more and the search is hybrid without
+    the reranker; it returns fewer when fewer chunks are eligible.
+    A chunk is eligible for a leg when it passes the filters and that leg can retrieve it: it matches the FTS query,
+    or it has a vector in the queried space. Fusion keeps every candidate. Without the reranker it ranks the first
+    ``max(top_k, FUSION_HEAD)`` of each leg, and what the legs hold beyond comes after, so the first results are the
+    same for every request of up to ``FUSION_HEAD`` results. With it, the fusion is over the whole fetch and the
+    reranker scores the first ``rerank_top_n``. ``top_k`` is cut last, from the chunks of the ranked pool
     that still exist. Fewer than ``top_k`` hits come back only when fewer eligible chunks are retrievable, or when
     chunks deleted during the query exhaust the pool itself.
 
@@ -337,6 +362,8 @@ def search(
 
     trace = trace or SearchTrace()
     depth = max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER
+    if mode == "hybrid" and not rerank:
+        depth = max(depth, FUSION_HEAD)  # a request of fewer than 10 results still fuses the same head (#810)
 
     # Only the embedding legs need a space (#573): the named one, else the active one, resolved and
     # checked before either leg runs. fts mode resolves and checks nothing.
@@ -380,7 +407,10 @@ def search(
 
     # Merge
     if mode == "hybrid" and fts_results and vec_results:
-        merged = _rrf_merge(fts_results, vec_results)
+        if rerank:  # as before #810: the reranker's candidates are the fusion of the whole fetch
+            merged = _rrf_merge(fts_results, vec_results)
+        else:
+            merged = _fuse(fts_results, vec_results, max(top_k, FUSION_HEAD))
         match_type = "hybrid"
     elif fts_results:
         merged = [(cid, 1.0 / (RRF_K + rank + 1)) for rank, (cid, _) in enumerate(fts_results)]
