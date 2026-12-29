@@ -490,7 +490,9 @@ def _keep_repairs(conn: sqlite3.Connection, source_uri: str, path: Path, chosen:
         if page in chosen.refused:
             return f"its supplied text is refused ({chosen.refused[page]})"
         return (
-            "the parser's page is no longer damaged" if page in chosen.unneeded else "the page file no longer holds it"
+            "the parser's page is no longer damaged, and the page file has no formula or table for it"
+            if page in chosen.unneeded
+            else "the page file no longer holds it"
         )
 
     by_reason: dict[str, list[int]] = {}

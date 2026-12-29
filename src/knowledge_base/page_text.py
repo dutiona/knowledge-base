@@ -1,4 +1,5 @@
-"""Another reader's text for the pages of a PDF that the parser read damaged (#776).
+"""Another reader's text for the pages of a PDF that the parser read damaged (#776), or that hold a formula or a table
+(#799), which the parser reads worse.
 
 Beside ``<name>.pdf``, ``<name>.pdf.pages.json`` holds ``pdf_sha256``, ``reader`` and ``pages``: the Markdown of
 each page the reader read, by its number from 1. Whatever reads the pages writes that file: nothing here calls a model.
@@ -14,6 +15,7 @@ from typing import NamedTuple
 
 from .chunking import IMAGE_REF_RE
 from .exceptions import PageTextError
+from .html_tables import markdown_tables
 from .utils import compute_file_hash
 
 PAGE_FILE_SUFFIX = ".pages.json"
@@ -22,6 +24,9 @@ _PICTURE_TEXT_RE = re.compile(r"\*\*----- Start of picture text.*?End of picture
 _BROKEN_WORD_RE = re.compile(r"-\s*\n\s*")
 _WORD_RE = re.compile(r"[a-z]{2,}")
 _PARAGRAPH_BREAK_RE = re.compile(r"\n\s*\n")
+_DISPLAY_FORMULA_RE = re.compile(r"\$\$(.*?)\$\$", re.DOTALL)
+# With the pipes at both ends: the chunker keeps no other table whole.
+_TABLE_SEPARATOR_RE = re.compile(r"^[ \t]*\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*$", re.MULTILINE)
 
 # Chosen on 2,546 pages that an OCR model read (#776): none of the 383 damaged pages is refused, and 298 of 339 prose
 # paragraphs removed on purpose are caught. Stricter values refuse sound pages.
@@ -118,12 +123,19 @@ def keeps_prose(parser_page: str, supplied: str) -> bool:
     return all(sum(triple in have for triple in unit) / len(unit) >= _LOST_BELOW for unit in units)
 
 
+def _holds_formula_or_table(text: str) -> bool:
+    return _TABLE_SEPARATOR_RE.search(text) is not None or any(
+        formula.group(1).strip() for formula in _DISPLAY_FORMULA_RE.finditer(text)
+    )
+
+
 def choose(
     pages: list[tuple[int | None, str]], file: PageFile, is_damaged: Callable[[str], bool], where: Path
 ) -> tuple[list[tuple[int | None, str]], Chosen]:
-    """The parser's *pages* with those of *file* that repair a damaged one put in their place, and what became of each.
+    """The parser's *pages* with those of *file* that read one better put in their place, and what became of each.
 
-    A supplied page is used when the parser's page is damaged, the supplied text is not, and it keeps the parser's
+    A supplied page is needed when the parser's page is damaged, or when its own text holds a display formula or a
+    table. It is used when its HTML tables become Markdown ones, it is not damaged itself, and it keeps the parser's
     prose. It then carries the image references the parser wrote for the page, in place of the reader's own. Pages are
     matched by their order in the PDF. ``PageTextError`` names *where* when *file* holds a page beyond the PDF.
     """
@@ -137,13 +149,17 @@ def choose(
     out = list(pages)
     for number, supplied in sorted(file.pages.items()):
         parser_number, parser_page = pages[number - 1]
-        if not is_damaged(parser_page):
+        converted = markdown_tables(supplied)
+        better = converted is None or _holds_formula_or_table(converted)
+        if not is_damaged(parser_page) and not better:
             chosen.unneeded.append(number)
         elif parser_number is None:
             chosen.refused[number] = "flat text"
-        elif is_damaged(supplied):
+        elif converted is None:
+            chosen.refused[number] = "table"
+        elif is_damaged(converted):
             chosen.refused[number] = "damaged"
-        elif not (text := IMAGE_REF_RE.sub("", supplied).strip()) or not keeps_prose(parser_page, supplied):
+        elif not (text := IMAGE_REF_RE.sub("", converted).strip()) or not keeps_prose(parser_page, converted):
             chosen.refused[number] = "dropped text"  # a page without text drops all of it, and no passage could name it
         else:
             references = [match.group(0) for match in IMAGE_REF_RE.finditer(parser_page)]
