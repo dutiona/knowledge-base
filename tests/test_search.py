@@ -759,11 +759,27 @@ def test_the_first_results_do_not_depend_on_the_number_asked(tmp_path, monkeypat
     assert lone in first[20]
 
 
+@pytest.mark.parametrize("mode", ["fts", "vec"])
 @patch("knowledge_base.search.embed_query", _fake_embed_single)
-def test_a_request_is_filled_when_a_passage_goes_between_the_legs_and_the_fetch(tmp_path, monkeypatch):
+def test_a_search_of_one_leg_fetches_as_before(tmp_path, monkeypatch, mode):
+    conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 120)
+    give(ids, ids)
+    trace = SearchTrace()
+
+    search(conn, "passage", top_k=1, mode=mode, trace=trace)
+
+    assert len((trace.fts if mode == "fts" else trace.vec) or []) == SEARCH_OVERFETCH_MULTIPLIER
+
+
+@pytest.mark.parametrize("one_leg", [False, True])
+@patch("knowledge_base.search.embed_query", _fake_embed_single)
+def test_a_request_is_filled_when_a_passage_goes_between_the_legs_and_the_fetch(tmp_path, monkeypatch, one_leg):
     conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 120)
     gone = 10**9  # a passage the legs still rank and the store no longer holds
-    give([gone, *ids], [gone, *reversed(ids)])
+    if one_leg:  # the keyword leg finds nothing
+        give([], [gone, *ids[:100]])
+    else:
+        give([gone, *ids], [gone, *reversed(ids)])
 
     hits = search(conn, "passage", top_k=100)
 

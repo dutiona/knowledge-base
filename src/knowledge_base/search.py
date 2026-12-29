@@ -361,7 +361,7 @@ def search(
 
     trace = trace or SearchTrace()
     depth = max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER
-    if not rerank:
+    if mode == "hybrid" and not rerank:
         depth = max(depth, FUSION_HEAD)  # a request of fewer than 10 results still fuses the same head (#810)
 
     # Only the embedding legs need a space (#573): the named one, else the active one, resolved and
