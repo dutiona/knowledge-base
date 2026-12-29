@@ -61,6 +61,7 @@ def search_index(
     matches the filters; ``also_in`` names the other documents that hold it, when there are any.
     ``revision`` counts for the cited document only; ``ingested_at`` is when that revision was stored and
     ``observed_at`` the last time its text was found unchanged, not when the document was published.
+    ``pages`` are a PDF passage's pages, counted from the file's first; absent when they are not known closely.
 
     Args:
         query: Natural language search query. Its words are matched as plain terms:
@@ -154,6 +155,7 @@ def search_index(
                 "ingested_at": r.ingested_at,
                 **({"superseded": True} if r.superseded else {"observed_at": r.observed_at}),
                 **({"also_in": r.also_in} if r.also_in else {}),
+                **({"pages": r.pages} if r.pages else {}),
             }
             for r in results
         ]

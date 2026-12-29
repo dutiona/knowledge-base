@@ -218,6 +218,15 @@ Each result contains:
 | `observed_at` | The last time an ingest found the document's current text; absent when superseded |
 | `superseded`  | `true` when no longer part of what the cited document says; absent otherwise      |
 | `also_in`     | The other documents that hold the chunk; absent when there are none               |
+| `pages`       | For a PDF, the page or the two pages of the cited document that the chunk comes from, counted from the file's first page; [absent](#the-page-of-a-passage) when they are not known closely |
+
+### The Page of a Passage
+
+`"pages": [7]` means the seventh page of the file, which is not always the number printed on it. A result has no `pages`
+when the passage runs over more than two, or when its own are not known (`pages_uncertain` in an
+[ingest's result](ingesting-documents.md#damaged-pdf-text)). A paper ingested before
+[#824](https://github.com/dutiona/knowledge-base/issues/824) often shows none, since each piece of a long section named
+all the pages of the section; ingesting it again gives each piece its own.
 
 ## Current Text and History
 

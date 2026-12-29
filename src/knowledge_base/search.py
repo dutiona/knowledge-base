@@ -32,7 +32,8 @@ class SearchResult:
     ``source_uri``, ``source_type`` and ``chunk_index`` are those of the first document holding the chunk that passes
     the filters; ``also_in`` names the others that hold it. ``revision`` counts for the cited document only, and
     ``ingested_at`` is when its row was stored. ``observed_at``, the last time an ingest found the document's current
-    text, is None when the cited passage is not part of it. Times are in UTC.
+    text, is None when the cited passage is not part of it. Times are in UTC. ``pages`` are those of a PDF that the
+    passage comes from, from 1, or None when they are not known closely (``_shown_pages``).
     """
 
     chunk_id: int
@@ -46,6 +47,7 @@ class SearchResult:
     ingested_at: str
     observed_at: str | None
     also_in: list[str] = field(default_factory=list)
+    pages: list[int] | None = None
 
     @property
     def superseded(self) -> bool:
@@ -66,6 +68,18 @@ __all__ = [
     "SearchTrace",
     "search",
 ]
+
+#: A passage that names more pages is shown with none: before #824 a piece of a long section named all of them.
+_SHOWN_PAGES = 2
+
+
+def _shown_pages(metadata: str) -> list[int] | None:
+    """The pages that a passage's *metadata* names, or None unless they are its own for sure: none beats a wrong one."""
+    held = json.loads(metadata)
+    pages = held.get("pages")
+    known = isinstance(pages, list) and 1 <= len(pages) <= _SHOWN_PAGES and "pages_uncertain" not in held
+    return pages if known and all(type(page) is int and page > 0 for page in pages) else None
+
 
 # Default parameters for Reciprocal Rank Fusion merge
 RRF_K = 60
@@ -435,7 +449,7 @@ def search(
         taken += len(batch)
         rows = _batched_select(
             conn,
-            "SELECT id, content, source_type, source_uri, chunk_index, revision, ingested_at,"  # noqa: S608  # fixed column names
+            "SELECT id, content, source_type, source_uri, chunk_index, metadata, revision, ingested_at,"  # noqa: S608  # fixed column names
             f" iif(is_head, observed_at, NULL) AS observed_at FROM {source}"
             f" WHERE id IN ({{ph}}) ORDER BY {passing_first}{first}",
             [cid for cid, _ in batch],
@@ -463,6 +477,7 @@ def search(
                     ingested_at=cited["ingested_at"],
                     observed_at=cited["observed_at"],
                     also_in=list(others),
+                    pages=_shown_pages(cited["metadata"]) if cited["source_type"] == "pdf" else None,
                 )
             )
 
