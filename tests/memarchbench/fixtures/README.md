@@ -65,8 +65,9 @@ papers and no passage. Their passages were graded on 2026-12-26:
    documents, nothing else.
 3. **The lower grade stands.** Grades 1 and 2 were committed then, and the grades of 0 in December 2026 (below); a
    passage both did not grade is simply not listed. 19
-   questions have a grade-2 passage. The 5 others (q0006, q0010, q0018, q0022, q0024) are kept as missed questions: no
-   passage of their pool states the answer, so their Coverage is 0 until a passage that does is found and judged.
+   questions had a grade-2 passage. Of the 5 others, q0022 and q0024 got one when the rest of their pools was graded
+   (below); q0006, q0010 and q0018 are kept as missed questions: no passage of their pool states the answer, so their
+   Coverage is 0 until a passage that does is found and judged.
 
 **What these grades are worth.** A grade depends on what else is in the pool. On 8 pools of other questions, from
 which every passage graded 2 had been removed, the second grader gave a 2 in 2 of them, to 4 passages that both graders
@@ -139,7 +140,7 @@ set to the floors of #716.
    graded 0 over three wordings.
 5. **Every grade is written**, a 0 too: 223 full answers, 583 partial ones and 3,354 grades of 0. A line is the only
    record that a passage was read, which `carry` relies on. The first 48 questions received the 811 grades of 0 that
-   their readers had given; 344 passages of their pools were never graded and have no line.
+   their readers had given, then the grades of the passages of their pools that nobody had read (next section).
 6. **Spans.** Of the 223 full answers, 166 have a span, by the method above: 4 had no stretch of 600 characters that
    answers, and for 53 the second reader said that the quote alone does not answer.
 7. **6 questions are in French**, on French passages, all from the one public folder that holds French text.
@@ -149,6 +150,23 @@ Neither gave a 2. One gave a 1 to 24 of them and the other to 31; by the rule of
 no full answer was found among those 200, and the line between 0 and 1 is soft: about one grade of 0 in twelve could
 be a partial answer. All 72 are `judged_by: model`. The owner was given 20 of them to judge, with passages of every grade and
 without the models' grades.
+
+### The passages of the first 48 that nobody had graded
+
+When every grade was written, 354 passages of the pools of 41 of the first questions had none (#793): neighbours of an
+answer, which the first trials did not grade, and a few that entered a run's first 10 since. On 2026-12-29 the same two
+readers graded them, blind, each passage as if alone, the lower grade standing, and then what the new answers brought
+in, until no pool held an ungraded passage: nine rounds, 746 passages. After the fifth round, the 5 or 6 passages of the
+document on each side of an ungraded one were given with it, so that a chain of partial answers ended sooner; so the set
+holds some grades of passages outside the pools. The two readers gave the same grade 707 times of 822, were one
+grade apart 115 times, and never two.
+
+They found 33 more full answers, 351 partial ones and 443 grades of 0. No earlier grade was changed. Of the 33,
+19 have a span, by the method above: 3 had no stretch of 600 characters that answers, and for 11 the second reader said
+that the quote alone does not answer.
+
+**The first 24 now rest on two rules.** Their first passages were graded beside the others of their pool, and these as if
+alone, which gives a 2 more easily. So a near-answer graded 1 in 2026-12-26's pools might be a 2 today.
 
 ## The query vectors
 

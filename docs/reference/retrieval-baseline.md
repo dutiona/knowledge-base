@@ -19,13 +19,13 @@ Questions the corpus cannot answer, kept unscored: 12.
 
 ### Questions that name their paper's own terms
 
-24 scored questions; for 5 of them no passage states the whole answer, so their Coverage is 0.
+24 scored questions; for 3 of them no passage states the whole answer, so their Coverage is 0.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fts | 0.500 | 0.583 | 0.708 | 0.500 | 0.583 | 0.708 | 0.572 | 0.339 |
-| vec | 0.542 | 0.667 | 0.792 | 0.542 | 0.667 | 0.792 | 0.579 | 0.466 |
-| hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.611 | 0.393 |
+| fts | 0.500 | 0.583 | 0.708 | 0.500 | 0.583 | 0.708 | 0.455 | 0.339 |
+| vec | 0.542 | 0.667 | 0.792 | 0.542 | 0.667 | 0.792 | 0.478 | 0.466 |
+| hybrid | 0.542 | 0.708 | 0.792 | 0.542 | 0.708 | 0.792 | 0.495 | 0.393 |
 
 Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
@@ -35,9 +35,9 @@ Answers in the first 20 of the keyword or the vector leg: 19 of 24.
 
 | Leg | Coverage@5 | Coverage@10 | Coverage@20 | Recall@5 | Recall@10 | Recall@20 | nDCG@10 | MRR |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fts | 0.250 | 0.298 | 0.345 | 0.363 | 0.423 | 0.476 | 0.269 | 0.384 |
-| vec | 0.298 | 0.345 | 0.440 | 0.399 | 0.482 | 0.560 | 0.330 | 0.368 |
-| hybrid | 0.310 | 0.357 | 0.429 | 0.417 | 0.494 | 0.560 | 0.343 | 0.412 |
+| fts | 0.250 | 0.298 | 0.345 | 0.363 | 0.423 | 0.476 | 0.264 | 0.384 |
+| vec | 0.298 | 0.345 | 0.440 | 0.399 | 0.482 | 0.560 | 0.322 | 0.368 |
+| hybrid | 0.310 | 0.357 | 0.429 | 0.417 | 0.494 | 0.560 | 0.334 | 0.412 |
 
 Answers in the first 20 of the keyword or the vector leg: 41 of 84.
 
@@ -106,9 +106,8 @@ a passage that holds its text may hold an answer beside it. One run asks once: w
 
 **What it costs.** On a re-cut of 45 of the 260 papers, 281 of the 288 judgments were carried, 7 went to grading, and
 the readers were given 95 passages in all, and no pair of their grades was two apart. That was measured when `carry`
-still took the recorded pool as graded. Since it reads the written grades alone, it also asks for the passages of a
-pool that nobody graded: 344 on the recorded snapshot, for the first 48 questions. The count on a re-cut was not
-made again.
+still took the recorded pool as graded. It reads the written grades alone since then, and every passage of the recorded pools has one
+(#793). The count on a re-cut was not made again.
 
 A new store's baseline is a new baseline: it is not compared with the old one. Two overlapping passages that both
 hold an answer both take its grade, so the best possible order of nDCG can change with the cut alone.
@@ -124,7 +123,8 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
   questions judged by the owner.
 - **A grade of 0 is softer than a grade of 2.** Fresh readers given only passages graded 0 found no full answer among
   200, and a partial one in about one of twelve. Coverage and Recall count full answers only; nDCG also counts the
-  partial ones, so it moves with that line.
+  partial ones, so it moves with that line. It also falls when more answers are known, because its best order then holds
+  more of them: grading 746 passages more took the first set from 0.611 to 0.495 in `hybrid`, with every rank as before.
 - **The hard set is one that search often misses, on purpose.** It was kept although two of
   the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
   nothing of a question for which no leg finds a judged passage, until one enters.
@@ -132,8 +132,8 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
 - **Recall equals Coverage in the first table**, whose questions have one part. They differ in the second, where
   some have two.
 - **In the first set, a grade depends on what else was in the pool**: a near-answer beside a better passage was graded
-  1, so Coverage is a lower bound (`tests/memarchbench/fixtures/README.md`). The hard set's passages were graded one by
-  one.
+  1, so Coverage is a lower bound (`tests/memarchbench/fixtures/README.md`). The passages graded since, and the hard set's,
+  were graded one by one.
 - **The order depends on the number of results asked for**: each leg contributes three times that number of
   candidates to the fusion. The runs ask for 20; the tool's default of 10 fuses a shallower pool.
 - **Another CPU, or another build of SQLite or sqlite-vec, may order near-equal distances differently.** Record on the
