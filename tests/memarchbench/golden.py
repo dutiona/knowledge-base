@@ -49,6 +49,10 @@ CATEGORIES = (
     "unanswerable",
 )
 _FIELDS = {"schema", "id", "query", "source", "type", "category", "judged_by", "parts", "judgments"}
+#: The sets a line may name (#811). A line that names none belongs to the first sets, whose records must stay
+#: comparable: a named set is reported under a heading of its own. The field is optional, so the first sets' lines
+#: do not change.
+SETS = ("tables", "french-theses")
 #: A longer span is the whole passage under another name.
 SPAN_LIMIT = 600
 _HASH = re.compile(r"[0-9a-f]{16}")
@@ -76,6 +80,8 @@ class Question:
     judgments: tuple[Judgment, ...]
     #: How many facts the answer needs. Recorded, so a part whose judgments are all lost does not vanish.
     parts: int = 1
+    #: The named set the question belongs to, one of ``SETS``; empty for the first sets.
+    set: str = ""
 
     @property
     def scored(self) -> bool:
@@ -130,7 +136,7 @@ def _is_span(value: object) -> bool:
 
 def _faults(raw: dict) -> list[str]:
     faults = []
-    if unknown := sorted(set(raw) - _FIELDS):
+    if unknown := sorted(set(raw) - _FIELDS - {"set"}):
         faults.append(f"unknown field {', '.join(unknown)}")
     if missing := sorted(_FIELDS - set(raw)):
         return [*faults, f"missing {', '.join(missing)}"]
@@ -160,6 +166,10 @@ def _faults(raw: dict) -> list[str]:
         faults.append("a passage is judged twice for one part")
     if any(part > raw["parts"] for _hash, part in judged):
         faults.append("a judgment's part is beyond the question's parts")
+    if "set" in raw and raw["set"] not in SETS:
+        faults.append(f"set must be one of {', '.join(SETS)}")
+    if "set" in raw and raw["category"] == "unanswerable":
+        faults.append("a question of a named set is a scored one")
     if raw["category"] == "unanswerable" and judgments:
         faults.append("an unanswerable question takes no judgment")
     if raw["category"] == "same_subject":
@@ -185,7 +195,7 @@ def load_questions(path: Path = GOLDEN_SET) -> list[Question]:
         if not found:
             kept = {key: raw[key] for key in ("id", "query", "type", "category", "judged_by", "parts")}
             judgments = (Judgment(**{**j, "span": tuple(j["span"]) if "span" in j else None}) for j in raw["judgments"])
-            questions.append(Question(**kept, judgments=tuple(judgments)))
+            questions.append(Question(**kept, judgments=tuple(judgments), set=raw.get("set", "")))
     if faults:
         raise ValueError("\n".join(faults))
     return questions

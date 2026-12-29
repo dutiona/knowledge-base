@@ -281,6 +281,8 @@ def lines(questions: list[golden.Question]) -> str:
             judgments.append(raw)
         fields = {"schema": 3, "id": question.id, "query": question.query, "source": "seeded", "type": question.type}
         fields |= {"category": question.category, "judged_by": question.judged_by, "parts": question.parts}
+        if question.set:
+            fields["set"] = question.set
         out.append(json.dumps(fields | {"judgments": judgments}, ensure_ascii=False))
     return "".join(f"{line}\n" for line in out)
 

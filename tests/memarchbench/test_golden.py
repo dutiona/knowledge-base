@@ -46,6 +46,22 @@ def test_a_valid_line_loads(tmp_path):
     assert question.scored
 
 
+def test_a_line_may_name_its_set_and_no_other(tmp_path):
+    """A set of its own keeps the first sets' records comparable (#811): the field is optional, its values are two."""
+    plain, tables, french = golden.load_questions(
+        _write(tmp_path, _line(), _line(id="q0201", set="tables"), _line(id="q0221", set="french-theses"))
+    )
+    assert (plain.set, tables.set, french.set) == ("", "tables", "french-theses")
+
+    for changes, rule in (
+        ({"set": "other"}, "set must be one of"),
+        ({"set": ""}, "set must be one of"),
+        ({"set": "tables", "category": "unanswerable", "judgments": []}, "a question of a named set is a scored one"),
+    ):
+        with pytest.raises(ValueError, match=f"q0001: .*{rule}"):
+            golden.load_questions(_write(tmp_path, _line(**changes)))
+
+
 def test_a_full_answer_may_say_where_it_lies_and_a_passage_may_answer_two_parts(tmp_path):
     both = [
         {"doc": "agent-memory/a.pdf", "content_hash": HASH, "relevance": 2, "part": 1, "span": [12, 240]},
@@ -301,7 +317,7 @@ def test_the_set_meets_its_floors():
 
     from tests.memarchbench import scores
 
-    questions = golden.load_questions()
+    questions = [question for question in golden.load_questions() if not question.set]  # the first sets only (#811)
     kinds = Counter(question.category for question in questions)
     types = Counter(question.type for question in questions)
 
