@@ -56,7 +56,8 @@ Ingest a file or directory into the research index.
 `passages` and `damaged_passages` are there for a PDF only: see
 [Damaged PDF Text](../usage/ingesting-documents.md#damaged-pdf-text). A PDF with a page file beside it also returns
 `page_text`, what became of the file's pages: see
-[A Page File](../usage/ingesting-documents.md#a-page-file).
+[A Page File](../usage/ingesting-documents.md#a-page-file). A PDF with a page that breaks the parser's limits also
+returns `unparsed_pages`: see [PDF Ingestion](../usage/ingesting-documents.md#pdf-ingestion).
 
 When a file is a registered paper's, a background job finds the
 [links](../usage/auto-relationships.md) between papers again.
@@ -104,8 +105,8 @@ stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-doc
 { "file": "/path/to/file.pdf", "chunks_deleted": 8, "chunks_added": 12, "passages": 20, "damaged_passages": 1 }
 ```
 
-An unchanged file reports 0 deleted and 0 added. `passages`, `damaged_passages` and `page_text` are `ingest`'s, for a PDF
-only.
+An unchanged file reports 0 deleted and 0 added. `passages`, `damaged_passages`, `page_text` and `unparsed_pages` are
+`ingest`'s, for a PDF only.
 
 ### ingest_url
 
