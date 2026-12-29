@@ -225,8 +225,9 @@ Each result contains:
 `"pages": [7]` means the seventh page of the file, which is not always the number printed on it. A result has no `pages`
 when the passage runs over more than two, or when its own are not known (`pages_uncertain` in an
 [ingest's result](ingesting-documents.md#damaged-pdf-text)). A paper ingested before
-[#824](https://github.com/dutiona/knowledge-base/issues/824) often shows none, since each piece of a long section named
-all the pages of the section; ingesting it again gives each piece its own.
+[#824](https://github.com/dutiona/knowledge-base/issues/824) shows a page only for the passages of a section that is on
+one page: each piece of a longer section named all the section's pages. Ingesting the paper again gives each piece its
+own.
 
 ## Current Text and History
 

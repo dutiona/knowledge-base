@@ -474,13 +474,22 @@ def test_a_result_from_a_pdf_says_its_page_when_it_is_one_or_two(store, tmp_path
         {"pages": [True]},
         {"pages": ["7"]},
         {"pages": 7},
-        {"pages": [7], "pages_uncertain": True},
+        {"pages": [7, 8]},
+        {"pages": [7, 8, 9], "own_pages": True},
     ],
     ids=json.dumps,
 )
 def test_a_page_that_is_not_known_closely_is_not_shown(store, metadata):
     ingest_text(store, OWN + " An opening.", source_uri="/p/a.pdf", source_type="pdf", metadata=metadata)
     assert list(_pages(store).values()) == [None]
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_a_paper_stored_before_824_shows_a_single_page_alone(store):
+    """Two pages without the mark may be those of the section that the passage was cut from (#837)."""
+    for name, pages in (("one", [7]), ("two", [7, 8])):
+        ingest_text(store, f"{name} opening", source_uri=f"/p/{name}.pdf", source_type="pdf", metadata={"pages": pages})
+    assert _pages(store) == {"one": [7], "two": None}
 
 
 @pytest.mark.usefixtures("query_vector")
