@@ -246,18 +246,46 @@ def cmd_names(args: argparse.Namespace) -> None:
     _print(result, quiet=args.quiet)
 
 
+def _read_list(file: Path, of: str) -> list:
+    """The JSON list in *file*, which should hold *of*."""
+    not_a_list = f"{file} is not a JSON list of {of}"
+    try:
+        entries = json.loads(file.expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValidationError(f"{not_a_list}: {e}") from e
+    if not isinstance(entries, list):
+        raise ValidationError(not_a_list)
+    return entries
+
+
+def cmd_register_papers(args: argparse.Namespace) -> None:
+    """Register the papers of a list (#815), then link all papers; the store lock keeps the server stopped."""
+    from .links import link_papers
+    from .papers import register_papers
+
+    _require_current_store(args.db)
+    records = _read_list(args.file, "papers")
+    conn = get_connection(args.db)  # it embeds nothing: no declaration needed
+    try:
+        registered = register_papers(conn, records)
+        try:
+            links = link_papers(conn)
+        except Exception as e:
+            raise KnowledgeBaseError(
+                f"{registered} papers are registered, but the links between papers are not complete: "
+                "run knowledge-base-ingest link-papers"
+            ) from e
+    finally:
+        conn.close()
+    _print({"registered": registered, "links": links}, quiet=args.quiet)
+
+
 def cmd_correct_papers(args: argparse.Namespace) -> None:
     """Correct paper records from a list (#758); the store lock keeps the server stopped."""
     from .papers import correct_papers
 
     _require_current_store(args.db)
-    not_a_list = f"{args.file} is not a JSON list of corrections"
-    try:
-        corrections = json.loads(args.file.expanduser().read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise ValidationError(f"{not_a_list}: {e}") from e
-    if not isinstance(corrections, list):
-        raise ValidationError(not_a_list)
+    corrections = _read_list(args.file, "corrections")
     conn = get_connection(args.db)  # it embeds nothing: no declaration needed
     try:
         corrected = correct_papers(conn, corrections)
@@ -482,6 +510,19 @@ def build_parser() -> argparse.ArgumentParser:
         p_change.add_argument("name", help="Letters and digits that end with + or #, such as C++ or F#.")
         p_change.add_argument("--dry-run", action="store_true", help="Only say how many passages it touches.")
 
+    # -- register-papers ------------------------------------------------------
+    p_register = sub.add_parser(
+        "register-papers",
+        help="Register the papers of a list whose files are ingested, and link them (server stopped).",
+        description=(
+            'Register papers from a JSON list of {"file", "sha256", "title", "authors", "year", "venue", "doi", '
+            '"bibtex"}, the first three required: a file already ingested, by its path or the name a result cites, the '
+            "hash of its bytes, and what the record must hold. One entry that does not hold refuses the whole list. "
+            "The links between papers are made once, after the list."
+        ),
+    )
+    p_register.add_argument("file", metavar="FILE", type=Path, help="the JSON list")
+
     # -- correct-papers -------------------------------------------------------
     p_correct = sub.add_parser(
         "correct-papers",
@@ -590,6 +631,7 @@ def main(argv: list[str] | None = None) -> None:
         "ingest-url": cmd_ingest_url,
         "remove": cmd_remove,
         "rebase-paths": cmd_rebase_paths,
+        "register-papers": cmd_register_papers,
         "correct-papers": cmd_correct_papers,
         "link-papers": cmd_link_papers,
         "names": cmd_names,
