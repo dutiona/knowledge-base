@@ -282,9 +282,9 @@ def search(
     """
     Hybrid search over indexed chunks.
 
-    Stages: each leg returns at most ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
-    eligible ``(chunk_id, raw score)`` pairs, best first; in hybrid mode without the reranker, never fewer than
-    ``FUSION_HEAD``.
+    Stages: each leg is asked for its best ``max(top_k, rerank_top_n if rerank else 0) * SEARCH_OVERFETCH_MULTIPLIER``
+    eligible ``(chunk_id, raw score)`` pairs, or for ``FUSION_HEAD`` when that is more and the search is hybrid without
+    the reranker; it returns fewer when fewer chunks are eligible.
     A chunk is eligible for a leg when it passes the filters and that leg can retrieve it: it matches the FTS query,
     or it has a vector in the queried space. Fusion keeps every candidate. Without the reranker it ranks the first
     ``max(top_k, FUSION_HEAD)`` of each leg, and what the legs hold beyond comes after, so the first results are the
