@@ -284,7 +284,7 @@ def test_cmd_reingest(mock_worker, tmp_path):
 
     # Modify and reingest
     md_file.write_text("# Updated\n\nUpdated content.\n")
-    args = _make_args(tmp_path, path=str(md_file), source_type=None, session_id=None)
+    args = _make_args(tmp_path, path=str(md_file), source_type=None, session_id=None, allow_less_text=False)
     cmd_reingest(args)
 
     conn = get_connection(db_path)
@@ -315,13 +315,33 @@ def test_cmd_reingest_queues_one_links_pass(mock_drain, mock_worker, tmp_path):
     conn.close()
 
     md_file.write_text("# Paper v2\n\nUpdated.\n")
-    args = _make_args(tmp_path, path=str(md_file), source_type=None, session_id=None)
+    args = _make_args(tmp_path, path=str(md_file), source_type=None, session_id=None, allow_less_text=False)
     cmd_reingest(args)
 
     conn = get_connection(db_path)
     jobs = conn.execute("SELECT * FROM jobs WHERE job_type = 'auto_relate'").fetchall()
     assert len(jobs) == 1
     assert jobs[0]["paper_id"] == pid
+
+
+def test_reingest_goes_on_after_a_file_that_came_back_much_shorter(tmp_path, capsys):
+    """#850: a run over many files must see each refusal, and stop at none."""
+    db, doc = _store(tmp_path)
+    other = tmp_path / "other.md"
+    other.write_text("Its first text, of some length.")
+    doc.write_text("The opening keeps the large grains. " * 9)
+    with fake_embedding_provider():
+        for file in (doc, other):
+            main(["--db", str(db), "--quiet", "ingest", str(file)])
+        capsys.readouterr()
+        doc.write_text("The opening.")
+        other.write_text("Its other text, of some length.")
+        answers = []
+        for file, *option in ((doc,), (other,), (doc, "--allow-less-text")):
+            main(["--db", str(db), "reingest", str(file), *option])
+            answers.append(json.loads(capsys.readouterr().out))
+    assert ["warning" in answer for answer in answers] == [True, False, False]
+    assert [answer["chunks_added"] for answer in answers] == [0, 1, 1]
 
 
 def test_reingest_exits_non_zero_when_a_job_it_waited_for_failed(tmp_path, capsys):

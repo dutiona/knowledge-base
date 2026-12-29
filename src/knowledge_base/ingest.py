@@ -7,9 +7,10 @@ import json
 import logging
 import os
 import re
-import shutil
 import sqlite3
-from collections.abc import Callable, Iterable
+import tempfile
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -442,28 +443,39 @@ def _extract_pdf_markdown(
     return _PAGE_SEPARATOR.join(texts), page_map, notes
 
 
-def _extract_pdf(
-    path: Path, image_dir: Path, check: _RepairCheck | None = None
-) -> tuple[str, dict[int, int], _PageNotes]:
-    """:func:`_extract_pdf_markdown` into a fresh *image_dir*; a failure leaves the figures of an earlier ingest, and so
-    does a PDF without text, which changes nothing stored (#844)."""
-    earlier = image_dir.with_name(f"{image_dir.name}.earlier")
-    if earlier.exists():  # an ingest killed here left them, and a partial image_dir
-        shutil.rmtree(image_dir, ignore_errors=True)
-    elif image_dir.exists():
-        image_dir.rename(earlier)
-    try:
-        extracted = _extract_pdf_markdown(path, image_dir=image_dir, check=check)
-    except BaseException:
-        shutil.rmtree(image_dir, ignore_errors=True)
-        if earlier.exists():
-            earlier.rename(image_dir)
-        raise
-    if earlier.exists() and not extracted[0].strip():
-        shutil.rmtree(image_dir, ignore_errors=True)
-        earlier.rename(image_dir)
-    shutil.rmtree(earlier, ignore_errors=True)
-    return extracted
+@contextmanager
+def _reading_images(
+    conn: sqlite3.Connection, path: Path, source_type: str
+) -> Iterator[tuple[Path, Callable[[], str | None]]]:
+    """A folder of its own for the images of one reading of the PDF at *path*, and what puts it in the place of the
+    earlier one, to be called once the text is stored (#850); it returns what to say when it cannot.
+
+    Until then no other reading sees or loses an image, and a killed one leaves a folder that nothing reads.
+    """
+    kept = pdf_image_dir(path, conn)
+    if source_type != "pdf":
+        yield kept, lambda: None
+        return
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=kept.parent, prefix=f"{kept.name}.", ignore_cleanup_errors=True) as tmp:
+        read, earlier = Path(tmp) / "read", Path(tmp) / "earlier"
+
+        def keep() -> str | None:
+            try:
+                if kept.exists():
+                    kept.rename(earlier)
+                if read.exists():
+                    read.rename(kept)
+            except OSError as e:  # a full disk, or another reading's images at this very moment
+                if earlier.exists() and not kept.exists():
+                    earlier.rename(kept)
+                return (
+                    f"the text was stored, but the images extracted with it were not ({e.strerror or e}): those of the "
+                    "earlier reading stay, if there were any. Run this again on the same file once that is repaired."
+                )
+            return None
+
+        yield read, keep
 
 
 def _extract_markdown_text(path: Path) -> str:
@@ -559,22 +571,26 @@ def _name_pages(items: list[_Item], notes: _PageNotes) -> list[_Item]:
 
 
 def _file_chunks(
-    conn: sqlite3.Connection, path: Path, source_type: str, resplit: bool = False, source_uri: str | None = None
+    conn: sqlite3.Connection,
+    path: Path,
+    source_type: str,
+    resplit: bool = False,
+    source_uri: str | None = None,
+    image_dir: Path | None = None,
 ) -> tuple[list[_Item], str, _PageNotes]:
     """The chunks of the file at *path*, in document order, the chunk strategy they were cut with, and what
     is to be said of a PDF's pages.
 
     A PDF is cut by its pages and sections and a Python file by its AST, each chunk keeping its own metadata; every
     other file is cut as ``ingest_text`` cuts text. *resplit* is ``_bounded_chunks``'s. A PDF stored under
-    *source_uri* is refused when reading it now would undo a repair (``_keep_repairs``).
+    *source_uri* is refused when reading it now would undo a repair (``_keep_repairs``). Its images go to *image_dir*.
     """
     strategy = _get_chunk_strategy(conn)
     effective_strategy = "semantic" if source_type == "pdf" and strategy == "semantic" else "mechanical"
 
     if source_type == "pdf":
-        image_dir = pdf_image_dir(path, conn)
         check = None if source_uri is None else partial(_keep_repairs, conn, source_uri, path)
-        text, page_map, notes = _extract_pdf(path, image_dir, check)
+        text, page_map, notes = _extract_pdf_markdown(path, image_dir=image_dir, check=check)
     else:
         text = _extract_markdown_text(path)
         page_map: dict[int, int] = {}
@@ -852,15 +868,15 @@ def _store_document(
     return stored
 
 
-def _has_text(texts: Iterable[str]) -> bool:
-    """Whether *texts* hold a letter or a digit outside the names of images, all that some PDFs of pictures give."""
-    return any(any(map(str.isalnum, _IMAGE_REF_RE.sub(r"\1", text))) for text in texts)
+def _letters(texts: Iterable[str]) -> int:
+    """How many letters and digits *texts* hold outside the names of images, all that some PDFs of pictures give."""
+    return sum(sum(map(str.isalnum, _IMAGE_REF_RE.sub(r"\1", text))) for text in texts)
 
 
-def holds_text(conn: sqlite3.Connection, source_uri: str) -> bool:
-    """Whether the current revision of *source_uri* has text, its figures aside."""
+def stored_letters(conn: sqlite3.Connection, source_uri: str) -> int:
+    """``_letters`` of the current revision of *source_uri*, its figures aside."""
     held = "SELECT content FROM passages WHERE source_uri = ? AND source_type <> 'figure'"
-    return _has_text(row["content"] for row in conn.execute(held, (source_uri,)))
+    return _letters(row["content"] for row in conn.execute(held, (source_uri,)))
 
 
 def ingest_file(
@@ -891,26 +907,30 @@ def ingest_file(
     path = path.resolve()
     source_type = _file_source_type(path, source_type)
 
-    items, strategy, notes = _file_chunks(conn, path, source_type, source_uri=name)
-    textless = not _has_text(text for _index, text, _hash, _metadata in items)
-    stays = textless and holds_text(conn, name)
-    if stays:  # images alone would hide the text from every search
-        items = []
-    stored = _store_document(
-        conn,
-        items,
-        source_uri=name,
-        source_type=source_type,
-        chunk_strategy=strategy,
-        session_id=session_id,
-        keep_repairs=partial(_keep_repairs, conn, name, path, notes.chosen),  # whatever type is asked for now
-    )
+    with _reading_images(conn, path, source_type) as (images, keep_images):
+        items, strategy, notes = _file_chunks(conn, path, source_type, source_uri=name, image_dir=images)
+        textless = not _letters(text for _index, text, _hash, _metadata in items)
+        stays = textless and stored_letters(conn, name) > 0
+        if stays:  # images alone would hide the text from every search
+            items = []
+        stored = _store_document(
+            conn,
+            items,
+            source_uri=name,
+            source_type=source_type,
+            chunk_strategy=strategy,
+            session_id=session_id,
+            keep_repairs=partial(_keep_repairs, conn, name, path, notes.chosen),  # whatever type is asked for now
+        )
+        lost_images = keep_images() if items else None
 
     result: dict = {"file": name, **stored.answer()}
     if source_type == "pdf":
         result |= _damage(stored.held.values()) | _uncertain_pages(items)
     result |= notes.answer()
-    if textless:
+    if lost_images:
+        result["warning"] = lost_images
+    elif textless:
         result["warning"] = (
             f"{'only its images were stored' if items else 'nothing was stored'}: no text was found in this file."
             f"{' A PDF without text is usually a scan, pictures of its pages.' if source_type == 'pdf' else ''}"
@@ -972,63 +992,26 @@ def ingest_text(
     ).answer()
 
 
-def reingest_file(
+def _replace_document(
     conn: sqlite3.Connection,
-    path: Path,
-    source_type: str | None = None,
-    session_id: str | None = None,
-) -> dict:
-    """Replace what an ingested file's document holds by the file's current passages, in one transaction.
-
-    A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
-    are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
-    a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
-    recorded. Every new passage is embedded before the first write; any failure changes nothing, and neither does a file
-    that gives no text (#844): its ``warning`` says so. A PDF's result counts
-    its passages and names its ``page_text`` and ``unparsed_pages`` as ``ingest_file``'s does. Raises
-    ``NotFoundError`` for a file that is gone or was never ingested, and what ``ingest_file`` raises.
-    """
-    source_uri = document_name(conn, path)
-    path = path.resolve()
-
-    # Check that this source_uri was previously ingested
-    known = conn.execute("SELECT 1 FROM documents WHERE source_uri = ?", (source_uri,)).fetchone() is not None
-    if not path.exists():
-        if known:
-            raise NotFoundError(
-                f"{source_uri} no longer exists: remove its document with knowledge-base-ingest remove {source_uri} "
-                "(server stopped)"
-            )
-        raise NotFoundError(f"Path does not exist: {path}")
-    if not known:
-        raise NotFoundError(f"No chunks found for source_uri: {source_uri}")
-
-    from .papers import compute_file_hash
-
-    source_type = _file_source_type(path, source_type)
-    file_hash = compute_file_hash(path)
-    recorded = conn.execute("SELECT content_hash FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
-    keep_figures = recorded is not None and recorded["content_hash"] == file_hash
-
+    items: list[_Item],
+    *,
+    source_uri: str,
+    source_type: str,
+    chunk_strategy: str,
+    session_id: str | None,
+    keep_repairs: Callable[[], None],
+    file_hash: str,
+    keep_figures: bool,
+) -> tuple[int, int, dict[int, str]]:
+    """:func:`reingest_file`'s one transaction: the passages deleted, those added, and the document's text by chunk."""
     try:
-        items, strategy, notes = _file_chunks(conn, path, source_type, resplit=True, source_uri=source_uri)
-        keep_repairs = partial(_keep_repairs, conn, source_uri, path, notes.chosen)  # whatever type is asked for now
-        keep_repairs()  # first: it says what to do about it
-        texts = [text for _index, text, _hash, _metadata in items]
-        # An emptied file, or one a parser reads as empty or as images alone, is no wish to delete the document.
-        if not items or (not _has_text(texts) and holds_text(conn, source_uri)):
-            counts = _damage([]) if source_type == "pdf" else {}
-            return {"file": source_uri, "chunks_deleted": 0, "chunks_added": 0, **counts, **notes.answer()} | {
-                "warning": "nothing was changed: no text was found in this file, so what was stored from it earlier "
-                "stays. Running this again on the same file gives the same answer. To take the document out of the "
-                "store: delete the file or move it away, then run knowledge-base-ingest remove with the server stopped."
-            }
         added, _, document, *_ = _insert_chunks(
             conn,
             items,
             source_uri=source_uri,
             source_type=source_type,
-            chunk_strategy=strategy,
+            chunk_strategy=chunk_strategy,
             session_id=session_id,
             keep_repairs=keep_repairs,
         )
@@ -1064,10 +1047,96 @@ def reingest_file(
     except BaseException:
         conn.rollback()
         raise
+    return deleted, added, document
 
-    result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
+
+def _loss_warning(conn: sqlite3.Connection, source_uri: str, texts: set[str], allow_less_text: bool) -> str | None:
+    """Why a file's *texts* must not replace the document's current text, or None (#844, #850)."""
+    given, held = _letters(texts), stored_letters(conn, source_uri)
+    # An emptied file, or one a parser reads as empty or as images alone, is no wish to delete the document.
+    if not texts or (held and not given):
+        return (
+            "nothing was changed: no text was found in this file, so what was stored from it earlier stays. "
+            "Running this again on the same file gives the same answer. To take the document out of the store: "
+            "delete the file or move it away, then run knowledge-base-ingest remove with the server stopped."
+        )
+    if allow_less_text or 2 * given >= held:
+        return None
+    return (
+        f"nothing was changed: this file now gives {given:,} letters and digits, less than half of the {held:,} "
+        "stored from it. If it was cut by mistake, repair it and run this again. If the shorter text is right: "
+        "knowledge-base-ingest reingest --allow-less-text."
+    )
+
+
+def reingest_file(
+    conn: sqlite3.Connection,
+    path: Path,
+    source_type: str | None = None,
+    session_id: str | None = None,
+    *,
+    allow_less_text: bool = False,
+) -> dict:
+    """Replace what an ingested file's document holds by the file's current passages, in one transaction.
+
+    A passage the file still has keeps its chunk, so its vectors and the conclusions resting on it stay; the others
+    are let go (``release_chunks``), those of earlier revisions included, and the papers and named entities left without
+    a link are linked to the new ones. Extracted figures stay while the file's bytes are the ones its registered paper
+    recorded. Every new passage is embedded before the first write; any failure changes nothing, and neither does a file
+    that gives no text (#844) or, unless *allow_less_text*, less than half of the letters of the document's current text
+    (#850): the ``warning`` says so. A PDF's result counts its passages and names its ``page_text`` and
+    ``unparsed_pages`` as ``ingest_file``'s does. Raises ``NotFoundError`` for a file that is gone or was never
+    ingested, and what ``ingest_file`` raises.
+    """
+    source_uri = document_name(conn, path)
+    path = path.resolve()
+
+    # Check that this source_uri was previously ingested
+    known = conn.execute("SELECT 1 FROM documents WHERE source_uri = ?", (source_uri,)).fetchone() is not None
+    if not path.exists():
+        if known:
+            raise NotFoundError(
+                f"{source_uri} no longer exists: remove its document with knowledge-base-ingest remove {source_uri} "
+                "(server stopped)"
+            )
+        raise NotFoundError(f"Path does not exist: {path}")
+    if not known:
+        raise NotFoundError(f"No chunks found for source_uri: {source_uri}")
+
+    from .papers import compute_file_hash
+
+    source_type = _file_source_type(path, source_type)
+    file_hash = compute_file_hash(path)
+    recorded = conn.execute("SELECT content_hash FROM paper_paths WHERE path = ?", (source_uri,)).fetchone()
+    keep_figures = recorded is not None and recorded["content_hash"] == file_hash
+
+    with _reading_images(conn, path, source_type) as (images, keep_images):
+        items, strategy, notes = _file_chunks(
+            conn, path, source_type, resplit=True, source_uri=source_uri, image_dir=images
+        )
+        keep_repairs = partial(_keep_repairs, conn, source_uri, path, notes.chosen)  # whatever type is asked for now
+        keep_repairs()  # first: it says what to do about it, which a warning on the length would hide
+        texts = {text for _index, text, _hash, _metadata in items}
+        if warning := _loss_warning(conn, source_uri, texts, allow_less_text):
+            result: dict = {"file": source_uri, "chunks_deleted": 0, "chunks_added": 0, "warning": warning}
+        else:
+            deleted, added, document = _replace_document(
+                conn,
+                items,
+                source_uri=source_uri,
+                source_type=source_type,
+                chunk_strategy=strategy,
+                session_id=session_id,
+                keep_repairs=keep_repairs,
+                file_hash=file_hash,
+                keep_figures=keep_figures,
+            )
+            texts = set(document.values())
+            result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
+            if lost_images := keep_images():
+                result["warning"] = lost_images
     if source_type == "pdf":
-        result |= _damage(document.values()) | _uncertain_pages(items)
+        result |= _damage(texts) | _uncertain_pages(items)
     result |= notes.answer()
     return result
 

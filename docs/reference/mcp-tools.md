@@ -67,6 +67,9 @@ and `files_failed` does not count it.
 `duplicate_of_paper_id` is there when every passage was stored already and another paper is registered with the same
 bytes: its number. It never names the paper that the file belongs to.
 
+A `warning` can also say that a PDF's text was stored and its extracted images were not, on a full disk for example: the
+earlier images stay, and running it again puts that right.
+
 When a file is a registered paper's, a background job finds the
 [links](../usage/auto-relationships.md) between papers again.
 
@@ -113,8 +116,9 @@ stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-doc
 { "file": "/path/to/file.pdf", "chunks_deleted": 8, "chunks_added": 12, "passages": 20, "damaged_passages": 1 }
 ```
 
-An unchanged file reports 0 deleted and 0 added. So does a file that gives no text: nothing changes, the document keeps
-its text and history, and `warning` says so. `passages`, `damaged_passages`, `page_text` and `unparsed_pages` are
+An unchanged file reports 0 deleted and 0 added. So does a file that gives no text, or less than half of the letters and digits of
+the document's current text: nothing changes, the document keeps its text, history and images, and `warning` says so. When
+the shorter text is right, `knowledge-base-ingest reingest --allow-less-text` replaces it; the tool has no such option. `passages`, `damaged_passages`, `page_text` and `unparsed_pages` are
 `ingest`'s, for a PDF only.
 
 ### ingest_url
