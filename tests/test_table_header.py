@@ -95,13 +95,14 @@ def test_the_line_before_a_table_is_repeated_only_when_it_is_its_title(before):
     assert all(piece.startswith(HEAD) for piece in pieces[1:])
 
 
+@pytest.mark.parametrize("title", ["Table 1: First", "TABLE I\n\nFIRST", "TABLE I\n\n\n\nFIRST"])
 @pytest.mark.parametrize("after", ["", "\n\nTable 2: Second"])
-def test_a_title_between_two_tables_is_the_upper_ones_alone(after):
+def test_a_title_between_two_tables_is_the_upper_ones_alone(after, title):
     first, second = _rows(20), _rows(20, first=500)
-    pieces = _cut(f"{HEAD}{first}\nTable 1: First\n\n{HEAD}{second}{after}")
+    pieces = _cut(f"{HEAD}{first}\n{title}\n\n{HEAD}{second}{after}")
     for piece in pieces:
         rows = [line for line in piece.splitlines() if line.startswith("| row")]
-        assert ("Table 1" in piece) == any(row in first for row in rows)
+        assert ("first" in piece.lower()) == any(row in first for row in rows)
         assert ("Table 2" in piece) == (bool(after) and any(row in second for row in rows))
 
 

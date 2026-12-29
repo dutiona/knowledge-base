@@ -370,7 +370,8 @@ def titled_tables(text: str) -> Iterator[tuple[int, list[str], str, bool]]:
         if found or _is_label(title, frozenset()):
             yield start, lines, title, True
         elif below := _title_at_start(text[end:]):
-            own = text.index(below[0], end) + len(below[0])
+            place = _place(below[0], text, end)  # its two paragraphs may stand further apart in the text
+            own = place[1] if place else end
             yield start, lines, below[0], False
         else:
             yield start, lines, "", False
