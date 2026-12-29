@@ -219,14 +219,15 @@ def test_a_store_whose_backup_is_damaged_is_not_migrated(tmp_path, monkeypatch):
     conn.execute("INSERT INTO jobs (paper_id, job_type, status) VALUES (1, 'auto_relate', 'no such status')")
     conn.execute("PRAGMA ignore_check_constraints = OFF")
     conn.commit()
-    current = m.CURRENT_SCHEMA_VERSION
+    current, ran = m.CURRENT_SCHEMA_VERSION, []
     monkeypatch.setattr(m, "CURRENT_SCHEMA_VERSION", current + 1)
-    monkeypatch.setattr(m, "_MIGRATIONS", {current + 1: lambda c: None})
+    monkeypatch.setattr(m, "_MIGRATIONS", {current + 1: ran.append})
 
     with pytest.raises(KnowledgeBaseError, match=r"backup failed integrity_check.*CHECK constraint failed in jobs"):
         m.migrate(conn, backup_dir=tmp_path / "bk")
 
     conn.close()
+    assert ran == []
     assert m.peek_schema_version(db) == current
     assert list((tmp_path / "bk").glob("*.db")) == []  # nothing that passes for a backup
 
