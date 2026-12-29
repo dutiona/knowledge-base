@@ -157,6 +157,10 @@ hold an answer both take its grade, so the best possible order of nDCG can chang
 - **The hard set is one that search often misses, on purpose.** It was kept although two of
   the checks set for it in advance failed: `tests/memarchbench/fixtures/README.md` says which, and why. The gate says
   nothing of a question for which no leg finds a judged passage, until one enters.
+- **The third set is two small sets, scored apart.** 20 questions on tables, one a paper, asked in plain words where
+  the rows speak in abbreviations; 12 questions in French on three theses of one folder. They show where search is
+  weak, on purpose, and are too few to compare two versions of search on their own
+  (`tests/memarchbench/fixtures/README.md`). The other tables do not count them.
 - **The questions the corpus cannot answer are not replayed.** They wait for a rule of abstention to test.
 - **Recall equals Coverage in the first table**, whose questions have one part. They differ in the second, where
   some have two.
