@@ -283,6 +283,16 @@ def test_each_hubs_instructions_name_its_real_tools(hub):
         assert quoted == _APPROVED
 
 
+@pytest.mark.parametrize("hub", ["mcp", "network"])
+def test_a_session_is_told_that_a_result_is_a_quote(hub):
+    """In the server's instructions, and in the description of the tool, which a session has when it reads a result."""
+    served = getattr(server, hub)
+    (tool,) = (tool for tool in asyncio.run(served.list_tools()) if tool.name == "search_index")
+    for text in (served.instructions, tool.description):
+        (said,) = [s for s in re.split(r"(?<=\.)\s", " ".join(text.split())) if "instruction" in s]
+        assert re.search(r"\bquote[sd]?\b", said) and re.search(r"\b(not|never)\b.*\binstructions?\b", said)
+
+
 # --- the papers linked to one paper (#790) ---
 
 
