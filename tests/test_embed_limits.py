@@ -198,7 +198,7 @@ def test_a_space_recording_another_limit_is_refused_before_any_request(conn, bou
 
 
 def test_a_long_table_of_a_pdf_repeats_its_header_and_keeps_its_images(conn, bounded_embedder, tmp_path):
-    """#330: the header repeated in a piece moves neither the images it lists nor what a second ingest finds stored."""
+    """#330: what a piece repeats of its table moves neither the images it lists nor what a second ingest finds."""
     from knowledge_base.ingest import ingest_file
 
     head = "| name | value |\n| --- | --- |\n"
@@ -212,8 +212,9 @@ def test_a_long_table_of_a_pdf_repeats_its_header_and_keeps_its_images(conn, bou
         again = ingest_file(conn, path)
 
     assert len(stored) > 3 and all(count(row["content"]) <= LIMIT for row in stored)
-    assert all(row["content"].startswith(head) for row in stored[1:])
-    assert "".join(row["content"].removeprefix(head) for row in stored[1:]) in "\n".join(rows)
+    repeated = f"Table 1: Values\n\n{head}"
+    assert all(row["content"].startswith(repeated) for row in stored[1:])
+    assert "".join(row["content"].removeprefix(repeated) for row in stored[1:]) in "\n".join(rows)
     for row in stored:
         held = [
             f"f{i}.png" for i in range(0, 40, 7) if f"/f{i}.png" in row["content"] or f"(f{i}.png" in row["content"]

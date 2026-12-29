@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 import httpx
 
-from .chunking import IMAGE_REF_RE, tables
+from .chunking import IMAGE_REF_RE, only_headings, titled_tables
 from .exceptions import ValidationError
 from .redact import link_extents
 from .settings import VARIABLES, declared_embed_hosts
@@ -285,31 +285,37 @@ def _cuts_outside_link(text: str, cut: int) -> list[int]:
 
 
 def _uncut_rows(text: str, limit: int, count: Callable[[str], int]) -> dict[int, tuple[int, str]]:
-    """The rows that no cut may enter: where each starts, its end, and the header a piece that starts there repeats.
+    """The rows that no cut may enter: where each starts, its end, and what a piece that starts there repeats.
 
-    A table is decided as a whole (#330): its header takes at most a quarter of *limit*, holds no image, which only one
-    piece would list, and fits with each single row. The first row and the header above it are one.
+    That is the table's title and header (#841), or its header alone. A table is decided as a whole (#330): what is
+    repeated takes at most a quarter of *limit*, holds no image, which only one piece would list, and fits with each
+    single row. The first row and the header above it are one.
     """
     rows: dict[int, tuple[int, str]] = {}
-    for start, lines in tables(text):
+    for start, lines, title, above in titled_tables(text):
         header = "".join(lines[:2])
-        if IMAGE_REF_RE.search(header) or count(header) > limit // 4:
-            continue
-        # A row whose size proves that it fits is not counted: each count is a request (#839).
-        if all(_most_tokens(header + row) <= limit or count(header + row) <= limit for row in lines[2:]):
-            at = start + len(header) + len(lines[2])
-            rows[start] = (at, "")
-            for row in lines[3:]:
-                rows[at] = (at + len(row), header)
-                at += len(row)
+        for repeated in dict.fromkeys((f"{title}\n\n{header}" if title else header, header)):
+            if IMAGE_REF_RE.search(repeated) or count(repeated) > limit // 4:
+                continue
+            # A row whose size proves that it fits is not counted: each count is a request (#839).
+            if all(_most_tokens(repeated + row) <= limit or count(repeated + row) <= limit for row in lines[2:]):
+                at = start + len(header) + len(lines[2])
+                before = repeated.removesuffix(header)
+                # Its section's heading opens the same piece.
+                opened = before and not above and only_headings(text[:start]) and count(before + text[:at]) <= limit
+                rows[0 if opened else start] = (at, before)
+                for row in lines[3:]:
+                    rows[at] = (at + len(row), repeated)
+                    at += len(row)
+                break
     return rows
 
 
 def split_to_limit(text: str, limit: int, count: Callable[[str], int]) -> list[tuple[int, str]]:
     """*text* as pieces that each count at most *limit*, each with the place in *text* where its own part starts.
 
-    A piece that starts at a later row of a table repeats the table's header before its own part (``_uncut_rows``). The
-    own parts, joined, are *text* again.
+    A piece that starts at a row of a table repeats the table's title and header before its own part (``_uncut_rows``).
+    The own parts, joined, are *text* again.
 
     The pieces but the last aim at an even share of the content, each with the tokens the server adds to every input
     (``count("")``, its EOS) and the header it repeats, so the last one is not a stray word;

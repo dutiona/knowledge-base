@@ -2,7 +2,7 @@
 
 ## PDF Ingestion
 
-Use the `ingest` tool with a path to a PDF file. PDFs are processed through pymupdf4llm, which produces structured markdown preserving headings, tables, and image references. The output is chunked using header-aware splitting: sections stay together when possible, oversized sections are split at prose/table boundaries, and tiny sections are merged with their children. A short heading with no text of its own opens the passage that follows it, if there is one. A table's title, printed above or below it, is stored with the table, and so is a short label right above it, such as "(b) Word2Vec". A running header or footer, a short line that comes back at the edge of three pages, is taken for no label.
+Use the `ingest` tool with a path to a PDF file. PDFs are processed through pymupdf4llm, which produces structured markdown preserving headings, tables, and image references. The output is chunked using header-aware splitting: sections stay together when possible, oversized sections are split at prose/table boundaries, and tiny sections are merged with their children. A short heading with no text of its own opens the passage that follows it, if there is one. A table's title, printed above or below it, is stored with the table: "Table 3: …", "Tab. 3.3 : …", or a number alone with its text in the next paragraph. So is a short label right above it, such as "(b) Word2Vec". A running header or footer, a short line that comes back at the edge of three pages, is taken for no label.
 
 ```json
 { "name": "ingest", "arguments": { "path": "/home/user/papers/attention.pdf" } }
@@ -86,9 +86,9 @@ Every other page keeps the parser's text. A used page keeps the figures the pars
 reader's own are dropped.
 
 **HTML tables become Markdown tables**, which are kept whole where other text is cut every 1,000 characters; a table past
-the embedding model's input limit is cut between its rows, and each piece begins with the header. That needs a header
-of a quarter of the limit at most, without an image, and rows that each fit beside it; any other table is cut where the
-limit falls. The first row is the header, and a merged cell is repeated in each cell it covers. A table with a hole, a
+the embedding model's input limit is cut between its rows, and each piece begins with the table's title or label and its
+header. That needs both to take a quarter of the limit at most, without an image, and rows that each fit beside them.
+Otherwise the header alone is repeated under the same conditions, and any other table is cut where the limit falls. The first row is the header, and a merged cell is repeated in each cell it covers. A table with a hole, a
 table inside it, a row or cell left open, text between its cells, or merged cells that would repeat into a million
 characters cannot be converted. This is for supplied pages only: Markdown files and web pages keep their HTML.
 

@@ -275,10 +275,20 @@ PROSE = " ".join(f"word{i}" for i in range(300))  # 2,600 characters: its sectio
         "Tableau 2 – Résultats",
         "Table 2 – continued",
         "Table 1. results",
+        "TAB. 3.3: Niveaux d'exécution",
+        "Tab. 4.7 : Impact",
+        "**Table1** Results",
+        "- Table 3: Results",
+        "1. Table 3: Results",
+        "Tab. III: Results",
+        "TABLE III\n\nA COMPARISON OF THE BEST CONSTANTS",
+        "**Table C.1**\n\n_Eigenvalues of S_",
+        "Table 2.\n\nPercentage of Subjects (Experiment 1).",
     ],
 )
 def test_a_table_keeps_its_title(title):
-    """A paper prints a title above or below its table: either way it is stored with the table (#764)."""
+    """A paper prints a title above or below its table: either way it is stored with the table (#764), whether its
+    number stands in the title or alone above it (#841)."""
     plain = [chunk for chunk, _ in _chunk_markdown(f"## R\n{PROSE}\n\n{_table('x')}\n\n\n{PROSE}\n")]
     table = next(i for i, chunk in enumerate(plain) if "|x|" in chunk)
     above = [chunk for chunk, _ in _chunk_markdown(f"## R\n{PROSE}\n\n{title} \n\n{_table('x')}\n\n\n{PROSE}\n")]
@@ -309,6 +319,15 @@ def test_tables_in_a_row_keep_their_own_titles(above):
         "TABLE I",
         "Tables are long.",
         "Figure 3: A curve.",
+        "Fig. 4.11: Une courbe.",
+        "Tab. 3.3 montre les niveaux.",
+        "- Table 3 shows the results.",
+        "Tab 3 is open.",
+        "Table1 shows the results.",
+        "Tablet 3: A device.",
+        "FIGURE 2\n\nThe text of a figure.",
+        "TABLE I\n\nFigure 2: A curve.",
+        "TABLE I\n\n- An item.",
     ],
 )
 def test_a_line_that_is_no_table_title_stays_in_the_text(line):

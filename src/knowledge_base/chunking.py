@@ -36,14 +36,21 @@ CHUNK_OVERLAP = 200
 # ---------------------------------------------------------------------------
 
 _HEADING_RE = re.compile(r"^(#{1,6}) ", re.MULTILINE)
+_HEADING_LINE_RE = re.compile(r"^#{1,6} .*\n?", re.MULTILINE)
 _TABLE_LINE_RE = re.compile(r"^\|.*\|", re.MULTILINE)
 _TABLE_RE = re.compile(r"(?:^\|.*\|.*(?:\n|\Z))+", re.MULTILINE)
 _SEPARATOR_RE = re.compile(r"\|[\s:|-]*-[\s:|-]*")
-# "Table 3: ...", "**TABLE IV**", "_Tableau 2._ ..."; "Table 3 shows ..." is a sentence.
+_TABLE_NUMBER = r"[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?"
+# "Table 3: ...", "**TABLE IV** ...", "Tab. 2.1 : ...", "Table1 ...", "- Table 3: ..."; "Table 3 shows" is a sentence.
 _TABLE_TITLE_RE = re.compile(
-    r"[*_~`]*(?i:table|tableau)\s+[*_~`]*(?>[A-Z]{0,2}[.-]?\d+(?:[.-]\d+)*[a-z]?|[A-Z]+)"
+    rf"(?:(?:[-*+]|\d+[.)])\s+)?[*_~`]*(?:(?i:table|tableau)\s+[*_~`]*(?>{_TABLE_NUMBER}|[A-Z]+)"
+    rf"|(?i:table|tableau)[*_~`]*(?>{_TABLE_NUMBER})|(?i:tab)\.\s*[*_~`]*(?>{_TABLE_NUMBER}|[IVXLC]+))"
     r"(?![A-Za-z\d,]|[*_~`]*\s+[a-z])(?=\W*\w)"
 )
+# "TABLE III" alone: the next paragraph is what it says (#841).
+_TABLE_NUMBER_RE = re.compile(rf"[*_~`]*(?i:table|tableau|tab\.)\s*[*_~`]*(?:{_TABLE_NUMBER}|[IVXLC]+)[*_~`.:]*")
+_TITLE_TEXT_MAX_CHARS = 300
+_FIGURE_RE = re.compile(r"\W*(?i:figure|fig\.)")
 # What a table's label is told by (#819): see _is_label and _running_lines.
 _EMPHASIS_RE = re.compile(r"[*_~`]+")
 _NO_LABEL_RE = re.compile(
@@ -191,7 +198,11 @@ def _paragraph_split(
     offset = base_offset
     for para in text.split("\n\n"):
         if para.strip():
-            paragraphs.append((para, offset))
+            before, at = paragraphs[-1] if paragraphs else ("", 0)
+            if _is_split_title(before, para):
+                paragraphs[-1] = (f"{before}\n\n{para}", at)
+            else:
+                paragraphs.append((para, offset))
         offset += len(para) + 2  # +2 for "\n\n"
 
     kinds: list[tuple[str, str]] = []
@@ -205,7 +216,7 @@ def _paragraph_split(
     for i, (para, start) in enumerate(paragraphs):
         title_moved = not joined[i][1]
         title_below = title_moved and i > 0 and kinds[i - 1][0] == "table" and joined[i - 1][1].endswith(kinds[i][1])
-        opened = bool(units) and len(units[-1][0]) < max_size and _only_headings(units[-1][0])
+        opened = bool(units) and len(units[-1][0]) < max_size and only_headings(units[-1][0])
         if glued or title_below or opened:
             units[-1] = (f"{units[-1][0]}\n\n{para}", units[-1][1], start + len(para))
         else:
@@ -312,10 +323,64 @@ def _is_label(paragraph: str, running: frozenset[str]) -> bool:
     )
 
 
+def _is_split_title(number: str, text: str) -> bool:
+    """Whether two paragraphs are a table's title: its *number* alone, then its *text*, which is short and no heading,
+    list item, note, table, or caption of a figure."""
+    return (
+        _TABLE_NUMBER_RE.fullmatch(number.strip()) is not None
+        and 0 < len(text.strip()) <= _TITLE_TEXT_MAX_CHARS
+        and _NO_LABEL_RE.match(text) is None
+        and _FIGURE_RE.match(text) is None
+    )
+
+
+def _title_at_end(text: str) -> tuple[str, str] | None:
+    """What stands before the table title that ends *text*, and the title; None when *text* ends otherwise."""
+    rest, _, last = text.rstrip().rpartition("\n\n")
+    if _TABLE_TITLE_RE.match(last.lstrip()):
+        return rest, last
+    before, _, number = rest.rstrip().rpartition("\n\n")
+    return (before, f"{number}\n\n{last}") if _is_split_title(number, last) else None
+
+
+def _title_at_start(text: str) -> tuple[str, str] | None:
+    """The table title that begins *text*, and what stands after it; None when *text* begins otherwise."""
+    first, _, rest = text.strip().partition("\n\n")
+    if _TABLE_TITLE_RE.match(first):
+        return first, rest
+    second, _, after = rest.lstrip("\n").partition("\n\n")
+    return (f"{first}\n\n{second}", after) if _is_split_title(first, second) else None
+
+
+def titled_tables(text: str) -> Iterator[tuple[int, list[str], str, bool]]:
+    """Each table of ``tables``, with its title or label in this passage ("" for none) and whether that stands above it.
+
+    As in ``_join_table_titles``, a title between two tables is the upper one's when that one has none above. Which
+    lines run through the paper is not known here, so a label counts only as the first text of its section.
+    """
+    own = 0  # where the text that no table before has taken begins
+    for start, lines in tables(text):
+        end = start + sum(map(len, lines))
+        above = text[own:start]
+        if headings := list(_HEADING_LINE_RE.finditer(above)):
+            above = above[headings[-1].end() :]
+        found = _title_at_end(above)
+        title = found[1].strip() if found else above.strip()
+        own = end
+        if found or _is_label(title, frozenset()):
+            yield start, lines, title, True
+        elif below := _title_at_start(text[end:]):
+            place = _place(below[0], text, end)  # its two paragraphs may stand further apart in the text
+            own = place[1] if place else end
+            yield start, lines, below[0], False
+        else:
+            yield start, lines, "", False
+
+
 def _join_table_titles(
     segments: list[tuple[str, str]], tiny: int, running: frozenset[str] | None
 ) -> list[tuple[str, str]]:
-    """Move each table's title, the paragraph right above or below it, into the table's segment.
+    """Move each table's title, right above or below it, into the table's segment.
 
     A title between two tables is the upper one's when that one has none yet. What the title leaves of its own segment
     goes with it when shorter than *tiny*: a page number or a running header is no passage. Without a title above it, a
@@ -326,22 +391,24 @@ def _join_table_titles(
     for kind, text in segments:
         labelled, title = False, ""
         if kind == "prose" and untitled:
-            title, _, rest = text.strip().partition("\n\n")
-            if _TABLE_TITLE_RE.match(title):
-                if len(rest) < tiny and not _TABLE_TITLE_RE.match(rest.rpartition("\n\n")[2].lstrip()):
+            if found := _title_at_start(text):
+                title, rest = found
+                if len(rest) < tiny and _title_at_end(rest) is None:
                     title, rest = text.strip(), ""
                 joined[-1] = ("table", f"{joined[-1][1]}\n\n{title}")
                 text = rest
         elif kind == "table" and joined and joined[-1][0] == "prose":
-            rest, _, title = joined[-1][1].rstrip().rpartition("\n\n")
-            if _TABLE_TITLE_RE.match(title.lstrip()):
+            if found := _title_at_end(joined[-1][1]):
+                rest, title = found
                 if len(rest.strip()) < tiny:
                     title, rest = joined[-1][1].strip(), ""
                 joined[-1] = ("prose", rest)
                 text = f"{title.lstrip()}\n\n{text}"
-            elif running is not None and _is_label(title, running):
-                joined[-1] = ("prose", rest)
-                labelled = True
+            else:
+                rest, _, title = joined[-1][1].rstrip().rpartition("\n\n")
+                if running is not None and _is_label(title, running):
+                    joined[-1] = ("prose", rest)
+                    labelled = True
         untitled = kind == "table" and text.startswith("|")
         if labelled:
             text = f"{title.strip()}\n\n{text}"
@@ -363,7 +430,7 @@ def _place(segment: str, text: str, at: int) -> tuple[int, int] | None:
     return begin, at
 
 
-def _only_headings(text: str) -> bool:
+def only_headings(text: str) -> bool:
     """Whether every line of *text* that is not blank is a heading."""
     return all(_HEADING_RE.match(line) for line in text.splitlines() if line.strip())
 
@@ -443,7 +510,7 @@ def chunk_markdown(
         # A heading with no text of its own opens this section's first passage: alone, it answers no search (#745).
         # A run of headings as long as a chunk is a contents page: a passage of its own.
         opening, start = "", sec_offset
-        if merge_buffer and len(merge_buffer) < max_chunk_size and _only_headings(merge_buffer):
+        if merge_buffer and len(merge_buffer) < max_chunk_size and only_headings(merge_buffer):
             opening, start, merge_buffer = merge_buffer, merge_offset, ""
         elif merge_buffer:
             _flush_buffer()
@@ -540,7 +607,7 @@ def chunk_by_section(
             start = offset
         opened = opening + part
         # A heading with no text of its own opens the next passage, as in chunk_markdown.
-        if i < len(parts) and len(opened) < max_section_size and _only_headings(opened):
+        if i < len(parts) and len(opened) < max_section_size and only_headings(opened):
             opening = opened
             continue
         opening = ""
