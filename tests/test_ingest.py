@@ -1,6 +1,7 @@
 """Tests for ingest pipeline (embeddings mocked)."""
 
 import contextlib
+import hashlib
 import json
 import shutil
 import socket
@@ -3128,6 +3129,77 @@ _SIMPLE_PAGES = [
 def _parsed(pages):
     """The parser's child answers *pages*; tests/test_pdf_parser.py covers the child itself."""
     return patch("knowledge_base.ingest.parse_pdf", return_value=pages)
+
+
+def _parsed_but(pages, unparsed):
+    """The parser gives *pages*, and gave up those of *unparsed*."""
+
+    def parse(_path, _image_dir, given_up):
+        given_up.update(unparsed)
+        return pages
+
+    return patch("knowledge_base.ingest.parse_pdf", side_effect=parse)
+
+
+def _pages_named(conn) -> dict[str, list[int] | None]:
+    rows = conn.execute("SELECT content, metadata FROM passages ORDER BY chunk_index")
+    return {row["content"].split("\n")[0]: json.loads(row["metadata"]).get("unparsed_pages") for row in rows}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_unparsed_pages_are_named_in_the_result_and_in_their_passages(kb_conn, tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    pages = [(1, "## One\n" + "first " * 60), (2, "## Two\n" + "second " * 60), (3, "## Three\n" + "third " * 60)]
+    with _parsed_but(pages, {2: 12100}):
+        (first,) = ingest_directory(kb_conn, tmp_path)
+        again = [reingest_file(kb_conn, pdf) for _ in range(2)]
+
+    for result in (first, *again):
+        assert result["unparsed_pages"] == {"2": {"text_left_out": 12100}}
+    assert [(result["chunks_added"], result["chunks_deleted"]) for result in again] == [(0, 0)] * 2
+    assert _pages_named(kb_conn) == {"## One": None, "## Two": [2], "## Three": None}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("unparsed", [1, 2])
+def test_a_passage_on_a_parsed_and_an_unparsed_page_names_the_second(kb_conn, tmp_path, unparsed):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    same = "## Same\n" + "words " * 60
+    with _parsed_but([(1, same), (2, same)], {unparsed: 0}):
+        ingest_file(kb_conn, pdf)
+
+    assert _pages_named(kb_conn) == {"## Same": [unparsed]}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_pdf_parsed_whole_says_nothing_of_unparsed_pages(kb_conn, tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    with _parsed(_SIMPLE_PAGES):
+        result = ingest_file(kb_conn, pdf)
+
+    assert "unparsed_pages" not in result
+    assert set(_pages_named(kb_conn).values()) == {None}
+    before = [row[0] for row in kb_conn.execute("SELECT content_hash FROM passages ORDER BY chunk_index")]
+    with _parsed_but(_SIMPLE_PAGES, {2: 0}):  # the notice is metadata: it changes no passage, and reaches a stored one
+        again = ingest_file(kb_conn, pdf)
+    assert again["chunks_added"] == 0 and again["unparsed_pages"] == {"2": {"text_left_out": 0}}
+    assert _pages_named(kb_conn) == {"## Introduction": None, "## Methods": [2]}
+    assert [row[0] for row in kb_conn.execute("SELECT content_hash FROM passages ORDER BY chunk_index")] == before
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_an_unparsed_page_whose_text_a_page_file_gives_is_not_named(kb_conn, tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    page_file = {"pdf_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(), "reader": "r", "pages": {"1": "Read."}}
+    (tmp_path / "paper.pdf.pages.json").write_text(json.dumps(page_file))
+    with _parsed_but([(1, "f\ufffdx"), (2, "## Two\nwords")], {1: 3, 2: 0}):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["used"] == [1] and result["unparsed_pages"] == {"2": {"text_left_out": 0}}
 
 
 @pytest.mark.usefixtures("stub_document_embedder")

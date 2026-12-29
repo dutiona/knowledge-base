@@ -115,7 +115,8 @@ def test_an_over_length_semantic_pdf_section_is_split_with_each_piece_s_own_imag
 
     words = [*WORDS[: LIMIT * 2], "![](fig.png)", *WORDS[LIMIT * 2 :]]
     text = "## Methods\n\n" + " ".join(words)
-    monkeypatch.setattr(ingest, "_extract_pdf_markdown", lambda _path, image_dir=None, check=None: (text, {0: 1}, None))
+    extracted = (text, {0: 1}, ingest._PageNotes(None, {}))
+    monkeypatch.setattr(ingest, "_extract_pdf_markdown", lambda _path, image_dir=None, check=None: extracted)
     conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', 'semantic')")
     conn.commit()
     path = tmp_path / "paper.pdf"
@@ -133,7 +134,8 @@ def test_an_image_reference_cut_by_the_split_still_lists_its_image(conn, bounded
     caption = " ".join(f"c{i}" for i in range(LIMIT + 16))  # longer than a piece, so a cut falls inside it
     words = [*WORDS[: LIMIT - 5], f"![{caption}](fig.png)", *WORDS[LIMIT - 5 :]]
     text = "## Methods\n\n" + " ".join(words)
-    monkeypatch.setattr(ingest, "_extract_pdf_markdown", lambda _path, image_dir=None, check=None: (text, {0: 1}, None))
+    extracted = (text, {0: 1}, ingest._PageNotes(None, {}))
+    monkeypatch.setattr(ingest, "_extract_pdf_markdown", lambda _path, image_dir=None, check=None: extracted)
     conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', 'semantic')")
     conn.commit()
     path = tmp_path / "paper.pdf"
@@ -150,7 +152,8 @@ def test_an_image_reference_on_its_own_line_is_never_cut(conn, bounded_embedder,
 
     caption = " ".join(f"c{i}" for i in range(10))
     text = "## Methods\n\n" + " ".join(WORDS[: LIMIT - 5]) + f"\n![{caption}](fig.png)\n" + " ".join(WORDS[LIMIT:])
-    monkeypatch.setattr(ingest, "_extract_pdf_markdown", lambda _path, image_dir=None, check=None: (text, {0: 1}, None))
+    extracted = (text, {0: 1}, ingest._PageNotes(None, {}))
+    monkeypatch.setattr(ingest, "_extract_pdf_markdown", lambda _path, image_dir=None, check=None: extracted)
     conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', 'semantic')")
     conn.commit()
     path = tmp_path / "paper.pdf"

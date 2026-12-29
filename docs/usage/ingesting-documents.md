@@ -12,7 +12,17 @@ Page numbers are tracked per chunk and stored in chunk metadata. Extracted image
 
 If pymupdf4llm is not installed, ingestion falls back to flat text extraction via PyMuPDF (`fitz`), which loses structural information.
 
-The parser runs in a child process, 20 pages at a time, and each child is killed at 3 GB of memory or after 600 seconds. A slice over the memory limit is parsed again in two halves, down to one page; a slice over the time limit is not. A PDF with one page over the memory limit or a slice over the time limit, or that the parser cannot read, fails alone: nothing of it is stored, the error names the file and, for the memory limit, the page, and an earlier ingest of it stays as it was. In a directory the next file is ingested; the failed file is listed with its `error` in `details` and counted in `files_failed`, and `knowledge-base-ingest` exits non-zero.
+The parser runs in a child process, 20 pages at a time, and each child is killed at 3 GB of memory or after 600 seconds. A slice over a limit is parsed again in two halves, down to one page; half of a slice that was too slow gets half its time, 30 seconds at least.
+
+A page that breaks a limit alone, such as one with a figure of many thousand drawings, gives its flat text instead: no table, no figure, and no type under 2 points, which nobody reads on paper (the numbers in the cells of a heat map, for instance). The other pages are parsed as usual. The result names such a page and says how many pieces of its text were left out; the metadata of its passages names it too (`unparsed_pages`):
+
+```json
+{ "file": "/home/user/papers/heat-map.pdf", "chunks_added": 60, "unparsed_pages": { "6": { "text_left_out": 12100 } } }
+```
+
+**A number that a search does not find may then still be in the paper:** open the PDF at that page. A [page file](#a-page-file) that gives the page's text is used by its own rules, and the page is then not named.
+
+A PDF fails alone when more than 3 of its pages break a limit, when none of its pages can be parsed, when the slices that broke a limit have cost more than 40 minutes, or when the parser cannot read it: nothing of it is stored, the error names the file and, for a limit, the page or the first page of the slice that broke it, with the pages given up before, and an earlier ingest of it stays as it was. In a directory the next file is ingested; the failed file is listed with its `error` in `details` and counted in `files_failed`, and `knowledge-base-ingest` exits non-zero.
 
 ### Damaged PDF Text
 

@@ -52,8 +52,10 @@ def to_markdown(path, pages, image_path="", **kwargs):
 HEAVIEST = 0
 """
 HANGS = """
-import time
-def to_markdown(path, pages, **kwargs):
+import pathlib, time
+def to_markdown(path, pages, image_path="", **kwargs):
+    for p in pages if image_path else ():
+        pathlib.Path(image_path, f"page-{p + 1}-of-a-slice-of-{len(pages)}.png").write_bytes(b"x")
     time.sleep(30)
     return [{"metadata": {"page_number": p + 1}, "text": "late"} for p in pages]
 """
@@ -115,7 +117,7 @@ def test_a_pdf_over_the_memory_limit_fails_alone(kb_conn, stub_document_embedder
 def test_a_pdf_over_the_time_limit_is_refused(kb_conn, stub_document_embedder, fake_parser, tmp_path, monkeypatch):
     fake_parser(HANGS)
     monkeypatch.setattr(pdf_parser, "TIME_LIMIT_S", 1)
-    pdf = make_pdf(tmp_path / "slow.pdf", 4)
+    pdf = make_pdf(tmp_path / "slow.pdf")
 
     start = time.monotonic()
     with (
@@ -126,7 +128,7 @@ def test_a_pdf_over_the_time_limit_is_refused(kb_conn, stub_document_embedder, f
         ingest_file(kb_conn, pdf)
 
     assert time.monotonic() - start < 15
-    assert launched.call_count == 1  # smaller slices would only hang again
+    assert launched.call_count == 1  # its only page: there is nothing to keep
     assert _stored(kb_conn) == []
 
 
@@ -175,11 +177,197 @@ def test_a_slice_over_the_memory_limit_is_parsed_in_smaller_slices(fake_parser, 
     ]
 
 
-def test_a_single_page_over_the_memory_limit_is_named(fake_parser, tmp_path, monkeypatch):
-    fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 4"))
+# ---------------------------------------------------------------------------
+# A page that breaks a limit alone (#818)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def children(monkeypatch):
+    """The parser's launches as (mode, first page, pages, time limit); a slice that holds a page of ``broken`` breaks a
+    limit after ``cost`` seconds of a clock that no test waits for."""
+
+    class Children:
+        def __init__(self):
+            self.launches: list[tuple[str, int, int, float]] = []
+            self.broken: set[int] = set()
+            self.slow, self.pages, self.cost, self.untold, self.refuses_from = True, 0, None, False, None
+            self.flat_holds = 20  # pages that a flat child can take
+            self.now = 0.0
+
+        def run(self, path, mode, first, count, image_dir, limit):
+            wanted = range(first, min(first + count, self.pages))
+            self.launches.append((mode, first + 1, len(wanted), limit))
+            if mode == "readable":
+                return {"page_count": self.pages, "pages": [(first + 1, "flat")], "left_out": 7}
+            if mode == "flat":
+                if len(wanted) > self.flat_holds:
+                    return {"over": f"{path}: over", "slow": self.slow, "held": len(wanted), "page_count": self.pages}
+                return {"page_count": self.pages, "pages": [(None, "flat") for _ in wanted]}
+            if self.refuses_from is not None and first + 1 >= self.refuses_from:
+                return {"refusal": "RuntimeError: no"}
+            if self.broken & {p + 1 for p in wanted}:
+                self.now += limit if self.cost is None else self.cost
+                held, told = (0, 0) if self.untold else (len(wanted), self.pages)
+                return {"over": f"{path}: over", "slow": self.slow, "held": held, "page_count": told}
+            return {"page_count": self.pages, "pages": [(p + 1, f"## {p + 1}") for p in wanted]}
+
+    fake = Children()
+    monkeypatch.setattr(pdf_parser, "_run_child", fake.run)
+    monkeypatch.setattr(pdf_parser.time, "monotonic", lambda: fake.now)
+    return fake
+
+
+@pytest.mark.parametrize(("source", "limits"), [(HUNGRY, {"MEMORY_LIMIT_MB": 480}), (HANGS, {"TIME_LIMIT_S": 4})])
+def test_one_page_over_a_limit_gives_its_flat_text_and_the_others_are_parsed(
+    fake_parser, tmp_path, monkeypatch, source, limits
+):
+    fake_parser(source.replace("HEAVIEST = 0", "HEAVIEST = 4").replace("sleep(30)", "sleep(30 if 3 in pages else 0)"))
+    for name, value in {**limits, "LEAST_TIME_S": 2.0}.items():
+        monkeypatch.setattr(pdf_parser, name, value)
+    figures, unparsed = tmp_path / "figures", {}
+    pages = parse_pdf(make_pdf(tmp_path / "one.pdf", 5), figures, unparsed)
+
+    assert [number for number, _ in pages] == [1, 2, 3, 4, 5]
+    assert pages[3][1] == "flat words 4"
+    assert all("flat" not in text for number, text in pages if number != 4)
+    assert unparsed == {4: 0}
+    # Slices of 5, then 2 and 3, then 1 and 2 of the last 3: only those that ended keep their figures.
+    assert sorted(file.name for file in figures.iterdir()) == [
+        "page-1-of-a-slice-of-2.png",
+        "page-2-of-a-slice-of-2.png",
+        "page-3-of-a-slice-of-1.png",
+        "page-5-of-a-slice-of-1.png",
+    ]
+
+
+def test_type_too_small_to_read_is_left_out_and_counted(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 1"))
     monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
-    with pytest.raises(PdfParseError, match=r"hungry\.pdf: page 4 of the PDF exceeded .* memory limit of 480 MB"):
-        parse_pdf(make_pdf(tmp_path / "hungry.pdf", 5))
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 72), "The factors are weakly correlated.", fontsize=9)
+        page.insert_text((72, 84), "Second line.", fontsize=2)
+        for row in range(6):
+            page.insert_text((72, 200 + 40 * row), f"0.1{row}", fontsize=0.4)
+        doc.new_page().insert_text((72, 72), "next")
+        doc.save(str(tmp_path / "map.pdf"))
+    unparsed = {}
+    pages = parse_pdf(tmp_path / "map.pdf", None, unparsed)
+
+    assert " ".join((pages[0][1]).split()) == "The factors are weakly correlated. Second line."
+    assert unparsed == {1: 6}
+
+
+def test_a_space_set_apart_still_parts_two_words(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 1"))
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
+    with fitz.open() as doc:
+        writer, at = fitz.TextWriter(doc.new_page().rect), fitz.Point(72, 72)
+        # Each space is a span of its own; the second is in type too small to read.
+        for text, font, size in (
+            ("Factor", "helv", 9),
+            (" ", "cour", 9),
+            ("Miner", "tiro", 9),
+            (" ", "cour", 1),
+            ("X", "helv", 9),
+        ):
+            _, at = writer.append(at, text, font=fitz.Font(font), fontsize=size)
+        writer.write_text(doc[0])
+        doc.new_page()
+        doc.save(str(tmp_path / "fonts.pdf"))
+    assert parse_pdf(tmp_path / "fonts.pdf")[0][1] == "Factor Miner X"
+
+
+def test_a_page_without_text_is_empty_and_named(fake_parser, tmp_path, monkeypatch):
+    fake_parser(HUNGRY.replace("HEAVIEST = 0", "HEAVIEST = 1"))
+    monkeypatch.setattr(pdf_parser, "MEMORY_LIMIT_MB", 480)
+    with fitz.open() as doc:
+        doc.new_page().draw_rect(fitz.Rect(72, 72, 200, 200))
+        doc.new_page()
+        doc.save(str(tmp_path / "drawing.pdf"))
+    unparsed = {}
+    pages = parse_pdf(tmp_path / "drawing.pdf", None, unparsed)
+    assert pages[0] == (1, "") and [number for number, _ in pages] == [1, 2] and unparsed == {1: 0}
+
+
+def test_a_document_that_breaks_no_limit_names_no_page(fake_parser, tmp_path):
+    fake_parser(PAGES)
+    unparsed = {}
+    assert len(parse_pdf(make_pdf(tmp_path / "five.pdf", 5), None, unparsed)) == 5
+    assert unparsed == {}
+
+
+def test_half_of_a_slow_slice_gets_half_its_time(children, tmp_path):
+    children.pages, children.broken = 20, {6}
+    unparsed = {}
+    pages = parse_pdf(tmp_path / "a.pdf", None, unparsed)
+
+    assert [number for number, _ in pages] == list(range(1, 21)) and unparsed == {6: 7}
+    broken = [
+        limit for mode, first, count, limit in children.launches if mode == "markdown" and first <= 6 < first + count
+    ]
+    assert broken == [600, 300, 150, 75, 37.5]
+    assert children.now == sum(broken)
+
+
+def test_half_of_a_heavy_slice_keeps_its_time(children, tmp_path):
+    children.pages, children.broken, children.slow, children.cost = 12, {6}, False, 340
+    parse_pdf(tmp_path / "a.pdf")
+    assert {limit for _, _, _, limit in children.launches} == {600}
+
+
+def test_a_parser_that_hangs_on_every_page_is_given_up(children, tmp_path):
+    children.pages, children.broken = 200, set(range(1, 201))
+    with pytest.raises(PdfParseError, match="over; pages 1, 2, 3 had broken a limit before"):
+        parse_pdf(tmp_path / "a.pdf")
+    assert children.now == 1380 and len([launch for launch in children.launches if launch[0] == "markdown"]) == 10
+
+
+def test_a_document_that_loses_too_much_time_is_given_up(children, tmp_path):
+    children.pages, children.broken = 200, {11, 61, 111}
+    with pytest.raises(
+        PdfParseError, match=r"2925 s went to slices that broke a limit; pages 11, 61 had broken a limit before"
+    ):
+        parse_pdf(tmp_path / "a.pdf")
+    assert 2400 < children.now <= 3000
+
+
+@pytest.mark.parametrize(("pages", "said"), [(1, "over$"), (3, "over; pages 1, 2 had broken a limit before$")])
+def test_a_document_without_one_parsed_page_is_refused(children, tmp_path, pages, said):
+    children.pages, children.broken = pages, set(range(1, pages + 1))
+    with pytest.raises(PdfParseError, match=said):
+        parse_pdf(tmp_path / "a.pdf")
+
+
+def test_a_child_killed_before_it_told_its_pages_names_none(children, tmp_path):
+    children.pages, children.broken, children.untold = 5, {2}, True
+    with pytest.raises(PdfParseError, match=r"a\.pdf: over$"):
+        parse_pdf(tmp_path / "a.pdf")
+    assert len(children.launches) == 1
+
+
+def test_a_flat_document_is_halved_on_memory_and_refused_on_time(children, tmp_path):
+    """As before #818: the flat fallback of a whole document gives up no page."""
+    children.pages, children.refuses_from, children.flat_holds, children.slow = 40, 1, 5, False
+    unparsed = {}
+    assert parse_pdf(tmp_path / "a.pdf", None, unparsed) == [(None, "flat")] * 40 and unparsed == {}
+
+    children.flat_holds = 0
+    with pytest.raises(PdfParseError, match=r"a\.pdf: over$"):
+        parse_pdf(tmp_path / "a.pdf")
+
+    children.flat_holds, children.slow, children.launches = 5, True, []
+    with pytest.raises(PdfParseError, match=r"a\.pdf: over$"):
+        parse_pdf(tmp_path / "a.pdf")
+    assert [launch[0] for launch in children.launches] == ["markdown", "flat"]
+
+
+def test_a_document_refused_later_is_flat_and_names_no_page(children, tmp_path):
+    children.pages, children.broken, children.refuses_from = 40, {6}, 21
+    unparsed = {}
+    pages = parse_pdf(tmp_path / "a.pdf", None, unparsed)
+    assert pages == [(None, "flat")] * 40 and unparsed == {}
 
 
 @pytest.mark.parametrize(

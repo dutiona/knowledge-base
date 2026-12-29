@@ -304,11 +304,8 @@ def _mixed_corpus(conn, tmp_path, monkeypatch) -> None:
     """A PDF cut semantically, then a markdown note and a web page, which are always mechanical."""
     from knowledge_base import ingest
 
-    monkeypatch.setattr(
-        ingest,
-        "_extract_pdf_markdown",
-        lambda _path, image_dir=None, check=None: ("## Methods\n\nA paper on attention.", {0: 1}, None),
-    )
+    extracted = ("## Methods\n\nA paper on attention.", {0: 1}, ingest._PageNotes(None, {}))
+    monkeypatch.setattr(ingest, "_extract_pdf_markdown", lambda _path, image_dir=None, check=None: extracted)
     conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('chunk_strategy', 'semantic')")
     conn.commit()
     (tmp_path / "paper.pdf").write_bytes(b"%PDF-1.7 not parsed: the extractor is patched")
