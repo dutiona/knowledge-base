@@ -623,8 +623,9 @@ def _file_chunks(
         pieces_of = _bounded_chunks(conn, [chunk_text for chunk_text, _ in md_chunks], resplit)
         for at_chunk, ((chunk_text, pages), pieces) in enumerate(zip(md_chunks, pieces_of, strict=True)):
             # A piece of a passage that the embedder's limit cuts again has no place of its own either.
-            uncertain = at_chunk in unplaced or (len(pieces) > 1 and len(pages) > 1)
-            where = {"pages": pages} | ({"pages_uncertain": True} if uncertain else {})
+            placed = at_chunk not in unplaced and len(pieces) == 1
+            # The mark says that they are its own: several stored before #824 may be the whole section's (#837).
+            where = {"pages": pages} | ({"own_pages": True} if placed and len(pages) > 1 else {})
             refs = [(m.start(), Path(m.group(2)).name) for m in _IMAGE_REF_RE.finditer(chunk_text)]
             ends = [start for start, _piece in pieces[1:]] + [len(chunk_text)]
             for (start, piece), end in zip(pieces, ends, strict=True):
@@ -801,14 +802,15 @@ def _damage(texts: Iterable[str]) -> dict[str, int]:
 
 
 def _uncertain_pages(items: list[_Item]) -> dict[str, int]:
-    """How many passages name the pages of the longer text they were cut from, for want of their own; {} for none.
+    """How many passages name pages that may not all be their own (#824): several, without the mark; {} for none.
 
     A text repeated within the *items* is one passage, with the metadata of its first place (``_insert_chunks``).
     """
     first: dict[str, str] = {}
     for _index, _text, text_hash, metadata in items:
         first.setdefault(text_hash, metadata)
-    count = sum("pages_uncertain" in json.loads(metadata) for metadata in first.values())
+    held = [json.loads(metadata) for metadata in first.values()]
+    count = sum(len(meta.get("pages", [])) > 1 and "own_pages" not in meta for meta in held)
     return {"pages_uncertain": count} if count else {}
 
 

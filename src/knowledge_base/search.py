@@ -69,15 +69,18 @@ __all__ = [
     "search",
 ]
 
-#: A passage that names more pages is shown with none: before #824 a piece of a long section named all of them.
+#: A passage that names more pages is shown with none.
 _SHOWN_PAGES = 2
 
 
 def _shown_pages(metadata: str) -> list[int] | None:
-    """The pages that a passage's *metadata* names, or None unless they are its own for sure: none beats a wrong one."""
+    """The pages that a passage's *metadata* names, or None unless they are its own for sure: none beats a wrong one.
+
+    A single page is. Several are with the mark of an ingest since #837: before #824 they were those of the section.
+    """
     held = json.loads(metadata)
     pages = held.get("pages")
-    known = isinstance(pages, list) and 1 <= len(pages) <= _SHOWN_PAGES and "pages_uncertain" not in held
+    known = isinstance(pages, list) and (len(pages) == 1 or (len(pages) <= _SHOWN_PAGES and "own_pages" in held))
     return pages if known and all(type(page) is int and page > 0 for page in pages) else None
 
 

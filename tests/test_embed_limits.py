@@ -220,7 +220,7 @@ def test_a_long_table_of_a_pdf_repeats_its_header_and_keeps_its_images(conn, bou
         ]
         meta = json.loads(row["metadata"])
         assert meta.get("images", []) == held
-        assert (meta["pages"], meta["pages_uncertain"]) == ([2, 3], True)
+        assert meta["pages"] == [2, 3] and "own_pages" not in meta
     assert again["chunks_added"] == 0
 
 

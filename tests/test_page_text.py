@@ -554,7 +554,7 @@ def test_a_passage_that_cannot_be_placed_names_its_sections_pages_and_is_counted
             result = read(kb_conn, pdf)
     rows = [json.loads(row["metadata"]) for row in kb_conn.execute("SELECT metadata FROM passages")]
     assert result["pages_uncertain"] == len(rows) > 2
-    assert [(row["pages"], row["pages_uncertain"]) for row in rows] == [([1, 2], True)] * len(rows)
+    assert [(row["pages"], row.get("own_pages")) for row in rows] == [([1, 2], None)] * len(rows)
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -574,7 +574,7 @@ def test_a_passage_cut_again_for_the_embedder_is_counted_when_it_runs_over_pages
     with _parsed(pages), patch("knowledge_base.ingest._bounded_chunks", halves):
         result = ingest_file(kb_conn, pdf)
     rows = [json.loads(r["metadata"]) for r in kb_conn.execute("SELECT metadata FROM passages ORDER BY chunk_index")]
-    assert [(row["pages"], row.get("pages_uncertain")) for row in rows] == [([1], None)] * 2 + [([2, 3], True)] * 2
+    assert [(row["pages"], row.get("own_pages")) for row in rows] == [([1], None)] * 2 + [([2, 3], None)] * 2
     assert result["pages_uncertain"] == 2
 
 
@@ -619,3 +619,23 @@ def test_a_passage_held_once_is_counted_once(kb_conn, tmp_path):
     ):
         result = ingest_file(kb_conn, pdf)
     assert (result["passages"], result["pages_uncertain"]) == (1, 1)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_passage_over_two_pages_is_marked_and_gets_the_mark_when_it_is_ingested_again(kb_conn, tmp_path):
+    """Without the mark, two pages may be those of a section, as before #824 (#837); the text itself is unchanged."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 a paper")
+
+    def marks():
+        rows = kb_conn.execute("SELECT metadata FROM passages ORDER BY chunk_index")
+        return [(held["pages"], held.get("own_pages")) for held in (json.loads(row["metadata"]) for row in rows)]
+
+    with _parsed(
+        [(1, "## Methods\n\nOn the first page alone."), (2, "## Results\n\nOn the second"), (3, "and third.")]
+    ):
+        result = ingest_file(kb_conn, pdf)
+        assert marks() == [([1], None), ([2, 3], True)] and "pages_uncertain" not in result
+        kb_conn.execute("UPDATE chunk_occurrences SET metadata = json_remove(metadata, '$.own_pages')")
+        assert ingest_file(kb_conn, pdf)["chunks_added"] == 0
+    assert marks() == [([1], None), ([2, 3], True)]
