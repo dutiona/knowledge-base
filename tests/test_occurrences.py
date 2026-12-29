@@ -447,7 +447,7 @@ def test_a_reingest_of_a_much_shorter_file_changes_nothing(store, tmp_path):
         result = reingest_file(store, path)
     assert (result["chunks_deleted"], result["chunks_added"]) == (0, 0)
     assert result["warning"] == (
-        f"nothing was changed: this file now gives {_letters(_parts(4)):,} letters of text, less than half of the "
+        f"nothing was changed: this file now gives {_letters(_parts(4)):,} letters and digits, less than half of the "
         f"{_letters(_parts(12)):,} stored from it. If it was cut by mistake, repair it and run this again. "
         "If the shorter text is right: knowledge-base-ingest reingest --allow-less-text."
     )
@@ -492,6 +492,28 @@ def test_a_failed_ingest_gives_the_images_back(store, tmp_path, stub_document_em
         images = pdf_image_dir(path, store)
         assert [file.name for file in images.iterdir()] == ["figure.png"]
         assert [folder.name for folder in images.parent.iterdir()] == [images.name]
+
+
+def test_two_readings_of_one_pdf_at_once_leave_the_images_of_the_stored_text(store, tmp_path):
+    """Another process can read the same PDF meanwhile: neither may delete what the other reads or has stored."""
+    path, uri = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
+    with _parsed_with_image(_parts(12), "first.png"):
+        ingest_file(store, path)
+
+    def meanwhile(_path, image_dir, *_):
+        image_dir.mkdir(parents=True, exist_ok=True)
+        (image_dir / "slow.png").write_bytes(b"png")
+        with _parsed_with_image(_parts(9), "quick.png"):
+            assert "warning" not in ingest_file(store, path)  # a whole ingest, inside the slow reading
+        assert [file.name for file in image_dir.iterdir()] == ["slow.png"]
+        return [(1, _parts(2))]  # and the slow reading is refused
+
+    with patch("knowledge_base.ingest.parse_pdf", side_effect=meanwhile):
+        assert "warning" in reingest_file(store, path)
+    images = pdf_image_dir(path, store)
+    assert [file.name for file in images.iterdir()] == ["quick.png"]
+    assert [folder.name for folder in images.parent.iterdir()] == [images.name]
+    assert len(_ids(store, uri)) == 9
 
 
 def test_an_ingest_of_a_file_without_text_says_that_nothing_was_stored(store, tmp_path):

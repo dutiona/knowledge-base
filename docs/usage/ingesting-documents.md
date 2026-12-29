@@ -206,7 +206,7 @@ Two things stay outside the promise:
 | The paper's abstract and named entities | stay linked to the text they were read from | linked to the new text |
 | Figures of a changed PDF | stay | deleted |
 
-`reingest` changes nothing when the file now gives less than half of the letters of the document's current text: a
+`reingest` changes nothing when the file now gives less than half of the letters and digits of the document's current text: a
 parser can give up after the title, and a sync can cut a file. The answer holds both counts in a `warning`. When the
 shorter text is right, run `knowledge-base-ingest reingest <file> --allow-less-text`; `ingest` takes it too, and keeps the
 longer text as history.

@@ -113,7 +113,7 @@ stay only while the file is unchanged. See [Re-Ingestion](../usage/ingesting-doc
 { "file": "/path/to/file.pdf", "chunks_deleted": 8, "chunks_added": 12, "passages": 20, "damaged_passages": 1 }
 ```
 
-An unchanged file reports 0 deleted and 0 added. So does a file that gives no text, or less than half of the letters of
+An unchanged file reports 0 deleted and 0 added. So does a file that gives no text, or less than half of the letters and digits of
 the document's current text: nothing changes, the document keeps its text, history and images, and `warning` says so. When
 the shorter text is right, `knowledge-base-ingest reingest --allow-less-text` replaces it; the tool has no such option. `passages`, `damaged_passages`, `page_text` and `unparsed_pages` are
 `ingest`'s, for a PDF only.
