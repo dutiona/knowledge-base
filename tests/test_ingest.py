@@ -3131,6 +3131,27 @@ def _parsed(pages):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(("limit", "pieces"), [(10_000, 1), (200, 2)])
+def test_the_label_of_a_table_is_stored_with_it(kb_conn, tmp_path, monkeypatch, limit, pieces):
+    """#819. A table over the embedder's input limit is still cut: the label is in its first piece."""
+    prose, table = "The opening keeps the large grains. " * 30, "|A|B|\n|---|---|\n" + "|x|1|\n" * 40
+    page = f"## Results\n\n{prose}\n\nMean reversion predictor\n\n{table}\n{prose}"
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setattr(
+        "knowledge_base.ingest._bounded_chunks",
+        lambda _conn, texts, _resplit=False: [[t[i : i + limit] for i in range(0, len(t), limit)] for t in texts],
+    )
+    with _parsed([(1, page), (2, prose), (3, prose)]):
+        ingest_file(kb_conn, pdf)
+
+    rows = kb_conn.execute("SELECT content FROM passages ORDER BY chunk_index")
+    stored = [row["content"] for row in rows if "|x|" in row["content"]]
+    assert len(stored) == pieces
+    assert stored[0].startswith("Mean reversion predictor\n\n|A|B|")
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
 def test_ingest_pdf_uses_markdown_chunks(tmp_path):
     """End-to-end: ingest a PDF → chunks have markdown structure + metadata."""
     db_path = tmp_path / "test.db"
