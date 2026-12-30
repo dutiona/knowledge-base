@@ -106,11 +106,15 @@ def _name_papers(conn: sqlite3.Connection, results: list[SearchResult]) -> None:
         list({result.source_uri for result in results}),
     )
     known = {
-        row["path"]: {"title": row["title"].strip(), "authors": _authors_line(row["authors"]), "year": row["year"]}
+        row["path"]: {
+            "title": row["title"] if row["title"].strip() else None,
+            "authors": _authors_line(row["authors"]),
+            "year": row["year"] if isinstance(row["year"], int) else None,
+        }
         for row in rows
     }
     for result in results:
-        result.paper = {name: value for name, value in known.get(result.source_uri, {}).items() if value}
+        result.paper = {name: value for name, value in known.get(result.source_uri, {}).items() if value is not None}
 
 
 # Default parameters for Reciprocal Rank Fusion merge

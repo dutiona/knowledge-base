@@ -727,11 +727,11 @@ def test_a_result_names_its_paper_and_changes_in_nothing_else(store, authors, li
     add_chunk(store, SHARED, source_uri=_FIRST, source_type="pdf")
     add_chunk(store, "Another opening, in a note.", source_uri=NOTE)
     before = _shown(store)
-    register_paper(store, "On Openings", authors, 2009, source_uri=_FIRST)
+    register_paper(store, "On  Openings ", authors, 0, source_uri=_FIRST)
 
     after = _shown(store)
     assert [_named(hit) for hit in after if hit["source_uri"] == _FIRST] == [
-        {"title": "On Openings", "authors": line, "year": 2009}
+        {"title": "On  Openings ", "authors": line, "year": 0}  # as recorded, whatever it is
     ]
     assert [{k: v for k, v in hit.items() if k not in ("title", "authors", "year")} for hit in after] == before
     assert _shown(store, "nothing-of-the-kind") == []
@@ -741,9 +741,10 @@ def test_a_result_names_its_paper_and_changes_in_nothing_else(store, authors, li
 def test_what_the_record_does_not_know_is_absent(store, authors):
     add_chunk(store, SHARED, source_uri=_FIRST, source_type="pdf")
     paper = register_paper(store, " ", source_uri=_FIRST)["paper_id"]
-    store.execute("UPDATE papers SET authors = ? WHERE id = ?", (authors, paper))
-    (hit,) = _shown(store)
-    assert _named(hit) == {}
+    for year in (None, "n.d.", 1.5):  # an old row may hold any
+        store.execute("UPDATE papers SET authors = ?, year = ? WHERE id = ?", (authors, year, paper))
+        (hit,) = _shown(store)
+        assert _named(hit) == {}
 
 
 def test_two_papers_that_share_a_passage_are_each_named_for_their_own_file(store):

@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -724,8 +725,9 @@ def _titled(conn, word: str) -> list[int]:
 def test_a_list_corrects_the_fields_it_names_and_nothing_else(registered):
     conn, ids = registered
 
-    def searches():
-        return [search(conn, "what the document says", mode=mode) for mode in ("fts", "vec", "hybrid")]
+    def searches():  # all but the paper's name, which follows its record
+        hits = [search(conn, "what the document says", mode=mode) for mode in ("fts", "vec", "hybrid")]
+        return [[replace(hit, paper={}) for hit in found] for found in hits]
 
     def others() -> list[str]:  # every table but the papers and their title index
         return [line for line in conn.iterdump() if not line.startswith('INSERT INTO "papers')]
@@ -766,6 +768,7 @@ def test_a_list_corrects_the_fields_it_names_and_nothing_else(registered):
     assert get_paper(conn, title_pattern="Wrong") == []
     assert (_titled(conn, "right"), _titled(conn, "wrong")) == ([ids["first"]], [])
     assert others() == before and searches() == found
+    assert {"Right first", "Exact second"} <= {hit.paper["title"] for hit in search(conn, "what the document says")}
     assert not conn.in_transaction
 
     back = [{**c, "before": c["after"], "after": c["before"]} for c in corrections]

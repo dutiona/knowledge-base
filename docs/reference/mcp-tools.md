@@ -307,7 +307,8 @@ again.
 
 `title`, `authors` and `year` are those of the paper registered for the cited file: a preprint and its published version
 each name their own. `authors` is a line to cite by, with the names as recorded: one, two joined by "and", or the first
-and "et al.". What the record does not know is absent, and all three are for a document that is no registered paper.
+and "et al.". What the record does not know is absent. A result from a document that is no registered paper has none of the
+three.
 
 `revision` is the cited document's revision that holds the passage: a number that counts for that document only, and can
 be zero or negative after two names became one. `ingested_at` is when the passage's row was stored: the publication of
