@@ -1004,7 +1004,7 @@ def _fetch(client: httpx.Client, url: str) -> _Fetched:
 
 
 def _broken_text_warning(text: str) -> str | None:
-    """That *text* holds characters that were not read, or None (#882)."""
+    """That *text* holds broken characters, or None (#882)."""
     if not (broken := text.count("\ufffd")):
         return None
     return (
