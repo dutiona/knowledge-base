@@ -401,6 +401,7 @@ def test_a_new_pdf_of_images_alone_stores_them_and_says_that_it_has_no_text(stor
         assert result["chunks_added"] == 1
         assert result["warning"] == f"only its images were stored: no text was found in this file. {_SCAN} {_SAME}"
         assert ingest_file(store, path)["warning"] == result["warning"]
+        assert reingest_file(store, path)["warning"] == result["warning"]
 
 
 @pytest.mark.parametrize("image", ["", "![](scan.pdf-0002-01.png)"])
