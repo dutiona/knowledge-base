@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from knowledge_base.browser.render_page import _capture_elements
+from knowledge_base.ingest import ingest_text
 from knowledge_base.web import ingest_url
 from tests.conftest import fake_embedding_provider
 
@@ -137,6 +138,21 @@ def test_a_page_whose_text_is_refused_keeps_its_figures(page):
             assert page.figures() == ["element", "inline", "screenshot"] and warning in result["warning"]
             assert (result["figures_extracted"], result["figures_failed"]) == (0, 0)
             assert bool(result["words"]) is bool(text)
+
+
+def test_a_refusal_never_comes_after_the_figures_were_replaced(page, monkeypatch):
+    """The page is weighed once: a longer text that another call stores meanwhile makes no half refusal."""
+    page.answers = {500: "screenshot"}
+    page.render(screenshot=500)
+    page.ingest()
+
+    def vision(b64: str, _prompt: str, **_config) -> list[dict]:
+        ingest_text(page.conn, " ".join(f"word{n}" for n in range(900)), source_uri=URL, source_type="web")
+        return [{"description": "another screenshot", "figure_type": "chart", "title": ""}]
+
+    monkeypatch.setattr("knowledge_base.vision._vision_call", vision)
+    result = page.ingest()
+    assert page.figures() == ["another screenshot"] and "warning" not in result and result["revision"] == 3
 
 
 def test_a_page_of_figures_alone_still_replaces_them(page):
