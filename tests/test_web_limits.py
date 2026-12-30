@@ -390,11 +390,25 @@ def test_a_page_with_broken_characters_says_so(kb_conn, http_requests):
 
 def test_a_character_set_named_after_the_first_bytes_is_not_looked_for(kb_conn, http_requests):
     """A page about HTML may show such a tag in its text."""
-    page = _french("").replace("</article>", '<p>Write &lt;meta charset="x"&gt; or <code>x</code>.</p></article>')
-    tag = "<!--" + " " * 5000 + '--><meta charset="windows-1252">'
-    _serve(http_requests, {"/start": _page((page + tag).encode(), {"content-type": "text/html"})})
+    page = _french("<!--" + " " * 5000 + '--><meta charset="windows-1252">').encode("cp1252")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/html"})})
+    assert "broken characters" in ingest_url(kb_conn, _URL)["warning"]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<!-- <meta charset="shift_jis"> -->',
+        "<script>s = '<meta charset=\"shift_jis\">'</script>",
+        "<metadata charset=koi8-r>",
+    ],
+    ids=["a comment", "a script", "another tag"],
+)
+def test_a_tag_that_is_none_names_no_character_set(kb_conn, http_requests, head):
+    page = _french(head + '<meta charset="windows-1252">').encode("cp1252")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/html"})})
     ingest_url(kb_conn, _URL)
-    assert "déjà lu, à l’étape" in _stored(kb_conn)
+    assert "déjà lu, à l’étape où il dépasse 5 €." in _stored(kb_conn)
 
 
 @pytest.mark.parametrize("url", ["https://page.example.test:abc/", "https://page.example.test/\x00", "http://[::1/"])
