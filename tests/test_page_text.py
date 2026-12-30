@@ -169,6 +169,127 @@ def test_a_supplied_text_that_fails_a_condition_leaves_the_parsers_page(kb_conn,
     assert result["page_text"] == {"reader": "some-reader", "used": [], "refused": {"2": reason}, "unneeded": 0}
 
 
+_LICENCE = _paragraph("licence", 40)
+
+
+def _between(before: str = "", after: str = "") -> list[tuple[int, str]]:
+    """Four damaged pages of prose, each its own, between *before* and *after*, where ``#`` is the page's number and
+    ``~`` its Roman one."""
+    pages = []
+    for n, roman in enumerate(("i", "ii", "iii", "iv"), 1):
+        own = f"{_paragraph(f'page{chr(96 + n)}', 40)}\n\nThe set f\ufffdx\ufffd.\n"
+        pages.append((n, (before + own + after).replace("#", str(n)).replace("~", roman)))
+    return pages
+
+
+def _reading(tmp_path):
+    """A reader's text for the four pages: all of the prose, the formula sound, no stamp."""
+    texts = {str(n): f"{_paragraph(f'page{chr(96 + n)}', 40)}\n\nThe set $f(x)$.\n" for n in range(1, 5)}
+    return _pdf(tmp_path, texts)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (_LICENCE + "\n\n", ""),
+        ("", "\n" + _LICENCE),
+        ("", f"\n{_LICENCE} page # of 4, posted 2026-12-0#"),
+        ("Running head\n\n" + _LICENCE + "\n\n", ""),
+        ("", f"\n{_LICENCE} page ~ of iv"),
+        ("", f"\n{_paragraph('licence', 24)} CC"),
+    ],
+    ids=[
+        "first",
+        "last",
+        "last, with a number that changes",
+        "under a running head",
+        "last, with a Roman number",
+        "of 25 words, one of Roman letters",
+    ],
+)
+def test_a_stamp_on_every_page_is_no_lost_prose(kb_conn, tmp_path, before, after):
+    """#879: a preprint server's licence line, which a reader leaves out as it does a running head."""
+    pdf = _reading(tmp_path)
+    with _parsed(_between(before, after)):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["used"] == [1, 2, 3, 4] and result["page_text"]["refused"] == {}
+    assert "\ufffd" not in _texts(kb_conn)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_prose_that_a_reader_loses_beside_a_stamp_is_still_refused(kb_conn, tmp_path):
+    """Each page loses prose of its own on top of the stamp: three pages in a row make no stamp of it."""
+    pages = _between("", "\n" + _LICENCE)
+    pdf = _pdf(tmp_path, {str(n): "The set $f(x)$.\n" for n, _text in pages})
+    with _parsed(pages):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == dict.fromkeys("1234", "dropped text")
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_prose_repeated_inside_the_pages_is_no_stamp(kb_conn, tmp_path):
+    """A prompt or a definition given again on each page stands between other paragraphs, a stamp at the edge."""
+    around = [_paragraph(tag, 6) for tag in ("one", "two", "three", "four")]
+    inside = "\n\n".join([*around[:2], _LICENCE, *around[2:]])
+    pages = [(n, f"{inside}\n\nf\ufffdx\ufffd\n") for n in range(1, 5)]
+    pdf = _pdf(tmp_path, {str(n): "\n\n".join(around) + "\n\n$f(x)$\n" for n in range(1, 5)})
+    with _parsed(pages):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == dict.fromkeys("1234", "dropped text")
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(("clean_pages", "taken"), [(0, True), (3, True), (4, False)])
+def test_a_stamp_stands_on_three_pages_and_on_half_of_them(kb_conn, tmp_path, clean_pages, taken):
+    """The whole of a paper of three pages, then three pages of six. Three of seven may be a prompt in an appendix."""
+    clean = [(n, f"{_paragraph(f'clean{chr(96 + n)}', 40)}\n") for n in range(1, clean_pages + 1)]
+    pages = [*clean, *((n + clean_pages, text) for n, text in _between("", "\n" + _LICENCE)[:3])]
+    own = {n: f"{_paragraph(f'page{chr(96 + n)}', 40)}\n\nThe set $f(x)$.\n" for n in (1, 2, 3)}
+    pdf = _pdf(tmp_path, {str(n + clean_pages): text for n, text in own.items()})
+    with _parsed(pages):
+        result = ingest_file(kb_conn, pdf)
+
+    assert len(result["page_text"]["used"]) == (3 if taken else 0)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_the_words_of_a_stamp_inside_a_page_are_its_prose(kb_conn, tmp_path):
+    """A paper on licences quotes the line that also stands at the foot of its pages."""
+    around = [_paragraph(tag, 6) for tag in ("one", "two", "three", "four")]
+    quoting = "\n\n".join([*around[:2], _LICENCE, *around[2:], "f\ufffdx\ufffd"])
+    pages = [*_between("", "\n" + _LICENCE), (5, quoting)]
+    pdf = _pdf(tmp_path, {"5": "\n\n".join(around) + "\n\n$f(x)$\n"})
+    with _parsed(pages):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == {"5": "dropped text"}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_the_words_of_a_block_of_symbols_make_no_stamp(kb_conn, tmp_path):
+    """On three pages they stand between signs, on the fourth they are a sentence, which the reader lost."""
+    symbols = " = 1 + 2 ∑∫ ".join(_LICENCE.split())
+    pages = [*_between("", "\n" + symbols)[:3], (4, f"f\ufffdx\ufffd\n\n{_LICENCE}\n")]
+    pdf = _pdf(tmp_path, {"4": "$f(x)$\n"})
+    with _parsed(pages):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == {"4": "dropped text"}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_two_pages_do_not_tell_a_stamp_from_prose(kb_conn, tmp_path):
+    pdf = _pdf(tmp_path, {str(n): f"{_paragraph(f'page{chr(96 + n)}', 40)}\n\nThe set $f(x)$.\n" for n in (1, 2)})
+    with _parsed(_between("", "\n" + _LICENCE)[:2]):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == dict.fromkeys("12", "dropped text")
+
+
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_a_supplied_page_without_text_is_refused(kb_conn, tmp_path):
     """The parser's page has no stretch of prose to miss, and no passage could name a page that gives no text."""
