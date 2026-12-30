@@ -44,6 +44,7 @@ from .ingest import (
     Figure,
     _embed_with_config,
     ingest_text,
+    less_than_stored,
     replace_figures,
     stored_letters,
 )
@@ -1031,6 +1032,8 @@ def ingest_url(
     conn: sqlite3.Connection,
     url: str,
     session_id: str | None = None,
+    *,
+    allow_less_text: bool = False,
 ) -> dict:
     """Fetch a web page, extract content, and ingest as chunks.
 
@@ -1039,13 +1042,14 @@ def ingest_url(
 
     The document is stored under the URL without its userinfo, in *session_id* when one is given. Its text is stored as
     ``ingest_text`` does, which deletes none; its figures are replaced, but one whose new description fails stays and
-    is counted in ``figures_failed``.
+    is counted in ``figures_failed``. A page that gives less than half of the letters and digits of its current text
+    changes nothing, unless *allow_less_text*: a login or consent form often answers with status 200 (#881).
 
     Returns ``url``, ``source_uri``, ``source_type``, ``browser_rendered``, ``figures_extracted``, ``figures_failed``,
-    ``chunks_added`` and ``chunks_skipped``, ``revision`` and ``chunks_superseded`` when the page has text, and
-    ``title`` when a chunk was added. A ``warning`` says that the page has no text, or that much less was stored than it
-    holds. Raises ValidationError for a URL
-    that is refused or cannot be fetched.
+    ``words`` of the text taken from the page, ``chunks_added`` and ``chunks_skipped``, ``revision`` and
+    ``chunks_superseded`` when that text was stored, and ``title`` when a chunk was added. A ``warning`` says that the
+    page has no text, that it was refused for its little text, or that much less was stored than it holds. Raises
+    ValidationError for a URL that is refused or cannot be fetched.
     """
     try:
         parsed = urlparse(url)
@@ -1082,6 +1086,12 @@ def ingest_url(
     failed: list[str] = []  # the images without a new description
     rendered_html_for_phase2: str | None = None
     rendered_base_url: str = str(fetched.url)
+
+    less: tuple[int, int] | None = None
+
+    def refused() -> tuple[int, int] | None:
+        # A page without any text never says that its article is gone, whatever is allowed.
+        return None if allow_less_text and text.strip() else less_than_stored(conn, source_uri, text)
 
     # Browser fallback: if trafilatura got insufficient content, try rendering
     if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS:
@@ -1121,7 +1131,8 @@ def ingest_url(
 
                     # Extract figures from screenshot (isolated from text ingest)
                     screenshot = render_result.get("screenshot_path")
-                    if screenshot and screenshot.exists():
+                    less = refused()
+                    if screenshot and screenshot.exists() and not less:
                         try:
                             figures_extracted = _extract_web_figures(conn, source_uri, screenshot, failed)
                         except Exception:
@@ -1134,7 +1145,7 @@ def ingest_url(
 
                     # Extract per-element captures (Phase 3, #132)
                     element_captures = render_result.get("element_captures")
-                    if element_captures is not None:
+                    if element_captures is not None and not less:
                         try:
                             figures_extracted += _extract_element_captures(conn, source_uri, element_captures, failed)
                         except Exception:
@@ -1148,7 +1159,9 @@ def ingest_url(
                     if tmpdir:
                         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    partial = _partial_text_warning(read_html, text) if text.strip() else None  # before the text is stored
+    if rendered_html_for_phase2 is None:  # else weighed above: figures were replaced by that answer, so it stands
+        less = refused()
+    partial = _partial_text_warning(read_html, text) if text.strip() and not less else None  # before the text is stored
 
     # Extract inline images from HTML.
     # Phase 1: always parse static HTML.
@@ -1158,15 +1171,15 @@ def ingest_url(
         extra_sources = [(rendered_html_for_phase2, rendered_base_url)]
 
     try:
-        inline_figures = _extract_html_images(
-            conn,
-            html,
-            source_url=source_uri,
-            base_url=str(fetched.url),
-            extra_html_sources=extra_sources,
-            failed=failed,
-        )
-        figures_extracted += inline_figures
+        if not less:  # its images are the page's figures only when its text is the page's
+            figures_extracted += _extract_html_images(
+                conn,
+                html,
+                source_url=source_uri,
+                base_url=str(fetched.url),
+                extra_html_sources=extra_sources,
+                failed=failed,
+            )
     except Exception:
         logger.warning("Inline image extraction failed for %s", source_uri, exc_info=True)
 
@@ -1177,6 +1190,7 @@ def ingest_url(
         "browser_rendered": browser_rendered,
         "figures_extracted": figures_extracted,
         "figures_failed": len(failed),
+        "words": len(text.split()),
     }
 
     if not text.strip():
@@ -1185,6 +1199,15 @@ def ingest_url(
             warning += " A page that builds its text with a script needs browser rendering."
         if stored_letters(conn, source_uri):
             warning += " The text stored from it earlier stays."
+        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning}
+
+    if less:
+        warning = (
+            f"nothing was changed: this page now gives {less[0]:,} letters and digits, less than half of the "
+            f"{less[1]:,} stored from it, so the text stored earlier stays. It may have answered with a login or "
+            "consent form, or a notice. If the shorter text is right, ingest it again with allow_less_text "
+            "(knowledge-base-ingest ingest-url --allow-less-text)."
+        )
         return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning}
 
     stored = ingest_text(

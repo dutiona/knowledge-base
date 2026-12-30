@@ -882,6 +882,22 @@ def stored_letters(conn: sqlite3.Connection, source_uri: str) -> int:
     return _letters(row["content"] for row in conn.execute(held, (source_uri,)))
 
 
+def less_than_stored(conn: sqlite3.Connection, source_uri: str, text: str) -> tuple[int, int] | None:
+    """The ``_letters`` of *text*, redacted, and of *source_uri*'s current text, when the first are less than half of
+    the second. A passage repeats the end of the one before it, which counts once here. No embedder is asked."""
+    given, held, before = _letters([scrub(text)]), 0, ""
+    rows = conn.execute(
+        "SELECT content FROM passages WHERE source_uri = ? AND source_type <> 'figure' ORDER BY chunk_index",
+        (source_uri,),
+    )
+    for (content,) in rows:
+        # More than the usual overlap where the cut would have split a link; over several short passages, too.
+        repeats = (CHUNK_OVERLAP, *range(min(len(content), len(before)), 0, -1))
+        own = content[next((n for n in repeats if before.endswith(content[:n])), 0) :]
+        held, before = held + _letters([own]), (before + own)[-4 * CHUNK_SIZE :]
+    return (given, held) if 2 * given < held else None
+
+
 def _no_text_warning(images: bool, source_type: str, stays: bool = False) -> str:
     return (
         f"{'only its images were stored' if images else 'nothing was stored'}: no text was found in this file."

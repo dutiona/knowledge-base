@@ -139,17 +139,21 @@ one, the call fails with one of these texts and stores nothing:
 - `Failed to fetch <url>: unsupported Content-Encoding '<value>'`
 
 Ingest deletes no text. A page whose text is that of its current revision is skipped; any other text becomes its current
-[revision](../usage/ingesting-documents.md#revisions), a login or consent form included. Failures are tool errors (see
-Surfaces), and leave the current revision in place.
+[revision](../usage/ingesting-documents.md#revisions), unless it has less than half of the letters and digits of the
+stored one: then nothing changes, its figures included, and `warning` says so, since such a page is often a login or
+consent form. `allow_less_text` lets it in. Failures are tool errors (see Surfaces), and leave the current revision in
+place.
 Token-shaped secrets and URL passwords are stored as `[REDACTED:<rule>]`, and the page is stored under its URL without
 its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
 
-| Parameter    | Type          | Required | Default | Description                                    |
-| ------------ | ------------- | -------- | ------- | ---------------------------------------------- |
-| `url`        | `str`         | yes      | --      | The URL to fetch and ingest                    |
-| `session_id` | `str \| None` | no       | `None`  | Optional session ID for co-occurrence tracking |
+| Parameter         | Type          | Required | Default | Description                                                      |
+| ----------------- | ------------- | -------- | ------- | ---------------------------------------------------------------- |
+| `url`             | `str`         | yes      | --      | The URL to fetch and ingest                                      |
+| `session_id`      | `str \| None` | no       | `None`  | Optional session ID for co-occurrence tracking                   |
+| `allow_less_text` | `bool`        | no       | `False` | Take the page's text even when it is less than half of the stored one |
 
-**Returns:**
+**Returns:** `words` counts the text taken from the page: a few dozen where an article was expected are a login or
+consent form, or a notice.
 
 ```json
 {
@@ -159,6 +163,7 @@ its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
   "browser_rendered": false,
   "figures_extracted": 0,
   "figures_failed": 0,
+  "words": 640,
   "chunks_added": 5,
   "chunks_skipped": 0,
   "revision": 2,

@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from knowledge_base.browser.render_page import _capture_elements
+from knowledge_base.ingest import ingest_text
 from knowledge_base.web import ingest_url
 from tests.conftest import fake_embedding_provider
 
@@ -72,9 +73,9 @@ class _Page:
             "tmpdir": None,
         }
 
-    def ingest(self) -> dict:
+    def ingest(self, **options) -> dict:
         with fake_embedding_provider():
-            return ingest_url(self.conn, URL)
+            return ingest_url(self.conn, URL, **options)
 
     def figures(self) -> list[str]:
         rows = self.conn.execute("SELECT content FROM passages WHERE source_type = 'figure' ORDER BY chunk_index, id")
@@ -119,6 +120,48 @@ def test_every_figure_stays_when_vision_is_down(page):
 
     assert page.figures() == ["element", "inline", "screenshot"]
     assert (result["figures_extracted"], result["figures_failed"]) == (0, 3)
+
+
+def test_a_page_whose_text_is_refused_keeps_its_figures(page):
+    """A consent form's screenshot, images and elements are no figures of the article (#881)."""
+    page.images = {"a.png": _png(300)}
+    page.answers = {300: "inline", 500: "screenshot", 600: "element"}
+    page.render(screenshot=500, elements=(600,))
+    page.rendered |= {"html": f"<html><body><article>{ARTICLE * 5}</article></body></html>"}
+    page.ingest()
+
+    page.answers = {300: "consent logo", 500: "consent form", 600: "consent button"}
+    for text, warning in ((ARTICLE, "nothing was changed"), ("", "The text stored from it earlier stays")):
+        page.rendered |= {"html": f"<html><body><article>{text}</article></body></html>"}
+        for allowed in (False, not text):  # no text at all is never let in
+            result = page.ingest(allow_less_text=allowed)
+            assert page.figures() == ["element", "inline", "screenshot"] and warning in result["warning"]
+            assert (result["figures_extracted"], result["figures_failed"]) == (0, 0)
+            assert bool(result["words"]) is bool(text)
+
+
+def test_a_refusal_never_comes_after_the_figures_were_replaced(page, monkeypatch):
+    """The page is weighed once: a longer text that another call stores meanwhile makes no half refusal."""
+    page.answers = {500: "screenshot"}
+    page.render(screenshot=500)
+    page.ingest()
+
+    def vision(b64: str, _prompt: str, **_config) -> list[dict]:
+        ingest_text(page.conn, " ".join(f"word{n}" for n in range(900)), source_uri=URL, source_type="web")
+        return [{"description": "another screenshot", "figure_type": "chart", "title": ""}]
+
+    monkeypatch.setattr("knowledge_base.vision._vision_call", vision)
+    result = page.ingest()
+    assert page.figures() == ["another screenshot"] and "warning" not in result and result["revision"] == 3
+
+
+def test_a_page_of_figures_alone_still_replaces_them(page):
+    page.text, page.images, page.answers = "", {"a.png": _png(300)}, {300: "first"}
+    page.render()
+    page.rendered |= {"html": "<html><body></body></html>"}
+    page.ingest()
+    page.answers = {300: "second"}
+    assert page.ingest()["figures_extracted"] == 1 and page.figures() == ["second"]
 
 
 @pytest.mark.parametrize("lost", ["vision", "capture"])

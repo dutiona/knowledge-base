@@ -19,6 +19,8 @@ from knowledge_base.ingest import (
     _damage,
     ingest_directory,
     ingest_file,
+    ingest_text,
+    less_than_stored,
     pdf_image_dir,
     reingest_file,
 )
@@ -1068,6 +1070,130 @@ def test_a_page_stored_whole_half_or_short_says_nothing(http_requests, kb_conn, 
     """All of it, just over half of it, and a fifth of a page of under 200 words."""
     http_requests.handlers["example.com"] = _respond(html=_sections(sections, lines))
     assert "warning" not in ingest_url(kb_conn, "https://example.com/post")
+
+
+def _page_of(words: int, tag: str = "opening") -> str:
+    """A page whose article has *words* words, none in another page of another *tag*."""
+    lines = [" ".join(f"{tag}{i + n}" for n in range(min(12, words - i))) for i in range(0, words, 12)]
+    return f"<html><body><main><article>{''.join(f'<p>{line}.</p>' for line in lines)}</article></main></body></html>"
+
+
+def _found(conn, word: str) -> int:
+    """How many passages a search returns that hold *word*."""
+    return conn.execute("SELECT count(*) FROM passages WHERE content LIKE ?", (f"%{word}%",)).fetchone()[0]
+
+
+@pytest.mark.parametrize("words", [60, 280])
+def test_a_page_that_now_gives_less_than_half_of_its_text_changes_nothing(
+    http_requests, kb_conn, stub_document_embedder, words
+):
+    """#881: a consent form with status 200 took the place of the article in every search."""
+    url = "https://example.com/post"
+    http_requests.handlers["example.com"] = _respond(html=_page_of(600))
+    first = ingest_url(kb_conn, url)
+    assert first["words"] == 600 and "warning" not in first
+    rows = "SELECT id, source_uri, revision, ingested_at, metadata, d.head, d.observed_at FROM chunk_occurrences"
+    rows += " JOIN documents d USING (source_uri) ORDER BY id"
+    kb_conn.execute("UPDATE documents SET observed_at = '2026-01-01'")
+    before = kb_conn.execute(rows).fetchall()
+
+    http_requests.handlers["example.com"] = _respond(html=_page_of(words, "consent"))
+    stub_document_embedder.down = True  # a refusal needs no embedder
+    result = ingest_url(kb_conn, url)
+
+    assert (result["words"], result["chunks_added"], result["chunks_skipped"]) == (words, 0, 0)
+    assert "revision" not in result and "chunks_superseded" not in result
+    assert re.fullmatch(
+        r"nothing was changed: this page now gives [\d,]+ letters and digits, less than half of the [\d,]+ stored from "
+        r"it, so the text stored earlier stays\. It may have answered with a login or consent form, or a notice\. If "
+        r"the shorter text is right, ingest it again with allow_less_text \(knowledge-base-ingest ingest-url "
+        r"--allow-less-text\)\.",
+        result["warning"],
+    )
+    assert _found(kb_conn, "opening5") and not _found(kb_conn, "consent5")
+    assert kb_conn.execute(rows).fetchall() == before
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(("words", "taken"), [(80, True), (70, False)])
+def test_what_two_passages_repeat_counts_once(http_requests, kb_conn, words, taken):
+    """150 words in two passages, the second of which begins with the end of the first."""
+    url = "https://example.com/post"
+    http_requests.handlers["example.com"] = _respond(html=_page_of(150, "granular"))
+    assert ingest_url(kb_conn, url)["chunks_added"] == 2
+    http_requests.handlers["example.com"] = _respond(html=_page_of(words, "granulas"))
+    assert ("warning" not in ingest_url(kb_conn, url)) is taken
+
+
+_NUMBERED = [f"w{n:03}" for n in range(90)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A sentence of the page's own text. " * 100,
+        " ".join([*_NUMBERED[:20], f"https://x.test/{'a' * 790}", *_NUMBERED[20:]]),
+    ],
+    ids=["one that repeats itself", "one with a link that no passage cuts"],
+)
+def test_a_stored_text_is_weighed_as_it_is(kb_conn, stub_document_embedder, text):
+    """What a passage repeats of the one before is 200 characters, or more where the cut would have split a link."""
+    ingest_text(kb_conn, text, source_uri="https://example.com/post", source_type="web")
+    assert kb_conn.execute("SELECT count(*) FROM passages").fetchone()[0] > 1
+    letters = sum(map(str.isalnum, text))
+    assert less_than_stored(kb_conn, "https://example.com/post", "a") == (1, letters)
+
+
+def test_a_stored_text_cut_to_the_embedders_limit_is_weighed_as_it_is(kb_conn, stub_document_embedder):
+    """A piece shorter than the overlap: the next window repeats the end of two pieces."""
+    text = " ".join(f"w{n:04}" for n in range(300))
+    windows = _chunk_text(text)
+    pieces = [w[a:b] for w in windows for a, b in ((0, 900), (900, None)) if w[a:b]]
+    ingest_text(kb_conn, "placeholder", source_uri="https://example.com/post", source_type="web")
+    for i, piece in enumerate(pieces, 1):
+        add_chunk(kb_conn, piece, source_uri="https://example.com/post", source_type="web", chunk_index=i)
+    letters = sum(map(str.isalnum, text)) + len("placeholder")
+    assert less_than_stored(kb_conn, "https://example.com/post", "a") == (1, letters)
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_page_that_really_became_short_is_let_in(http_requests, kb_conn):
+    url = "https://example.com/post"
+    http_requests.handlers["example.com"] = _respond(html=_page_of(600))
+    ingest_url(kb_conn, url)
+    http_requests.handlers["example.com"] = _respond(html=_page_of(60, "notice"))
+    result = ingest_url(kb_conn, url, allow_less_text=True)
+
+    assert (result["revision"], result["words"]) == (2, 60) and "warning" not in result
+    assert _found(kb_conn, "notice5") and not _found(kb_conn, "opening5")
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_another_text_of_more_than_half_the_length_is_taken_and_counted(http_requests, kb_conn):
+    """Length alone cannot tell a long consent form from an article that was edited; the answer gives its numbers."""
+    url = "https://example.com/post"
+    http_requests.handlers["example.com"] = _respond(html=_page_of(600))
+    ingest_url(kb_conn, url)
+    http_requests.handlers["example.com"] = _respond(html=_page_of(400, "consent"))
+    result = ingest_url(kb_conn, url)
+
+    assert (result["revision"], result["words"]) == (2, 400) and result["chunks_superseded"] > 0
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_first_page_says_how_many_words_were_taken(http_requests, kb_conn):
+    """Nothing is stored to compare a consent form with: its few words are what tells."""
+    http_requests.handlers["example.com"] = _respond(html=_page_of(60, "consent"))
+    assert ingest_url(kb_conn, "https://example.com/new")["words"] == 60
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_text_passed_in_under_its_name_may_be_short(kb_conn):
+    """ingest_text is given the document itself: what it is given becomes the current text, whatever its length."""
+    for words in (600, 60):
+        text = " ".join(f"note{words}x{i}" for i in range(words))
+        result = ingest_text(kb_conn, text, source_uri="content:///note", source_type="markdown")
+    assert result["revision"] == 2 and _found(kb_conn, "note60x5") and not _found(kb_conn, "note600x5")
 
 
 # --- AST-aware code chunking ---
