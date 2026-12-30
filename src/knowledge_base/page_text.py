@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
@@ -34,6 +35,8 @@ _UNIT_LEAST_WORDS = 25
 _UNIT_LETTER_SHARE = 0.75
 _WINDOW_WORDS = 60
 _LOST_BELOW = 0.25
+#: As many pages as make a running line in ``chunking``: on two pages nothing tells a stamp from prose.
+_STAMP_PAGES = 3
 
 
 class PageFile(NamedTuple):
@@ -97,10 +100,26 @@ def _triples(words: list[str]) -> list[tuple[str, ...]]:
     return [tuple(words[i : i + 3]) for i in range(len(words) - 2)]
 
 
-def _units(page: str) -> Iterator[list[tuple[str, ...]]]:
-    """The word triples of each stretch of prose of *page*: a paragraph, or its windows when it is long."""
+def _stamps(pages: list[str]) -> frozenset[tuple[str, ...]]:
+    """The words of each publisher's stamp of *pages*: a licence or download line, among the first or the last two
+    paragraphs of three pages or more, and of half of them: a prompt that an appendix repeats stands on fewer. A reader
+    leaves a stamp out as it does a running head (#879). Its numbers are no words here, so a page number or a date in
+    it may change."""
+    on: Counter[tuple[str, ...]] = Counter()
+    for page in pages:
+        paragraphs = [p for p in _PARAGRAPH_BREAK_RE.split(_clean(page)) if p.strip()]
+        on.update({tuple(_words(p)) for p in {*paragraphs[:2], *paragraphs[-2:]}})
+    least = max(_STAMP_PAGES, len(pages) / 2)
+    return frozenset(words for words, held in on.items() if held >= least and len(words) >= _UNIT_LEAST_WORDS)
+
+
+def _units(page: str, stamps: frozenset[tuple[str, ...]]) -> Iterator[list[tuple[str, ...]]]:
+    """The word triples of each stretch of prose of *page* that is no stamp: a paragraph, or its windows when it is
+    long."""
     for paragraph in _PARAGRAPH_BREAK_RE.split(page):
         words = _words(paragraph)
+        if tuple(words) in stamps:
+            continue
         letters = sum(map(len, words)) / max(1, len(re.sub(r"\s", "", paragraph)))
         if len(words) < _UNIT_LEAST_WORDS or letters <= _UNIT_LETTER_SHARE:
             continue
@@ -112,14 +131,15 @@ def _units(page: str) -> Iterator[list[tuple[str, ...]]]:
                 yield _triples(words[start : start + _WINDOW_WORDS])
 
 
-def keeps_prose(parser_page: str, supplied: str) -> bool:
-    """Whether *supplied* holds the prose of *parser_page*: each stretch has a quarter of its word triples there.
+def keeps_prose(parser_page: str, supplied: str, stamps: frozenset[tuple[str, ...]] = frozenset()) -> bool:
+    """Whether *supplied* holds the prose of *parser_page*, but for *stamps*: each stretch has a quarter of its word
+    triples there.
 
     It sees dropped prose only, of 25 words or more that the parser read as prose: not an invented word, a wrong symbol
     or a short dropped item.
     """
     have = set(_triples(_words(_clean(supplied))))
-    units = _units(_clean(parser_page))
+    units = _units(_clean(parser_page), stamps)
     return all(sum(triple in have for triple in unit) / len(unit) >= _LOST_BELOW for unit in units)
 
 
@@ -147,6 +167,7 @@ def choose(
         )
     chosen = Chosen(file.reader, [], {}, [])
     out = list(pages)
+    stamps = _stamps([page for _number, page in pages])
     for number, supplied in sorted(file.pages.items()):
         parser_number, parser_page = pages[number - 1]
         converted = markdown_tables(supplied)
@@ -159,7 +180,7 @@ def choose(
             chosen.refused[number] = "table"
         elif is_damaged(converted):
             chosen.refused[number] = "damaged"
-        elif not (text := IMAGE_REF_RE.sub("", converted).strip()) or not keeps_prose(parser_page, converted):
+        elif not (text := IMAGE_REF_RE.sub("", converted).strip()) or not keeps_prose(parser_page, converted, stamps):
             chosen.refused[number] = "dropped text"  # a page without text drops all of it, and no passage could name it
         else:
             references = [match.group(0) for match in IMAGE_REF_RE.finditer(parser_page)]
