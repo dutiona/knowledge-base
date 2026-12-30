@@ -72,9 +72,10 @@ def test_a_full_answer_may_say_where_it_lies_and_a_passage_may_answer_two_parts(
     assert [(judgment.part, judgment.span) for judgment in question.judgments] == [(1, (12, 240)), (2, None)]
 
 
-def test_the_papers_on_memory_management_can_be_judged(tmp_path):
-    """The folder came with #760, after the list of public folders: a passage of it could not be graded."""
-    doc = "memory-management/a.pdf"
+@pytest.mark.parametrize("folder", ["memory-management", "distributed-systems"])
+def test_the_papers_of_a_later_folder_can_be_judged(tmp_path, folder):
+    """They came with #760 and #566, after the list of public folders: a passage of theirs could not be graded."""
+    doc = f"{folder}/a.pdf"
     (question,) = golden.load_questions(
         _write(tmp_path, _line(judgments=[{"doc": doc, "content_hash": HASH, "relevance": 2}]))
     )
