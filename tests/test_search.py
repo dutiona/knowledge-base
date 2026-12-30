@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from collections.abc import Set
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -412,7 +412,7 @@ def test_an_embedder_failure_never_names_the_embedder(tmp_path, stub_document_em
     assert ("retry later" in text) is retry
 
 
-def test_an_embedder_that_cannot_be_reached_is_worth_a_retry(tmp_path):
+def test_an_embedder_that_cannot_be_reached_is_worth_a_retry(tmp_path, stub_document_embedder):
     import httpx
     from fastmcp.exceptions import ToolError
 
@@ -421,10 +421,9 @@ def test_an_embedder_that_cannot_be_reached_is_worth_a_retry(tmp_path):
 
     conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
-    unreachable = httpx.ConnectError(f"connection refused by {TEST_EMBED_URL}")
+    stub_document_embedder.answer = Mock(side_effect=httpx.ConnectError(f"connection refused by {TEST_EMBED_URL}"))
     with (
         patch("knowledge_base.routes.search._get_conn", return_value=conn),
-        patch("knowledge_base.search.embed_query", side_effect=unreachable),
         pytest.raises(ToolError, match=r"the embedding service failed \(ConnectError\); retry later") as raised,
     ):
         search_index("q")
@@ -740,7 +739,7 @@ def _crafted_legs(tmp_path, monkeypatch, count: int):
 
 
 @patch("knowledge_base.search.embed_query", _fake_embed_single)
-def test_the_first_results_do_not_depend_on_the_number_asked(tmp_path, monkeypatch):
+def test_a_request_for_more_results_does_not_change_the_first_ones(tmp_path, monkeypatch):
     """One passage is first in the keyword leg and absent from the vector leg; 25 passages stand in both legs between
     ranks 31 and 55. Asking for 20 results used to bring those 25 in front of it."""
     conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 120)
