@@ -32,7 +32,7 @@ from knowledge_base.ingest import (
     reingest_file,
     remove_document,
 )
-from knowledge_base.search import search
+from knowledge_base.search import FUSION_HEAD, SearchTrace, search
 from knowledge_base.papers import (
     add_relationship,
     get_paper_chunks,
@@ -1016,6 +1016,25 @@ def test_a_superseded_passage_is_not_returned_and_takes_no_slot(store, mode):
     assert [h.revision for h in hits if h.source_uri == PAGE] == [2]
     assert not any(h.superseded for h in hits)
     assert STRONGER not in {h.content for h in search(store, "opening", mode=mode, source_type="web")}
+
+
+@EVERY_MODE
+@pytest.mark.usefixtures("query_vector")
+def test_a_long_history_does_not_crowd_the_current_text_out(store, mode):
+    """More old passages than a leg fetches, each ahead of every current one: a leg that let them in would be full."""
+    for version in range(FUSION_HEAD + 5):
+        ingest_text(store, f"{STRONGER} Version {version}.", source_uri=PAGE, source_type="web")
+    ingest_text(store, "Entirely other words.", source_uri=PAGE, source_type="web")
+    current = {f"Passage {n}, which names an opening once among many other words." for n in range(5)}
+    for n, text in enumerate(sorted(current)):
+        ingest_text(store, text, source_uri=f"content:///note{n}.md", source_type="markdown")
+    trace = SearchTrace()
+
+    hits = search(store, "opening", mode=mode, top_k=6, trace=trace)
+    assert current <= {hit.content for hit in hits}
+    old = {row["id"] for row in store.execute("SELECT id FROM all_passages WHERE NOT is_head")}
+    assert len(old) > FUSION_HEAD
+    assert not old & {*(trace.fts or []), *(trace.vec or [])}
 
 
 @EVERY_MODE
