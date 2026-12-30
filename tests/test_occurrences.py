@@ -403,6 +403,17 @@ def test_a_new_pdf_of_images_alone_stores_them_and_says_that_it_has_no_text(stor
         assert ingest_file(store, path)["warning"] == result["warning"]
 
 
+@pytest.mark.parametrize("image", ["", "![](scan.pdf-0002-01.png)"])
+def test_marks_without_a_letter_are_not_stored(store, tmp_path, image):
+    """#856: Tesseract reads a scan without letters as "# .", which was stored, and said to be images."""
+    path, uri = _file(tmp_path, "scan.pdf", "%PDF-1.4 fake")
+    with patch("knowledge_base.ingest.parse_pdf", return_value=[(1, "# . \n\n"), (2, f"## _\n\n{image}")]):
+        result = ingest_file(store, path)
+    said = "only its images were stored" if image else "nothing was stored"
+    assert result["warning"] == f"{said}: no text was found in this file. {_SCAN} {_SAME}"
+    assert result["passages"] == len(_ids(store, uri)) == bool(image)
+
+
 @pytest.mark.parametrize("again", [ingest_file, reingest_file])
 @pytest.mark.parametrize("reading", ["", "![](scan.png)"])
 def test_a_pdf_that_comes_back_empty_keeps_its_extracted_images(store, tmp_path, again, reading):

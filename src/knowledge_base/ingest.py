@@ -665,6 +665,9 @@ def _file_chunks(
 
     # A cut can start a chunk mid-word, which a rule reads as a boundary: every stored chunk is a fixpoint (#592).
     items = [(i, (clean := scrub(t)), h if clean == t else _content_hash(clean), m) for i, t, h, m in items]
+    if not _letters(text for _index, text, _hash, _metadata in items):
+        # Marks alone, such as the "# ." that Tesseract reads in a scan without letters, answer no search (#856).
+        items = [item for item in items if _IMAGE_REF_RE.search(item[1])]
     return _name_pages(items, notes), effective_strategy, notes
 
 
