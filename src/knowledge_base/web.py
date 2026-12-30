@@ -1150,6 +1150,8 @@ def ingest_url(
     rendered_html_for_phase2: str | None = None
     rendered_base_url: str = str(fetched.url)
 
+    less: tuple[int, int] | None = None
+
     def refused() -> tuple[int, int] | None:
         # A page without any text never says that its article is gone, whatever is allowed.
         return None if allow_less_text and text.strip() else less_than_stored(conn, source_uri, text)
@@ -1220,7 +1222,8 @@ def ingest_url(
                     if tmpdir:
                         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    less = refused()
+    if rendered_html_for_phase2 is None:  # else weighed above: figures were replaced by that answer, so it stands
+        less = refused()
     # Before the text is stored.
     said = [_broken_text_warning(text), _partial_text_warning(read_html, text)] if text.strip() and not less else []
     warning = " ".join(filter(None, said))
