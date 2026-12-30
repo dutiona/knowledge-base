@@ -37,7 +37,7 @@ def call(kb_http, monkeypatch):
     def _call(tool: str, /, **arguments):
         if tool == "ingest_url":
             html = f"<html><head><title>T</title></head><body><article><p>{arguments.pop('text')}</p></article></body>"
-            fetched = web._Fetched(bytearray(html.encode()), httpx.URL(PAGE), "utf-8")
+            fetched = web._Fetched(bytearray(html.encode()), httpx.URL(PAGE), "utf-8", "text/html")
             monkeypatch.setattr(web, "_fetch", lambda _client, _url: fetched)
             arguments["url"] = PAGE
         answer = kb_http.rpc("tools/call", {"name": tool, "arguments": arguments}).json()["result"]

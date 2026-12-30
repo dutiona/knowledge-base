@@ -429,6 +429,112 @@ def test_a_tag_that_is_none_names_no_character_set(kb_conn, http_requests, head)
     assert "déjà lu, à l’étape où il dépasse 5 €." in _stored(kb_conn)
 
 
+_LINES = "\n\n".join(f"The memory of step {n} keeps what the query asks, déjà lu." for n in range(60))
+_README = f"""<h1 align="center">A library</h1>
+
+# Use
+
+{_LINES}
+
+```python
+def first(a, b):
+    if a < b and b > 0:
+        return a
+```
+
+| name | value |
+| --- | --- |
+| width | 3 |
+"""
+
+
+@pytest.mark.parametrize(
+    ("kind", "body"),
+    [
+        ("text/markdown; charset=utf-8", _README.encode()),
+        ("text/plain", _README.encode()),
+        ("Text/Plain", b"\xef\xbb\xbf" + _README.encode()),
+        ("text/plain; charset=utf-16", _README.encode("utf-16")),
+        ("text/plain", _README.encode("cp1252").replace(b"# Use", b'# Use <meta charset="windows-1252">')),
+        ("text/x-markdown", _README.encode()),
+    ],
+    ids=["markdown", "plain", "a byte order mark", "utf-16 by the header", "its own set", "the older name"],
+)
+def test_a_text_file_is_stored_as_it_comes(kb_conn, http_requests, kind, body):
+    """#885: the HTML reader took a part of it, or nothing."""
+    _serve(http_requests, {"/start": _page(body, {"content-type": kind})})
+    result = ingest_url(kb_conn, _URL)
+
+    stored = "".join(row["content"] for row in kb_conn.execute("SELECT content FROM passages ORDER BY chunk_index"))
+    for part in ("The memory of step 0 ", "The memory of step 59 ", "déjà lu", "\n        return a\n", "| width | 3 |"):
+        assert part in stored
+    assert stored.startswith('<h1 align="center">') and "warning" not in result and not result["title"]
+    assert (result["source_type"], result["revision"]) == ("web", 1) and result["words"] > 600
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        "\n<!-- made by hand -->\n<!DOCTYPE html>",
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "x">',
+        "<head><title>Capped</title></head><body>",
+    ],
+    ids=["a comment before it", "xhtml", "without its first tag"],
+)
+def test_a_page_sent_as_plain_text_is_read_as_a_page(kb_conn, http_requests, start):
+    page = start.encode() + _ARTICLE.removeprefix(b"<html><head><title>Capped</title></head><body>")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/plain"})})
+    result = ingest_url(kb_conn, _URL)
+    assert result["title"] and "<p>" not in _stored(kb_conn)
+
+
+def test_a_text_file_is_never_said_to_be_stored_in_part(kb_conn, http_requests):
+    """Read as a page, its tags would part what is one word as it stands."""
+    body = "".join(f"<p>word{n}</p>" for n in range(300)).encode()
+    _serve(http_requests, {"/start": _page(body, {"content-type": "text/plain"})})
+    assert "warning" not in ingest_url(kb_conn, _URL)
+
+
+def test_a_file_of_comments_is_told_from_a_page_in_time(kb_conn, http_requests):
+    body = b"<!-- a -->" * 5000 + b" the end"
+    _serve(http_requests, {"/start": _page(body, {"content-type": "text/plain"})})
+    assert ingest_url(kb_conn, _URL)["words"] == 10_003
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + bytes(range(256)) * 20, _README.encode("utf-16")],
+    ids=["an image", "utf-16 that no header names"],
+)
+def test_a_binary_file_sent_as_text_is_refused(kb_conn, http_requests, body):
+    _serve(http_requests, {"/start": _page(body, {"content-type": "text/plain"})})
+    with pytest.raises(ValidationError, match=r"Failed to read https://page\.example\.test/start: .* holds NUL"):
+        ingest_url(kb_conn, _URL)
+    assert _stored(kb_conn) == ""
+
+
+def test_markdown_sent_as_html_says_that_nothing_was_found(kb_conn, http_requests):
+    _serve(http_requests, {"/start": _page(_LINES.encode(), {"content-type": "text/html"})})
+    result = ingest_url(kb_conn, _URL)
+    assert result["chunks_added"] == 0 and "no text was found in this page" in result["warning"]
+
+
+def test_a_text_file_keeps_the_limits_and_the_guard_of_a_page(kb_conn, http_requests, monkeypatch):
+    kind = {"content-type": "text/plain"}
+    _serve(http_requests, {"/start": _page(_README.encode(), kind)})
+    ingest_url(kb_conn, _URL)
+    _serve(http_requests, {"/start": _page(b"Moved.", kind)})
+    assert "nothing was changed" in ingest_url(kb_conn, _URL)["warning"]
+    _serve(http_requests, {"/start": _page(b" \n", kind)})
+    assert ingest_url(kb_conn, _URL)["warning"] == (
+        "the page's text was not stored: no text was found in this page. The text stored from it earlier stays."
+    )
+    monkeypatch.setenv("KNOWLEDGE_BASE_FETCH_MAX_BYTES", "100")
+    _serve(http_requests, {"/start": _page(_README.encode(), kind)})
+    with pytest.raises(ValidationError, match="over the 100-byte cap"):
+        ingest_url(kb_conn, _URL)
+
+
 @pytest.mark.parametrize("start", ["<!--", "<script>"])
 def test_a_tag_in_what_the_first_bytes_do_not_close_names_none(kb_conn, http_requests, start):
     end = {"<!--": "-->", "<script>": "</script>"}[start]

@@ -169,7 +169,7 @@ When ingesting web pages via `ingest_url`, inline `<img>` tags are extracted fro
 
 **Why this exists:** Text-rich pages (>= 200 chars from trafilatura) never trigger the browser fallback, so their images were completely lost — even pages with dozens of meaningful diagrams and charts. Even when the browser fallback fires, the single 1280x8000px screenshot approach misses images below the fold and asks one vision call to enumerate all figures from a dense composite image. Inline extraction solves both gaps by parsing `<img>` tags directly from the fetched HTML (see [#82](https://github.com/dutiona/knowledge-base/issues/82) for the full analysis).
 
-**When it runs:** Inline image extraction runs on every `ingest_url` when `KNOWLEDGE_BASE_VISION=on` and a vision model is configured, whether or not the browser fallback also produced figures from a full-page screenshot.
+**When it runs:** Inline image extraction runs on every `ingest_url` of an HTML page when `KNOWLEDGE_BASE_VISION=on` and a vision model is configured, whether or not the browser fallback also produced figures from a full-page screenshot.
 
 **Filtering:** Not all images on a page are meaningful. The following are skipped:
 

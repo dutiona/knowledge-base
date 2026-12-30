@@ -142,7 +142,8 @@ def ingest_text(name: str, content: str) -> str:
 
 @tool(mcp)
 def ingest_url(url: str, session_id: str | None = None, allow_less_text: bool = False) -> str:
-    """Ingest a web page by URL. Fetches the page, extracts main content, and indexes it.
+    """Ingest a web page by URL. Fetches the page, extracts main content, and indexes it. A plain text or
+    Markdown file is stored as it comes.
 
     Ingest deletes no text. Text identical to the page's current revision is skipped. Any other text at
     the same URL becomes the page's current revision: searches then return only that one, and the

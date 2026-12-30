@@ -41,6 +41,7 @@ from .utils import (
     validate_base_url,
 )
 from .ingest import (
+    _BINARY_PROBE_BYTES,
     Figure,
     _embed_with_config,
     ingest_text,
@@ -947,6 +948,8 @@ class _Fetched:
     url: httpx.URL
     charset: str | None
     """What the ``Content-Type`` header names, if anything."""
+    kind: str
+    """The type and subtype of that header, in lower case."""
 
 
 #: The userinfo of an http(s) URL inside a message, up to the authority's last "@".
@@ -994,7 +997,8 @@ def _fetch(client: httpx.Client, url: str) -> _Fetched:
                         body += chunk
                         deadline_left()
                     deadline_left()
-                    return _Fetched(body, response.url, response.charset_encoding)
+                    kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    return _Fetched(body, response.url, response.charset_encoding, kind)
                 finally:
                     response.close()
     except DeadlineExceeded:
@@ -1070,6 +1074,13 @@ def _decoded(page: _Fetched) -> str:
         return page.body.decode(codec, errors="replace")
 
 
+_TEXT_KINDS = {"text/plain", "text/markdown", "text/x-markdown"}
+# Atomic and possessive: a file of comments alone would take exponential time to refuse.
+_PAGE_START = re.compile(
+    r"(?>\s|<!--.*?-->|<\?xml.*?\?>)*+<(?:!doctype\s+html|html|head|body)\b", re.IGNORECASE | re.DOTALL
+)
+
+
 # ---------------------------------------------------------------------------
 # URL ingestion
 # ---------------------------------------------------------------------------
@@ -1105,7 +1116,8 @@ def ingest_url(
 ) -> dict:
     """Fetch a web page, extract content, and ingest as chunks.
 
-    Uses trafilatura for content extraction (strips boilerplate, extracts main content).
+    Uses trafilatura for content extraction (strips boilerplate, extracts main content), but for a file sent as plain
+    text or Markdown, which is stored as it comes, without figures or a title.
     Falls back to browser rendering when trafilatura extracts insufficient content.
 
     The document is stored under the URL without its userinfo, in *session_id* when one is given. Its text is stored as
@@ -1137,12 +1149,22 @@ def ingest_url(
     except (httpx.HTTPError, httpx.InvalidURL) as e:  # InvalidURL (a bad port, a control character) is no HTTPError
         raise ValidationError(f"Failed to fetch {source_uri}: {_USERINFO.sub(r'\1', str(e))}") from e
 
-    html = _decoded(fetched)
-    text, read_html = trafilatura.extract(html, include_links=False, include_tables=True) or "", html
+    html = _decoded(fetched).removeprefix("\ufeff")
+    # A README or an RFC by its address is its own text (#885); a server may send a page under that type, too.
+    is_text = fetched.kind in _TEXT_KINDS and not _PAGE_START.match(html)
+    if is_text and "\0" in html[:_BINARY_PROBE_BYTES]:
+        raise ValidationError(
+            f"Failed to read {source_uri}: it is sent as text and holds NUL bytes, as a binary file does"
+        )
     extracted_title = None
-    metadata = trafilatura.extract_metadata(html)
-    if metadata and metadata.title:
-        extracted_title = metadata.title
+    if is_text:
+        text = html
+    else:
+        text = trafilatura.extract(html, include_links=False, include_tables=True) or ""
+        metadata = trafilatura.extract_metadata(html)
+        if metadata and metadata.title:
+            extracted_title = metadata.title
+    read_html = html
 
     browser_rendered = False
     figures_extracted = 0
@@ -1157,7 +1179,7 @@ def ingest_url(
         return None if allow_less_text and text.strip() else less_than_stored(conn, source_uri, text)
 
     # Browser fallback: if trafilatura got insufficient content, try rendering
-    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS:
+    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS and not is_text:
         browser_config = _get_browser_config(conn)
         if browser_config:
             render_result = _render_with_browser(url, browser_config)
@@ -1225,7 +1247,9 @@ def ingest_url(
     if rendered_html_for_phase2 is None:  # else weighed above: figures were replaced by that answer, so it stands
         less = refused()
     # Before the text is stored.
-    said = [_broken_text_warning(text), _partial_text_warning(read_html, text)] if text.strip() and not less else []
+    said = [_broken_text_warning(text)] if text.strip() and not less else []
+    if said and not is_text:  # a text file is stored whole
+        said.append(_partial_text_warning(read_html, text))
     warning = " ".join(filter(None, said))
 
     # Extract inline images from HTML.
@@ -1236,7 +1260,7 @@ def ingest_url(
         extra_sources = [(rendered_html_for_phase2, rendered_base_url)]
 
     try:
-        if not less:  # its images are the page's figures only when its text is the page's
+        if not less and not is_text:  # its images are the page's figures only when its text is the page's
             figures_extracted += _extract_html_images(
                 conn,
                 html,
@@ -1260,7 +1284,7 @@ def ingest_url(
 
     if not text.strip():
         warning = "the page's text was not stored: no text was found in this page."
-        if rendered_html_for_phase2 is None:
+        if rendered_html_for_phase2 is None and not is_text:
             warning += " A page that builds its text with a script needs browser rendering."
         if stored_letters(conn, source_uri):
             warning += " The text stored from it earlier stays."
@@ -1283,5 +1307,15 @@ def ingest_url(
         session_id=session_id,
         metadata={"title": extracted_title} if extracted_title else None,
     )
+    if is_text:  # stored now; an earlier answer of this address may have been a page with figures
+        try:
+            _replace_figures(conn, source_uri, (0, None), [])
+        except sqlite3.Error:  # not raised: a failed ingest stored nothing
+            logger.warning("Removing the earlier figures failed for %s", source_uri, exc_info=True)
+            left = (
+                "the text was stored, but the figures of the page that was at this address before could not be "
+                "removed: ingest it again to remove them."
+            )
+            warning = f"{warning} {left}".strip()
     answer = {**_base_result, **stored} | ({"warning": warning} if warning else {})
     return answer | ({"title": extracted_title} if stored["chunks_added"] else {})
