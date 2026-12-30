@@ -1020,8 +1020,10 @@ def test_a_superseded_passage_is_not_returned_and_takes_no_slot(store, mode):
 
 @EVERY_MODE
 @pytest.mark.usefixtures("query_vector")
-def test_a_long_history_does_not_crowd_the_current_text_out(store, mode):
+def test_a_long_history_does_not_crowd_the_current_text_out(store, stub_document_embedder, mode):
     """More old passages than a leg fetches, each ahead of every current one: a leg that let them in would be full."""
+    farther = [0.1] * (TEST_EMBED_DIM - 1) + [0.0]  # from the query than VECTOR, which is the query's own
+    stub_document_embedder.answer = lambda texts, **_: [VECTOR if STRONGER in text else farther for text in texts]
     for version in range(FUSION_HEAD + 5):
         ingest_text(store, f"{STRONGER} Version {version}.", source_uri=PAGE, source_type="web")
     ingest_text(store, "Entirely other words.", source_uri=PAGE, source_type="web")
