@@ -138,6 +138,9 @@ one, the call fails with one of these texts and stores nothing:
 - `Failed to fetch <url>: not done within the <n> s deadline (KNOWLEDGE_BASE_FETCH_DEADLINE)`
 - `Failed to fetch <url>: unsupported Content-Encoding '<value>'`
 
+While the operator [holds back new texts](../usage/ingesting-documents.md#holding-back-new-texts), the call fails and
+fetches nothing.
+
 Ingest deletes no text. A page whose text is that of its current revision is skipped; any other text becomes its current
 [revision](../usage/ingesting-documents.md#revisions), unless it has less than half of the letters and digits of the
 stored one: then nothing changes, its figures included, and `warning` says so, since such a page is often a login or
@@ -204,6 +207,9 @@ becomes the document's current [revision](../usage/ingesting-documents.md#revisi
 and the earlier ones come back with `include_superseded=true`. Each ingest under a name is the whole document, so give a
 part or an unrelated text its own name. Chunks are fixed 1000-character windows, so one edit shifts every later window. No
 tool removes a content document yet.
+
+While the operator [holds back new texts](../usage/ingesting-documents.md#holding-back-new-texts), the call fails and
+stores nothing.
 
 **Request** (MCP `tools/call`):
 

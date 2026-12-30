@@ -142,6 +142,7 @@ database whose store lock another process holds.
 | `KNOWLEDGE_BASE_FETCH_DEADLINE` | optional | seconds a whole fetch may take, every hop included (default `60`) |
 | `KNOWLEDGE_BASE_SEARCH_DEADLINE` | optional | seconds a `search_index` call may take, its wait for the embedder and the failover included, a whole number of at least 1 (default `10`; see "Search deadline" in the searching guide) |
 | `KNOWLEDGE_BASE_CORPUS_ROOT` | optional | the absolute path of the corpus folder: its files are then named `corpus:/<place in it>`, the same on every machine; needed only where the files themselves are used (see [Moving the corpus](#moving-the-corpus)) |
+| `KNOWLEDGE_BASE_INGEST_HOLD` | optional | a sentence for the sessions: while it is set, `ingest_text` and `ingest_url` store nothing and answer with it (see "Holding back new texts" in the guide on ingesting documents) |
 
 `EMBED_PROVIDER` is no longer read and is refused when set. No embedding provider has a
 default endpoint: nothing falls back to `https://api.openai.com` or to an auto-detected
