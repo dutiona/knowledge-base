@@ -284,6 +284,9 @@ search did not finish in time; use a shorter query".
     "content": "The transformer architecture...",
     "source_type": "pdf",
     "source_uri": "/path/to/paper.pdf",
+    "title": "On Borders",
+    "authors": "Roe, R. et al.",
+    "year": 2002,
     "chunk_index": 3,
     "score": 0.891234,
     "match_type": "hybrid",
@@ -302,11 +305,16 @@ cited PDF's, and are absent when [they are not known closely](../usage/searching
 passages of a paper ingested before [#824](https://github.com/dutiona/knowledge-base/issues/824), until it is ingested
 again.
 
+`title`, `authors` and `year` are those of the paper registered for the cited file: a preprint and its published version
+each name their own. `authors` is a line to cite by, with the names as recorded: one, two joined by "and", or the first
+and "et al.". What the record does not know is absent, and all three are for a document that is no registered paper.
+
 `revision` is the cited document's revision that holds the passage: a number that counts for that document only, and can
 be zero or negative after two names became one. `ingested_at` is when the passage's row was stored: the publication of
 its revision, or a figure's extraction. `observed_at` is the last time an ingest found the document's current text. A
 passage that only earlier revisions hold comes back with `include_superseded` alone: it has `superseded: true` and no
-`observed_at`. All times are in UTC. KB stores no publication date of a document, so none is reported.
+`observed_at`. All times are in UTC. `year` is the year on the paper's record; KB stores no other
+date of publication.
 
 `match_type` is one of `fts`, `vec`, or `hybrid`. Hybrid mode combines BM25 and cosine similarity via {term}`Reciprocal Rank Fusion (RRF)`.
 

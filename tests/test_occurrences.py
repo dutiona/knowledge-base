@@ -24,6 +24,7 @@ from knowledge_base.embed_swap import backfill_space, create_space, promote_spac
 from knowledge_base.exceptions import KnowledgeBaseError, ValidationError
 from knowledge_base.ingest import (
     Figure,
+    _hold,
     ingest_directory,
     ingest_file,
     ingest_text,
@@ -695,6 +696,84 @@ def test_a_hit_names_every_document_that_holds_it(store):
         shared, own = sorted(json.loads(search_index("opening passage")), key=lambda hit: hit["content"] != SHARED)
     assert (shared["source_uri"], shared["also_in"]) == (PAGE, [NOTE, "content:///third"])
     assert "also_in" not in own
+
+
+# --- the paper that a result is from (#855) ------------------------------------------
+
+
+_FIRST, _SECOND = "corpus:/a/preprint.pdf", "corpus:/a/journal.pdf"
+
+
+def _shown(store: sqlite3.Connection, query: str = "opening", **asked) -> list[dict]:
+    from knowledge_base.routes.search import search_index
+
+    with patch("knowledge_base.routes.search._get_conn", return_value=store):
+        return json.loads(search_index(query, mode="fts", **asked))
+
+
+def _named(hit: dict) -> dict:
+    return {name: hit[name] for name in ("title", "authors", "year") if name in hit}
+
+
+@pytest.mark.parametrize(
+    ("authors", "line"),
+    [
+        (["Roe, R."], "Roe, R."),
+        (["R. Roe", "J. Doe"], "R. Roe and J. Doe"),
+        (["R. Roe", "J. Doe", "A. Poe"], "R. Roe et al."),
+    ],
+)
+def test_a_result_names_its_paper_and_changes_in_nothing_else(store, authors, line):
+    add_chunk(store, SHARED, source_uri=_FIRST, source_type="pdf")
+    add_chunk(store, "Another opening, in a note.", source_uri=NOTE)
+    before = _shown(store)
+    register_paper(store, "On Openings", authors, 2009, source_uri=_FIRST)
+
+    after = _shown(store)
+    assert [_named(hit) for hit in after if hit["source_uri"] == _FIRST] == [
+        {"title": "On Openings", "authors": line, "year": 2009}
+    ]
+    assert [{k: v for k, v in hit.items() if k not in ("title", "authors", "year")} for hit in after] == before
+    assert _shown(store, "nothing-of-the-kind") == []
+
+
+@pytest.mark.parametrize("authors", ["[]", '[""]', '["R. Roe", " "]', "R. Roe; J. Doe", '"R. Roe"', "[1]", None])
+def test_what_the_record_does_not_know_is_absent(store, authors):
+    add_chunk(store, SHARED, source_uri=_FIRST, source_type="pdf")
+    paper = register_paper(store, " ", source_uri=_FIRST)["paper_id"]
+    store.execute("UPDATE papers SET authors = ? WHERE id = ?", (authors, paper))
+    (hit,) = _shown(store)
+    assert _named(hit) == {}
+
+
+def test_two_papers_that_share_a_passage_are_each_named_for_their_own_file(store):
+    for uri, own in ((_FIRST, "The opening of the preprint."), (_SECOND, "The opening of the journal.")):
+        add_chunk(store, own, source_uri=uri, source_type="pdf", chunk_index=1)
+        register_paper(store, uri.rpartition("/")[2], ["R. Roe"], source_uri=uri)
+    shared = add_chunk(store, SHARED, source_uri=_FIRST, source_type="pdf")
+    _hold(store, shared, source_uri=_SECOND, source_type="pdf", chunk_index=0, ingested_at="2026-02-01 00:00:00")
+
+    hits = _shown(store)
+    assert len(hits) == 3 and {hit["source_uri"] for hit in hits} == {_FIRST, _SECOND}
+    assert all(hit["title"] == hit["source_uri"].rpartition("/")[2] for hit in hits)
+
+
+def test_the_filter_that_changes_the_cited_document_changes_the_paper(store):
+    shared = add_chunk(store, SHARED, source_uri=PAGE, source_type="web")
+    _hold(store, shared, source_uri=_FIRST, source_type="pdf", chunk_index=0, ingested_at="2026-02-01 00:00:00")
+    register_paper(store, "On Openings", source_uri=_FIRST)
+    assert [_named(hit) for hit in _shown(store, source_type="web")] == [{}]
+    assert [_named(hit) for hit in _shown(store, source_type="pdf")] == [{"title": "On Openings"}]
+
+
+def test_a_figure_and_an_earlier_text_name_their_paper(store):
+    add_chunk(store, SHARED, source_uri=_FIRST, source_type="pdf")
+    add_chunk(store, "A plot of an opening.", source_uri=_FIRST, source_type="figure", chunk_index=1_001_000)
+    register_paper(store, "On Openings", source_uri=_FIRST)
+    add_revision(store, _FIRST, "Now another text.", source_type="pdf")
+    hits = _shown(store, include_superseded=True)
+    assert {hit["source_type"]: hit.get("superseded") for hit in hits} == {"figure": None, "pdf": True}
+    assert all(_named(hit) == {"title": "On Openings"} for hit in hits)
 
 
 # --- the page of a passage (#825) --------------------------------------------------

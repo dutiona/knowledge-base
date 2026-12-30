@@ -210,6 +210,7 @@ Each result contains:
 | `content`     | Full chunk text                                                                   |
 | `source_type` | One of: pdf, markdown, code, web, note, figure                                    |
 | `source_uri`  | The document it cites: the first one holding the chunk that passes the filters. A paper's gives its links with [`related_papers`](relationships-conclusions.md#from-one-paper-to-the-next) |
+| `title`, `authors`, `year` | The paper registered for the cited document, as recorded; `authors` is one line, such as "Roe, R. et al."; each absent when not known |
 | `chunk_index` | Position within the source (0-based for text; 1,000,000+ for figures)             |
 | `score`       | Fused score; the cross-encoder score when `match_type` is `reranked` (6 decimals) |
 | `match_type`  | `hybrid`, `fts` or `vec` depending on which legs contributed, or `reranked`       |
