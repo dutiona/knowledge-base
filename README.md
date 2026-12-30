@@ -106,7 +106,7 @@ uv run knowledge-base --http 127.0.0.1:<port> --token-file /path/to/token-hashes
 ```
 
 Plain `knowledge-base` serves stdio: the local and maintenance surface, with every tool. `--http` serves only the
-five network tools, `search_index`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url`. Either way one `knowledge-base` process serves a
+six network tools, `search_index`, `read_on`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url`. Either way one `knowledge-base` process serves a
 database at a time: it holds the [store lock](#the-store-lock) for its whole life, so a second one, a second Claude
 Code session's stdio server included, exits 78 at start. Several clients share one database through one `--http`
 server.
@@ -502,7 +502,7 @@ stop timeout.
 Only `knowledge-base --http` serves HTTP through the token check; any other HTTP server of either hub (the full stdio
 hub or the network hub) runs no tool.
 
-Over HTTP the model sees exactly five tools: `search_index`, `judge_query` (the user's verdict on a search),
+Over HTTP the model sees exactly six tools: `search_index`, `read_on` (the passages before and after a result), `judge_query` (the user's verdict on a search),
 `related_papers` (the papers linked to one paper), `ingest_text` (a text or markdown document passed in, stored as `content://<machine>/<name>`) and `ingest_url` (a web
 page's text). None takes a server path, configures the
 server, or removes or replaces a document; every failure is a tool error that never names the embedder. A document
@@ -531,7 +531,7 @@ uv run pytest tests/ -q
 
 ## MCP Tools
 
-49 tools over stdio, 5 over HTTP (`search_index`, `judge_query`, `related_papers`, `ingest_text`, `ingest_url`). The tables below list the stdio
+50 tools over stdio, 6 over HTTP (`search_index`, `read_on`, `judge_query`, `related_papers`, `ingest_text`, `ingest_url`). The tables below list the stdio
 tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces.
 
 ### Ingest (6)
@@ -545,11 +545,12 @@ tools; [the tool reference](docs/reference/mcp-tools.md) documents both surfaces
 | `configure_chunking`     | Configure chunking strategy parameters                                            |
 | `configure_browser_tool` | Configure browser-based web ingestion (needs `KNOWLEDGE_BASE_BROWSER=on`)        |
 
-### Search (5)
+### Search (6)
 
 | Tool                 | Description                                                                    |
 | -------------------- | ------------------------------------------------------------------------------ |
 | `search_index`       | Hybrid search (FTS5 + vector + stage-2 reranking), returns ranked chunks       |
+| `read_on`            | The passages just before and after a search result, in its own document       |
 | `judge_query`        | Record the user's one-word verdict on a search                                 |
 | `status`             | Database statistics (chunks, papers, methods, datasets, metrics, embed config) |
 | `scan_relationships` | Make the links between papers again: citations and closest papers               |
@@ -706,7 +707,7 @@ database and checked at every start (see [Configuration](#configuration)).
 ## Limitations
 
 - One process (SQLite WAL mode, no concurrent writers), shared over HTTP by every machine holding a token; each
-  reaches only the five network tools
+  reaches only the six network tools
 - Only the maintenance command `knowledge-base-ingest remove` removes a document ingested by URL or by content, or a
   file document whose file is gone; ingest keeps the earlier text of a changed document as
   [history](docs/usage/ingesting-documents.md#revisions), which only `reingest` (files) or `remove` drops

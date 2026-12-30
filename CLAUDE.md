@@ -69,7 +69,7 @@ Its check opens a database because an import does not load sqlite-vec's library,
 
 ## Architecture
 
-`server.py` builds two hubs from the same route functions: the stdio hub mounts the 6 route sub-modules via `FastMCP.mount()` (every tool), and the network hub `--http` serves is built from `NETWORK_TOOLS` (`search_index`, `judge_query`, `related_papers`, `ingest_text`, `ingest_url`). Each route registers its own tools; domain logic lives in dedicated modules. All share a single SQLite file via thread-local connections (`_conn.py`) with double-checked locking for schema init.
+`server.py` builds two hubs from the same route functions: the stdio hub mounts the 6 route sub-modules via `FastMCP.mount()` (every tool), and the network hub `--http` serves is built from `NETWORK_TOOLS` (`search_index`, `read_on`, `judge_query`, `related_papers`, `ingest_text`, `ingest_url`). Each route registers its own tools; domain logic lives in dedicated modules. All share a single SQLite file via thread-local connections (`_conn.py`) with double-checked locking for schema init.
 
 Read these when the task touches the corresponding area:
 

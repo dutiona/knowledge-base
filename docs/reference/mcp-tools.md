@@ -1,19 +1,19 @@
 # MCP Tools Reference
 
-Complete reference for the knowledge-base MCP tools: 49 tools over stdio, 5 over HTTP.
+Complete reference for the knowledge-base MCP tools: 50 tools over stdio, 6 over HTTP.
 
 ## Surfaces
 
 - **stdio** (`knowledge-base`) serves every tool: the local and maintenance surface. It refuses to start (exit 78)
   while another KB process, the HTTP server included, holds the database's store lock.
-- **HTTP** (`knowledge-base --http`) serves only `search_index`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url`, the same tools
+- **HTTP** (`knowledge-base --http`) serves only `search_index`, `read_on`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url`, the same tools
   with the same names and schemas. No HTTP tool takes or writes a server path, configures the server, or removes
   or replaces a document. The server refuses to start while `KNOWLEDGE_BASE_VISION` or `KNOWLEDGE_BASE_BROWSER` is
   on, logs the machine of every call, and refuses a request body over 4 MiB. Search results still name a file
   ingested over stdio, by its place in the corpus folder or by its server path (its `source_uri`): a document name no
   HTTP caller can make KB read.
 
-Every failure of `search_index`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
+Every failure of `search_index`, `read_on`, `judge_query`, `related_papers`, `ingest_text` and `ingest_url` is an MCP tool error (`isError: true`) whose text KB
 wrote: a refusal gives its reason, an embedder failure gives its kind (`HTTP 503`, `ConnectError`, for a search `did not
 answer within 10 s`) and never the endpoint, with "retry later" only when a retry can help. A failed ingest stored no text. Over HTTP, any other
 exception reads `Error calling tool '<name>'`; its detail goes only to the server log. Every other tool reports a
@@ -311,6 +311,41 @@ passage that only earlier revisions hold comes back with `include_superseded` al
 `match_type` is one of `fts`, `vec`, or `hybrid`. Hybrid mode combines BM25 and cosine similarity via {term}`Reciprocal Rank Fusion (RRF)`.
 
 Every call that searches leaves one row in the [query log](../usage/searching.md#query-log-and-verdicts).
+
+### read_on
+
+Read on from a search result: the passages just before and after it in its own document. A lookup of stored text: it
+embeds nothing, calls no service and leaves no row in the query log. Served over stdio and HTTP.
+
+| Parameter  | Type  | Required | Default | Description                                                                  |
+| ---------- | ----- | -------- | ------- | ---------------------------------------------------------------------------- |
+| `chunk_id` | `int` | yes      | --      | The result's `chunk_id`, or that of a passage this tool gave                 |
+| `document` | `str` | yes      | --      | The result's `source_uri`, as given: a passage can stand in several documents |
+| `before`   | `int` | no       | `1`     | How many passages before it, 0 to 5                                          |
+| `after`    | `int` | no       | `1`     | How many passages after it, 0 to 5                                           |
+
+**Returns:**
+
+```json
+{
+  "document": "corpus:/topology/a.pdf",
+  "revision": 2,
+  "before": [{ "chunk_id": 41, "chunk_index": 2, "content": "...", "pages": [3] }],
+  "after": [{ "chunk_id": 43, "chunk_index": 4, "content": "...", "pages": [3, 4] }],
+  "more_before": 2,
+  "more_after": 0
+}
+```
+
+- `before` and `after` are in the document's order, without the passage asked about. Neighbours can repeat a few lines of
+  each other, because the text is cut with an overlap.
+- `more_before` and `more_after` count the passages left beyond those given: 0 is the document's beginning or end.
+- The text is the document's current one. When `revision` is not the result's, the document changed since the search.
+- `chunk_index` can skip a number: a text that a document holds twice is stored once.
+- `pages` are as in a [search result](#search_index). Figures are left out.
+
+A passage that the document's current text does not hold is an error: a superseded one, a figure, another document's. The
+name is compared with the stored ones as it is, and the error does not repeat it.
 
 ### judge_query
 
