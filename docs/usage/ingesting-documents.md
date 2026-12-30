@@ -246,7 +246,8 @@ Use the `ingest_url` tool. Content is extracted with trafilatura (strips boilerp
 Over HTTP the server stores the page's text only: `--http` refuses to run with vision or the browser fallback on.
 
 A file that the server sends as `text/plain` or `text/markdown`, such as a README on a code host or an RFC, is stored as
-it comes, unless it begins as an HTML page. One that holds NUL bytes near its start is refused as a binary file.
+it comes, without figures or a title, unless it begins as an HTML page. One that still holds NUL characters near its
+start once it is read in its character set is refused as a binary file.
 
 The page is read in the character set that its `Content-Type` header names. Without one it is read as UTF-8 when all of
 it is UTF-8, else in the set that the page names itself in its first 4,096 bytes (`<meta charset="windows-1252">`). A

@@ -1050,7 +1050,9 @@ def _decoded(page: _Fetched) -> str:
 
 _TEXT_KINDS = {"text/plain", "text/markdown", "text/x-markdown"}
 # Atomic and possessive: a file of comments alone would take exponential time to refuse.
-_PAGE_START = re.compile(r"(?>\s|<!--.*?-->)*+<(?:!doctype\s+html|html)\b", re.IGNORECASE | re.DOTALL)
+_PAGE_START = re.compile(
+    r"(?>\s|<!--.*?-->|<\?xml.*?\?>)*+<(?:!doctype\s+html|html|head|body)\b", re.IGNORECASE | re.DOTALL
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1088,7 +1090,8 @@ def ingest_url(
 ) -> dict:
     """Fetch a web page, extract content, and ingest as chunks.
 
-    Uses trafilatura for content extraction (strips boilerplate, extracts main content).
+    Uses trafilatura for content extraction (strips boilerplate, extracts main content), but for a file sent as plain
+    text or Markdown, which is stored as it comes, without figures or a title.
     Falls back to browser rendering when trafilatura extracts insufficient content.
 
     The document is stored under the URL without its userinfo, in *session_id* when one is given. Its text is stored as
@@ -1215,7 +1218,9 @@ def ingest_url(
 
     less = refused()
     # Before the text is stored.
-    said = [_broken_text_warning(text), _partial_text_warning(read_html, text)] if text.strip() and not less else []
+    said = [_broken_text_warning(text)] if text.strip() and not less else []
+    if said and not is_text:  # a text file is stored whole
+        said.append(_partial_text_warning(read_html, text))
     warning = " ".join(filter(None, said))
 
     # Extract inline images from HTML.

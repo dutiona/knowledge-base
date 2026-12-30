@@ -440,13 +440,27 @@ def test_a_text_file_is_stored_as_it_comes(kb_conn, http_requests, kind, body):
     assert (result["source_type"], result["revision"]) == ("web", 1) and result["words"] > 600
 
 
-def test_a_page_sent_as_plain_text_is_read_as_a_page(kb_conn, http_requests):
-    _serve(
-        http_requests,
-        {"/start": _page(b"\n<!-- made by hand -->\n<!DOCTYPE html>" + _ARTICLE, {"content-type": "text/plain"})},
-    )
+@pytest.mark.parametrize(
+    "start",
+    [
+        "\n<!-- made by hand -->\n<!DOCTYPE html>",
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "x">',
+        "<head><title>Capped</title></head><body>",
+    ],
+    ids=["a comment before it", "xhtml", "without its first tag"],
+)
+def test_a_page_sent_as_plain_text_is_read_as_a_page(kb_conn, http_requests, start):
+    page = start.encode() + _ARTICLE.removeprefix(b"<html><head><title>Capped</title></head><body>")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/plain"})})
     result = ingest_url(kb_conn, _URL)
     assert result["title"] and "<p>" not in _stored(kb_conn)
+
+
+def test_a_text_file_is_never_said_to_be_stored_in_part(kb_conn, http_requests):
+    """Read as a page, its entities would make many words of one."""
+    body = "&nbsp;".join(f"word{n}" for n in range(300)).encode()
+    _serve(http_requests, {"/start": _page(body, {"content-type": "text/plain"})})
+    assert "warning" not in ingest_url(kb_conn, _URL)
 
 
 def test_a_file_of_comments_is_told_from_a_page_in_time(kb_conn, http_requests):
