@@ -2,13 +2,16 @@ name: CI
 
 on: [push, pull_request]
 
+# Each action is pinned to a full commit, its version beside it. To renew one: read its release notes, then
+# `gh api repos/<owner>/<action>/commits/<version tag> --jq .sha`.
+
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           # Each ref saves its own 254 MB copy after a uv.lock change, and restoring it saves no time.
           enable-cache: false
