@@ -883,10 +883,17 @@ def stored_letters(conn: sqlite3.Connection, source_uri: str) -> int:
 
 
 def less_than_stored(conn: sqlite3.Connection, source_uri: str, text: str) -> tuple[int, int] | None:
-    """The ``_letters`` that *text* and *source_uri*'s current revision hold, when *text* has less than half of them.
-
-    *text* is counted as :func:`ingest_text` would store it, redacted and cut, since the cut repeats some of it."""
-    given, held = _letters(set(_text_chunks(conn, scrub(text)))), stored_letters(conn, source_uri)
+    """The ``_letters`` of *text*, redacted, and of *source_uri*'s current text, when the first are less than half of
+    the second. A passage repeats the end of the one before it, which counts once here. No embedder is asked."""
+    given, held, before = _letters([scrub(text)]), 0, ""
+    rows = conn.execute(
+        "SELECT content FROM passages WHERE source_uri = ? AND source_type <> 'figure' ORDER BY chunk_index",
+        (source_uri,),
+    )
+    for (content,) in rows:
+        repeats = range(min(len(content), 2 * CHUNK_OVERLAP), 0, -1)
+        held += _letters([content[next((n for n in repeats if before.endswith(content[:n])), 0) :]])
+        before = content
     return (given, held) if 2 * given < held else None
 
 

@@ -183,7 +183,7 @@ What follows from the rule:
 | an unrelated text | that text alone. Give it its own name |
 | a page that now gives less than half of its text, often a login or consent form | the text stored before: nothing changes, and the answer says so. `allow_less_text` takes the short text |
 | a page that now gives another text, longer than that | the new text, a long consent form included. The answer's `words` helps to tell |
-| the text of an earlier revision | that text again, as a new revision; nothing is embedded |
+| the text of an earlier revision | that text again, as a new revision; nothing is embedded. A page's only when it has half of the text stored now |
 
 A text hidden by mistake is not lost: ingest it again under its own name, and it is found again, without being embedded.
 Two texts under two names are two documents, both current, so giving each version its own name still works.
