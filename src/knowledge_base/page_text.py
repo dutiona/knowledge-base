@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
@@ -23,6 +24,7 @@ PAGE_FILE_SUFFIX = ".pages.json"
 _PICTURE_TEXT_RE = re.compile(r"\*\*----- Start of picture text.*?End of picture text -----\*\*(?:<br>)?", re.DOTALL)
 _BROKEN_WORD_RE = re.compile(r"-\s*\n\s*")
 _WORD_RE = re.compile(r"[a-z]{2,}")
+_ROMAN_RE = re.compile(r"[ivxlcdm]+")
 _PARAGRAPH_BREAK_RE = re.compile(r"\n\s*\n")
 _DISPLAY_FORMULA_RE = re.compile(r"\$\$(.*?)\$\$", re.DOTALL)
 # With the pipes at both ends: the chunker keeps no other table whole.
@@ -34,6 +36,8 @@ _UNIT_LEAST_WORDS = 25
 _UNIT_LETTER_SHARE = 0.75
 _WINDOW_WORDS = 60
 _LOST_BELOW = 0.25
+#: As many pages as make a running line in ``chunking``: on two pages nothing tells a stamp from prose.
+_STAMP_PAGES = 3
 
 
 class PageFile(NamedTuple):
@@ -97,12 +101,43 @@ def _triples(words: list[str]) -> list[tuple[str, ...]]:
     return [tuple(words[i : i + 3]) for i in range(len(words) - 2)]
 
 
+def _prose(paragraph: str) -> list[str]:
+    """The words of *paragraph* when it is a stretch of prose: enough words, and few signs beside their letters."""
+    words = _words(paragraph)
+    letters = sum(map(len, words)) / max(1, len(re.sub(r"\s", "", paragraph)))
+    return words if len(words) >= _UNIT_LEAST_WORDS and letters > _UNIT_LETTER_SHARE else []
+
+
+def _edges(page: str) -> dict[int, tuple[str, ...]]:
+    """The first and the last two paragraphs of *page* that are prose, by their place: the words of each, but for its
+    Roman numerals."""
+    paragraphs = _PARAGRAPH_BREAK_RE.split(page)
+    held = [i for i, paragraph in enumerate(paragraphs) if paragraph.strip()]
+    prose = {i: _prose(paragraphs[i]) for i in {*held[:2], *held[-2:]}}
+    return {i: tuple(w for w in words if not _ROMAN_RE.fullmatch(w)) for i, words in prose.items() if words}
+
+
+def _stamps(pages: list[str]) -> frozenset[tuple[str, ...]]:
+    """Each publisher's stamp of *pages*: a licence or download line at the edge of three pages or more, and of half of
+    them, since a prompt that an appendix repeats stands on fewer. A reader leaves a stamp out as it does a running
+    head (#879). A page number or a date in figures may change in it: numbers are no words here."""
+    on = Counter(words for page in pages for words in {*_edges(_clean(page)).values()})
+    least = max(_STAMP_PAGES, len(pages) / 2)
+    return frozenset(words for words, held in on.items() if held >= least)
+
+
+def _without(stamps: frozenset[tuple[str, ...]], page: str) -> str:
+    """*page* without the *stamps* at its edge; the same words inside it are its own prose."""
+    page = _clean(page)
+    gone = {i for i, words in _edges(page).items() if words in stamps}
+    return "\n\n".join(p for i, p in enumerate(_PARAGRAPH_BREAK_RE.split(page)) if i not in gone)
+
+
 def _units(page: str) -> Iterator[list[tuple[str, ...]]]:
     """The word triples of each stretch of prose of *page*: a paragraph, or its windows when it is long."""
     for paragraph in _PARAGRAPH_BREAK_RE.split(page):
-        words = _words(paragraph)
-        letters = sum(map(len, words)) / max(1, len(re.sub(r"\s", "", paragraph)))
-        if len(words) < _UNIT_LEAST_WORDS or letters <= _UNIT_LETTER_SHARE:
+        words = _prose(paragraph)
+        if not words:
             continue
         if len(words) <= _WINDOW_WORDS:
             yield _triples(words)
@@ -147,6 +182,7 @@ def choose(
         )
     chosen = Chosen(file.reader, [], {}, [])
     out = list(pages)
+    stamps = _stamps([page for _number, page in pages])
     for number, supplied in sorted(file.pages.items()):
         parser_number, parser_page = pages[number - 1]
         converted = markdown_tables(supplied)
@@ -159,7 +195,9 @@ def choose(
             chosen.refused[number] = "table"
         elif is_damaged(converted):
             chosen.refused[number] = "damaged"
-        elif not (text := IMAGE_REF_RE.sub("", converted).strip()) or not keeps_prose(parser_page, converted):
+        elif not (text := IMAGE_REF_RE.sub("", converted).strip()) or not keeps_prose(
+            _without(stamps, parser_page), converted
+        ):
             chosen.refused[number] = "dropped text"  # a page without text drops all of it, and no passage could name it
         else:
             references = [match.group(0) for match in IMAGE_REF_RE.finditer(parser_page)]
