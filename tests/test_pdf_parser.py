@@ -339,7 +339,7 @@ def test_type_too_small_to_read_does_not_make_a_page_look_dropped(fake_parser, t
 
 
 def test_a_page_whose_own_text_cannot_be_read_stays_as_parsed(tmp_path, monkeypatch):
-    path, out = make_pdf(tmp_path / "scan.pdf", 2, "words " * 60), tmp_path / "pages.json"
+    path, out = make_pdf(tmp_path / "scan.pdf", 2, ("words " * 7 + "\n") * 6), tmp_path / "pages.json"
     monkeypatch.setattr(sys, "argv", ["parser", "markdown", str(path), "0", "2", "30", str(out)])
     monkeypatch.setattr(pdf_parser, "_markdown_pages", lambda *_: [(1, "## One"), (2, "## Two")])
     monkeypatch.setattr(pdf_parser.signal, "alarm", lambda _seconds: None)

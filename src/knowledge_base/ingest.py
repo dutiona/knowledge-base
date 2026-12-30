@@ -910,10 +910,10 @@ def ingest_file(
     ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character, with
     ``pages_uncertain`` when some passages name the pages of a longer text (#824). A PDF with a page file beside it also
     returns ``page_text``: the reader, the pages ``used``, those ``refused`` with the reason, and how many were
-    ``unneeded`` (``page_text.choose``). One with a page that breaks the parser's limits, or whose text
-    the parser drops, returns ``unparsed_pages``: each such page, and how many pieces of its text were left out. Raises ``PdfParseError`` or ``NotTextError`` when the
-    file cannot be read as its type, and ``PageTextError`` when its page file is refused or when ingesting it would undo
-    a repair made from one; nothing is then stored.
+    ``unneeded`` (``page_text.choose``). One with a page that breaks the parser's limits, or whose text the parser
+    drops, returns ``unparsed_pages``: each such page, and how many pieces of its text were left out. Raises
+    ``PdfParseError`` or ``NotTextError`` when the file cannot be read as its type, and ``PageTextError`` when its page
+    file is refused or when ingesting it would undo a repair made from one; nothing is then stored.
     """
     name = document_name(conn, path)  # first: a refused file is not read
     path = path.resolve()
