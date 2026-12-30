@@ -20,6 +20,7 @@ from knowledge_base.ingest import (
     ingest_directory,
     ingest_file,
     ingest_text,
+    less_than_stored,
     pdf_image_dir,
     reingest_file,
 )
@@ -1122,6 +1123,25 @@ def test_what_two_passages_repeat_counts_once(http_requests, kb_conn, words, tak
     assert ingest_url(kb_conn, url)["chunks_added"] == 2
     http_requests.handlers["example.com"] = _respond(html=_page_of(words, "granulas"))
     assert ("warning" not in ingest_url(kb_conn, url)) is taken
+
+
+_NUMBERED = [f"w{n:03}" for n in range(90)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A sentence of the page's own text. " * 100,
+        " ".join([*_NUMBERED[:20], f"https://x.test/{'a' * 790}", *_NUMBERED[20:]]),
+    ],
+    ids=["one that repeats itself", "one with a link that no passage cuts"],
+)
+def test_a_stored_text_is_weighed_as_it_is(kb_conn, stub_document_embedder, text):
+    """What a passage repeats of the one before is 200 characters, or more where the cut would have split a link."""
+    ingest_text(kb_conn, text, source_uri="https://example.com/post", source_type="web")
+    assert kb_conn.execute("SELECT count(*) FROM passages").fetchone()[0] > 1
+    letters = sum(map(str.isalnum, text))
+    assert less_than_stored(kb_conn, "https://example.com/post", "a") == (1, letters)
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
