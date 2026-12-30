@@ -16,8 +16,9 @@ dependencies = [
     "numpy>=1.26",
     "pillow>=10.0",
     "pymupdf>=1.27.1",
-    # 1.27.2.2+ drop ![](…) image refs from to_markdown(write_images), breaking
-    # vision figure extraction (#465); strategic unpin tracked in #466.
+    # The newer reader, 2.3, was tried on sixty papers and did not win (#534): answers lost from the first 5 (4, with
+    # 3 won), 155 damaged pages against 72, 1.4 times the time. The first releases after the bound lost the image
+    # references (#465); 2.3 has them again. Try a newer one by the same measure before moving the bound.
     "pymupdf4llm>=1.27.2,<1.27.2.2",
     # \p{Alphabetic}/\p{White_Space} port Rust's char classes exactly (#592); the floor is the release whose
     # Unicode tables the conformance run compared with memory-engine's.
