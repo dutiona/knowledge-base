@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import json
+import re
 import shutil
 import socket
 import sqlite3
@@ -1026,6 +1027,47 @@ def test_ingest_url_no_content(http_requests, tmp_path):
         "the page's text was not stored: no text was found in this page. "
         "A page that builds its text with a script needs browser rendering."
     )
+
+
+def _sections(count: int, lines: int) -> str:
+    """A page that holds each section in an article of its own, of which trafilatura reads the first (#869)."""
+    line = "<p>Part {} line {} says that the opening keeps what the structuring element can hold.</p>"
+    parts = (f"<div><article>{''.join(line.format(k, n) for n in range(lines))}</article></div>" for k in range(count))
+    return f"<html><body><main>{''.join(parts)}</main></body></html>"
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_page_stored_in_part_says_so(http_requests, kb_conn):
+    http_requests.handlers["example.com"] = _respond(html=_sections(5, 12))
+    result = ingest_url(kb_conn, "https://example.com/post")
+    said = re.fullmatch(
+        r"the text taken from this page has 180 words, and a plainer reading of the page finds about (\d+) words\. "
+        r"The others can be comments and lists around the text, or a part of the text that was not taken: "
+        r"compare the stored text with the page\. ingest_text stores a text that you pass in\.",
+        result["warning"],
+    )
+    assert said and 800 <= int(said[1]) <= 900  # how the library joins paragraphs is its own affair
+    stored = " ".join(r[0] for r in kb_conn.execute("SELECT content FROM chunks"))
+    assert result["chunks_added"] > 0 and "Part 0 line 11" in stored and "Part 1" not in stored
+
+    again = ingest_url(kb_conn, "https://example.com/post")
+    assert again["chunks_added"] == 0 and again["warning"] == result["warning"]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_failed_plainer_reading_stores_the_page_and_says_so(http_requests, kb_conn):
+    http_requests.handlers["example.com"] = _respond(html=_sections(5, 12))
+    with patch("knowledge_base.web.trafilatura.baseline", side_effect=RuntimeError("a broken page")):
+        result = ingest_url(kb_conn, "https://example.com/post")
+    assert result["chunks_added"] > 0 and "could not be checked" in result["warning"]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize(("sections", "lines"), [(1, 60), (2, 12), (5, 2)])
+def test_a_page_stored_whole_half_or_short_says_nothing(http_requests, kb_conn, sections, lines):
+    """All of it, just over half of it, and a fifth of a page of under 200 words."""
+    http_requests.handlers["example.com"] = _respond(html=_sections(sections, lines))
+    assert "warning" not in ingest_url(kb_conn, "https://example.com/post")
 
 
 # --- AST-aware code chunking ---

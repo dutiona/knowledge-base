@@ -65,6 +65,8 @@ _ALLOWED_URL_SCHEMES = {"http", "https"}
 _BROWSER_FALLBACK_MIN_CHARS = 200
 """Below this character count, trafilatura output is likely boilerplate/nav-only."""
 
+_PARTIAL_MIN_WORDS = 200  # on a shorter page, a line or two around the text make half of it
+
 _WEB_FIGURE_CHUNK_INDEX_START = 1_000_000
 """Chunk index offset for web figure chunks (avoids collision with text chunks)."""
 
@@ -1004,6 +1006,27 @@ def _fetch(client: httpx.Client, url: str) -> _Fetched:
 # ---------------------------------------------------------------------------
 
 
+def _partial_text_warning(html: str, text: str) -> str | None:
+    """Why *text*, taken from *html*, may be a part of the page, or None (#869).
+
+    trafilatura keeps one block of a page. Its plainer reading keeps every paragraph, comments and menus included: on 70
+    pages, three gave less than half of that, one a post cut after its first section, one an article above its readers'
+    comments. So the difference is told, and that reading is never stored.
+    """
+    try:
+        taken, found = len(text.split()), len(trafilatura.baseline(html)[1].split())
+    except Exception:  # it only adds a sentence: the page is stored all the same
+        logger.warning("The plainer reading of a page failed", exc_info=True)
+        return "whether the text taken from this page is all of it could not be checked: compare it with the page."
+    if found < _PARTIAL_MIN_WORDS or 2 * taken >= found:
+        return None
+    return (
+        f"the text taken from this page has {taken:,} words, and a plainer reading of the page finds about {found:,} "
+        "words. The others can be comments and lists around the text, or a part of the text that was not taken: "
+        "compare the stored text with the page. ingest_text stores a text that you pass in."
+    )
+
+
 def ingest_url(
     conn: sqlite3.Connection,
     url: str,
@@ -1020,7 +1043,8 @@ def ingest_url(
 
     Returns ``url``, ``source_uri``, ``source_type``, ``browser_rendered``, ``figures_extracted``, ``figures_failed``,
     ``chunks_added`` and ``chunks_skipped``, ``revision`` and ``chunks_superseded`` when the page has text, and
-    ``title`` when a chunk was added. Raises ValidationError for a URL
+    ``title`` when a chunk was added. A ``warning`` says that the page has no text, or that much less was stored than it
+    holds. Raises ValidationError for a URL
     that is refused or cannot be fetched.
     """
     try:
@@ -1047,7 +1071,7 @@ def ingest_url(
         html = fetched.body.decode(encoding, errors="replace")  # httpx's own .text rule
     except (LookupError, UnicodeError):  # no text encoding (base64, rot13), or one refusing "replace" (idna, undefined)
         html = fetched.body.decode("utf-8", errors="replace")
-    text = trafilatura.extract(html, include_links=False, include_tables=True) or ""
+    text, read_html = trafilatura.extract(html, include_links=False, include_tables=True) or "", html
     extracted_title = None
     metadata = trafilatura.extract_metadata(html)
     if metadata and metadata.title:
@@ -1079,7 +1103,7 @@ def ingest_url(
                         extracted_title = meta2.title
                     # Only use rendered content if it's actually better
                     if len(rendered_text.strip()) > len(text.strip()):
-                        text = rendered_text
+                        text, read_html = rendered_text, render_result["html"]
                         browser_rendered = True
 
                     # Capture rendered HTML for Phase 2 image extraction (#131).
@@ -1123,6 +1147,8 @@ def ingest_url(
                     tmpdir = render_result.get("tmpdir")
                     if tmpdir:
                         shutil.rmtree(tmpdir, ignore_errors=True)
+
+    partial = _partial_text_warning(read_html, text) if text.strip() else None  # before the text is stored
 
     # Extract inline images from HTML.
     # Phase 1: always parse static HTML.
@@ -1169,6 +1195,5 @@ def ingest_url(
         session_id=session_id,
         metadata={"title": extracted_title} if extracted_title else None,
     )
-    if not stored["chunks_added"]:
-        return {**_base_result, **stored}
-    return {**_base_result, **stored, "title": extracted_title}
+    answer = {**_base_result, **stored} | ({"warning": partial} if partial else {})
+    return answer | ({"title": extracted_title} if stored["chunks_added"] else {})
