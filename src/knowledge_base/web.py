@@ -1088,7 +1088,8 @@ def ingest_url(
     rendered_base_url: str = str(fetched.url)
 
     def refused() -> tuple[int, int] | None:
-        return None if allow_less_text or not text.strip() else less_than_stored(conn, source_uri, text)
+        # A page without any text never says that its article is gone, whatever is allowed.
+        return None if allow_less_text and text.strip() else less_than_stored(conn, source_uri, text)
 
     # Browser fallback: if trafilatura got insufficient content, try rendering
     if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS:
@@ -1157,7 +1158,7 @@ def ingest_url(
                         shutil.rmtree(tmpdir, ignore_errors=True)
 
     less = refused()
-    partial = _partial_text_warning(read_html, text) if text.strip() else None  # before the text is stored
+    partial = _partial_text_warning(read_html, text) if text.strip() and not less else None  # before the text is stored
 
     # Extract inline images from HTML.
     # Phase 1: always parse static HTML.

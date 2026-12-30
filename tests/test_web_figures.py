@@ -72,9 +72,9 @@ class _Page:
             "tmpdir": None,
         }
 
-    def ingest(self) -> dict:
+    def ingest(self, **options) -> dict:
         with fake_embedding_provider():
-            return ingest_url(self.conn, URL)
+            return ingest_url(self.conn, URL, **options)
 
     def figures(self) -> list[str]:
         rows = self.conn.execute("SELECT content FROM passages WHERE source_type = 'figure' ORDER BY chunk_index, id")
@@ -130,11 +130,22 @@ def test_a_page_whose_text_is_refused_keeps_its_figures(page):
     page.ingest()
 
     page.answers = {300: "consent logo", 500: "consent form", 600: "consent button"}
-    page.rendered |= {"html": f"<html><body><article>{ARTICLE}</article></body></html>"}
-    result = page.ingest()
+    for text, warning in ((ARTICLE, "nothing was changed"), ("", "The text stored from it earlier stays")):
+        page.rendered |= {"html": f"<html><body><article>{text}</article></body></html>"}
+        for allowed in (False, not text):  # no text at all is never let in
+            result = page.ingest(allow_less_text=allowed)
+            assert page.figures() == ["element", "inline", "screenshot"] and warning in result["warning"]
+            assert (result["figures_extracted"], result["figures_failed"]) == (0, 0)
+            assert bool(result["words"]) is bool(text)
 
-    assert page.figures() == ["element", "inline", "screenshot"] and "nothing was changed" in result["warning"]
-    assert (result["figures_extracted"], result["figures_failed"]) == (0, 0)
+
+def test_a_page_of_figures_alone_still_replaces_them(page):
+    page.text, page.images, page.answers = "", {"a.png": _png(300)}, {300: "first"}
+    page.render()
+    page.rendered |= {"html": "<html><body></body></html>"}
+    page.ingest()
+    page.answers = {300: "second"}
+    assert page.ingest()["figures_extracted"] == 1 and page.figures() == ["second"]
 
 
 @pytest.mark.parametrize("lost", ["vision", "capture"])
