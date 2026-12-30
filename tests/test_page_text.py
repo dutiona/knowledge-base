@@ -270,6 +270,18 @@ def test_the_words_of_a_stamp_inside_a_page_are_its_prose(kb_conn, tmp_path):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
+def test_the_words_of_a_block_of_symbols_make_no_stamp(kb_conn, tmp_path):
+    """On three pages they stand between signs, on the fourth they are a sentence, which the reader lost."""
+    symbols = " = 1 + 2 ∑∫ ".join(_LICENCE.split())
+    pages = [*_between("", "\n" + symbols)[:3], (4, f"f\ufffdx\ufffd\n\n{_LICENCE}\n")]
+    pdf = _pdf(tmp_path, {"4": "$f(x)$\n"})
+    with _parsed(pages):
+        result = ingest_file(kb_conn, pdf)
+
+    assert result["page_text"]["refused"] == {"4": "dropped text"}
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
 def test_two_pages_do_not_tell_a_stamp_from_prose(kb_conn, tmp_path):
     pdf = _pdf(tmp_path, {str(n): f"{_paragraph(f'page{chr(96 + n)}', 40)}\n\nThe set $f(x)$.\n" for n in (1, 2)})
     with _parsed(_between("", "\n" + _LICENCE)[:2]):

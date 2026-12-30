@@ -101,17 +101,20 @@ def _triples(words: list[str]) -> list[tuple[str, ...]]:
     return [tuple(words[i : i + 3]) for i in range(len(words) - 2)]
 
 
+def _prose(paragraph: str) -> list[str]:
+    """The words of *paragraph* when it is a stretch of prose: enough words, and few signs beside their letters."""
+    words = _words(paragraph)
+    letters = sum(map(len, words)) / max(1, len(re.sub(r"\s", "", paragraph)))
+    return words if len(words) >= _UNIT_LEAST_WORDS and letters > _UNIT_LETTER_SHARE else []
+
+
 def _edges(page: str) -> dict[int, tuple[str, ...]]:
-    """The first and the last two paragraphs of *page* that are long enough for prose, by their place: the words of
-    each, but for its Roman numerals."""
+    """The first and the last two paragraphs of *page* that are prose, by their place: the words of each, but for its
+    Roman numerals."""
     paragraphs = _PARAGRAPH_BREAK_RE.split(page)
     held = [i for i, paragraph in enumerate(paragraphs) if paragraph.strip()]
-    words = {i: _words(paragraphs[i]) for i in {*held[:2], *held[-2:]}}
-    return {
-        i: tuple(w for w in said if not _ROMAN_RE.fullmatch(w))
-        for i, said in words.items()
-        if len(said) >= _UNIT_LEAST_WORDS
-    }
+    prose = {i: _prose(paragraphs[i]) for i in {*held[:2], *held[-2:]}}
+    return {i: tuple(w for w in words if not _ROMAN_RE.fullmatch(w)) for i, words in prose.items() if words}
 
 
 def _stamps(pages: list[str]) -> frozenset[tuple[str, ...]]:
@@ -133,9 +136,8 @@ def _without(stamps: frozenset[tuple[str, ...]], page: str) -> str:
 def _units(page: str) -> Iterator[list[tuple[str, ...]]]:
     """The word triples of each stretch of prose of *page*: a paragraph, or its windows when it is long."""
     for paragraph in _PARAGRAPH_BREAK_RE.split(page):
-        words = _words(paragraph)
-        letters = sum(map(len, words)) / max(1, len(re.sub(r"\s", "", paragraph)))
-        if len(words) < _UNIT_LEAST_WORDS or letters <= _UNIT_LETTER_SHARE:
+        words = _prose(paragraph)
+        if not words:
             continue
         if len(words) <= _WINDOW_WORDS:
             yield _triples(words)
