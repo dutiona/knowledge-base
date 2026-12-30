@@ -167,7 +167,8 @@ its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
 }
 ```
 
-A page that gives no text keeps the text stored from it earlier, and `warning` says so.
+A page that gives no text keeps the text stored from it earlier, and `warning` says so. It also counts the broken
+characters of a page that names no character set, or a wrong one.
 
 A `warning` also says when the text taken from a page has fewer than half the words that a plainer reading of it finds, when
 that finds 200 or more. The others can be readers' comments and lists around the text, or a part of the text: the reader keeps one block of a page, and some

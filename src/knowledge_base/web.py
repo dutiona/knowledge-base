@@ -944,7 +944,8 @@ def _replace_figures(
 class _Fetched:
     body: bytearray
     url: httpx.URL
-    encoding: str
+    charset: str | None
+    """What the ``Content-Type`` header names, if anything."""
 
 
 #: The userinfo of an http(s) URL inside a message, up to the authority's last "@".
@@ -992,13 +993,50 @@ def _fetch(client: httpx.Client, url: str) -> _Fetched:
                         body += chunk
                         deadline_left()
                     deadline_left()
-                    return _Fetched(body, response.url, response.encoding or "utf-8")
+                    return _Fetched(body, response.url, response.charset_encoding)
                 finally:
                     response.close()
     except DeadlineExceeded:
         raise ValidationError(
             f"Failed to fetch {shown}: not done within the {limits.deadline} s deadline ({FETCH_DEADLINE_VAR})"
         ) from None
+
+
+def _broken_text_warning(text: str) -> str | None:
+    """That *text* was read in another character set than it is written in, or None (#882)."""
+    if not (broken := text.count("\ufffd")):
+        return None
+    return (
+        f"the text taken from this page holds {broken:,} broken characters (\ufffd): the page names no character set, "
+        "or a wrong one. Words that hold one are not found by a search. ingest_text stores a text that you pass in."
+    )
+
+
+_META_CHARSET = re.compile(rb"<meta[^>]*?charset\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
+_META_WITHIN = 4096  # a page names its character set before its text; browsers look at 1,024 bytes
+
+
+def _codec(name: str) -> str | None:
+    """The codec for a page said to be in *name*, or None. As in browsers, Latin-1 and ASCII are read as windows-1252,
+    in which most pages that say so are written."""
+    try:
+        codec = codecs.lookup(name).name
+        b"a".decode(codec, errors="replace")  # base64 and rot13 are of no text, idna and undefined refuse this
+    except (LookupError, UnicodeError):
+        return None
+    if codec == "punycode":  # a hostname codec that decodes a run of digits in quadratic time, after the deadline
+        return None
+    return "cp1252" if codec in ("iso8859-1", "ascii") else codec
+
+
+def _decoded(page: _Fetched) -> str:
+    """The HTML of *page*, by the character set of its header, else the one it names itself, else UTF-8 (#882)."""
+    charset = _codec(page.charset) if page.charset else None
+    if charset is None and (named := _META_CHARSET.search(page.body[:_META_WITHIN])):
+        charset = _codec(named[1].decode("ascii", errors="replace"))
+        if charset and charset.startswith(("utf-16", "utf-32")):  # then its own tag could not have been read
+            charset = None
+    return page.body.decode(charset or "utf-8", errors="replace")
 
 
 # ---------------------------------------------------------------------------
@@ -1065,12 +1103,7 @@ def ingest_url(
     except (httpx.HTTPError, httpx.InvalidURL) as e:  # InvalidURL (a bad port, a control character) is no HTTPError
         raise ValidationError(f"Failed to fetch {source_uri}: {_USERINFO.sub(r'\1', str(e))}") from e
 
-    # punycode is a hostname codec that decodes a run of digits in quadratic time, after the fetch's deadline
-    encoding = "utf-8" if codecs.lookup(fetched.encoding).name == "punycode" else fetched.encoding
-    try:
-        html = fetched.body.decode(encoding, errors="replace")  # httpx's own .text rule
-    except (LookupError, UnicodeError):  # no text encoding (base64, rot13), or one refusing "replace" (idna, undefined)
-        html = fetched.body.decode("utf-8", errors="replace")
+    html = _decoded(fetched)
     text, read_html = trafilatura.extract(html, include_links=False, include_tables=True) or "", html
     extracted_title = None
     metadata = trafilatura.extract_metadata(html)
@@ -1148,7 +1181,9 @@ def ingest_url(
                     if tmpdir:
                         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    partial = _partial_text_warning(read_html, text) if text.strip() else None  # before the text is stored
+    # Before the text is stored.
+    said = [_broken_text_warning(text), _partial_text_warning(read_html, text)] if text.strip() else []
+    warning = " ".join(filter(None, said))
 
     # Extract inline images from HTML.
     # Phase 1: always parse static HTML.
@@ -1195,5 +1230,5 @@ def ingest_url(
         session_id=session_id,
         metadata={"title": extracted_title} if extracted_title else None,
     )
-    answer = {**_base_result, **stored} | ({"warning": partial} if partial else {})
+    answer = {**_base_result, **stored} | ({"warning": warning} if warning else {})
     return answer | ({"title": extracted_title} if stored["chunks_added"] else {})
