@@ -173,10 +173,10 @@ def _faults(raw: dict) -> list[str]:
         faults.append("a question of a named set is a scored one")
     if raw["category"] == "unanswerable" and judgments:
         faults.append("an unanswerable question takes no judgment")
-    if raw["category"] == "same_subject":
-        full = [(judgment.get("part", 1), judgment["doc"]) for judgment in judgments if judgment["relevance"] == 2]
-        if len({part for part, _doc in full}) < 2 or len({doc for _part, doc in full}) < 2:
-            faults.append("same_subject needs two parts answered by two documents")
+    # Not "a full answer in each": after a re-ingest a part may have lost its own, and a missed question is kept.
+    two = raw["parts"] > 1 and len({judgment["doc"] for judgment in judgments}) > 1
+    if raw["category"] == "same_subject" and not two:
+        faults.append("same_subject needs two parts and judged passages of two documents")
     return faults
 
 

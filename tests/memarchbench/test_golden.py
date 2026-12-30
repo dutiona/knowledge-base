@@ -149,6 +149,16 @@ def test_same_subject_is_judged_whatever_the_order_of_its_judgments(tmp_path):
         assert question.parts == 2
 
 
+def test_same_subject_is_kept_when_a_new_cut_loses_the_answer_to_one_part(tmp_path):
+    """A carry grades again what a re-ingest changed: the lower grades may leave a part, or a paper, without a full
+    answer. That is a missed question, which the set keeps, and no reason to refuse every grade of the day."""
+    lost = {"doc": "agent-memory/b.pdf", "content_hash": "f" * 16, "relevance": 0, "part": 2}
+    for judgments in ([{**FULL, "part": 1}, lost], [{**FULL, "part": 1}, lost, {**FULL, "part": 2}]):
+        line = _line(category="same_subject", parts=2, judgments=judgments)
+        (question,) = golden.load_questions(_write(tmp_path, line))
+        assert len(question.judgments) == len(judgments)
+
+
 def test_every_broken_rule_is_listed_at_once(tmp_path):
     path = _write(tmp_path, _line(schema=2), _line(), _line(id="q0002", source="query_log"))
     with pytest.raises(ValueError) as refused:
