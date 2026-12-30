@@ -665,6 +665,9 @@ def _file_chunks(
 
     # A cut can start a chunk mid-word, which a rule reads as a boundary: every stored chunk is a fixpoint (#592).
     items = [(i, (clean := scrub(t)), h if clean == t else _content_hash(clean), m) for i, t, h, m in items]
+    if not _letters(text for _index, text, _hash, _metadata in items):
+        # Marks alone, such as the "# ." that Tesseract reads in a scan without letters, answer no search (#856).
+        items = [item for item in items if _IMAGE_REF_RE.search(item[1])]
     return _name_pages(items, notes), effective_strategy, notes
 
 
@@ -879,6 +882,15 @@ def stored_letters(conn: sqlite3.Connection, source_uri: str) -> int:
     return _letters(row["content"] for row in conn.execute(held, (source_uri,)))
 
 
+def _no_text_warning(images: bool, source_type: str, stays: bool = False) -> str:
+    return (
+        f"{'only its images were stored' if images else 'nothing was stored'}: no text was found in this file."
+        f"{' A PDF without text is usually a scan, pictures of its pages.' if source_type == 'pdf' else ''}"
+        f"{' The text stored from it earlier stays.' if stays else ''}"
+        " Running this again on the same file gives the same answer."
+    )
+
+
 def ingest_file(
     conn: sqlite3.Connection,
     path: Path,
@@ -931,12 +943,7 @@ def ingest_file(
     if lost_images:
         result["warning"] = lost_images
     elif textless:
-        result["warning"] = (
-            f"{'only its images were stored' if items else 'nothing was stored'}: no text was found in this file."
-            f"{' A PDF without text is usually a scan, pictures of its pages.' if source_type == 'pdf' else ''}"
-            f"{' The text stored from it earlier stays.' if stays else ''}"
-            " Running this again on the same file gives the same answer."
-        )
+        result["warning"] = _no_text_warning(bool(items), source_type, stays)
 
     if stored.added == 0 and stored.skipped > 0:
         from .papers import compute_file_hash
@@ -1135,6 +1142,8 @@ def reingest_file(
             result = {"file": source_uri, "chunks_deleted": deleted, "chunks_added": added}
             if lost_images := keep_images():
                 result["warning"] = lost_images
+            elif not _letters(texts):
+                result["warning"] = _no_text_warning(True, source_type)
     if source_type == "pdf":
         result |= _damage(texts) | _uncertain_pages(items)
     result |= notes.answer()
