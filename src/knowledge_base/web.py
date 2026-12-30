@@ -1004,12 +1004,13 @@ def _fetch(client: httpx.Client, url: str) -> _Fetched:
 
 
 def _broken_text_warning(text: str) -> str | None:
-    """That *text* was read in another character set than it is written in, or None (#882)."""
+    """That *text* holds characters that were not read, or None (#882)."""
     if not (broken := text.count("\ufffd")):
         return None
     return (
-        f"the text taken from this page holds {broken:,} broken characters (\ufffd): the page names no character set, "
-        "or a wrong one. Words that hold one are not found by a search. ingest_text stores a text that you pass in."
+        f"the text taken from this page holds {broken:,} broken characters (\ufffd), most often because the page names "
+        "no character set, or a wrong one. Words that hold one are not found by a search. ingest_text stores a text "
+        "that you pass in."
     )
 
 
@@ -1031,13 +1032,16 @@ def _codec(name: str) -> str | None:
 
 
 def _decoded(page: _Fetched) -> str:
-    """The HTML of *page*, by the character set of its header, else the one it names itself, else UTF-8 (#882)."""
-    charset = _codec(page.charset) if page.charset else None
-    if charset is None and (named := _META_CHARSET.search(page.body[:_META_WITHIN])):
-        charset = _codec(named[1].decode("ascii", errors="replace"))
-        if charset and charset.startswith(("utf-16", "utf-32")):  # then its own tag could not have been read
-            charset = None
-    return page.body.decode(charset or "utf-8", errors="replace")
+    """The HTML of *page*: in the character set of its header, else in UTF-8 when all of it is, else in the one that the
+    page names itself (#882). A page saved again as UTF-8 often keeps its old tag, or keeps it in a comment."""
+    if page.charset and (codec := _codec(page.charset)):
+        return page.body.decode(codec, errors="replace")
+    try:
+        return page.body.decode("utf-8")
+    except UnicodeDecodeError:
+        named = (_codec(name.decode("ascii", "replace")) for name in _META_CHARSET.findall(page.body[:_META_WITHIN]))
+        codec = next((c for c in named if c and not c.startswith(("utf-16", "utf-32"))), "utf-8")
+        return page.body.decode(codec, errors="replace")
 
 
 # ---------------------------------------------------------------------------

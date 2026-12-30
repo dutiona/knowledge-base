@@ -345,6 +345,9 @@ def _stored(conn) -> str:
         ("text/html; charset=utf-16", "", "utf-16"),
         ("text/html", '<meta charset="utf-16">', "utf-8"),
         ("text/html", '<meta charset="no-such-charset">', "utf-8"),
+        ("text/html", '<meta charset="windows-1252">', "utf-8"),
+        ("text/html", '<meta charset="no-such-charset"><meta charset="windows-1252">', "cp1252"),
+        ("text/html", '<meta charset="utf-16"><meta charset="windows-1252">', "cp1252"),
         ("text/html", "", "utf-8"),
     ],
     ids=[
@@ -356,6 +359,9 @@ def _stored(conn) -> str:
         "utf-16 by the header",
         "a meta that cannot be",
         "a meta that names nothing",
+        "a meta left from before",
+        "the first meta that names something",
+        "the first meta that can be",
         "nothing",
     ],
 )
@@ -374,8 +380,9 @@ def test_a_page_with_broken_characters_says_so(kb_conn, http_requests):
 
     broken = "\ufffd"
     assert re.fullmatch(
-        r"the text taken from this page holds [\d,]+ broken characters \(�\): the page names no character set, or a "
-        r"wrong one\. Words that hold one are not found by a search\. ingest_text stores a text that you pass in\.",
+        r"the text taken from this page holds [\d,]+ broken characters \(�\), most often because the page names no "
+        r"character set, or a wrong one\. Words that hold one are not found by a search\. ingest_text stores a text "
+        r"that you pass in\.",
         result["warning"],
     )
     assert result["chunks_added"] >= 1 and broken in _stored(kb_conn)
