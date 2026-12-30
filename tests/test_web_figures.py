@@ -121,6 +121,22 @@ def test_every_figure_stays_when_vision_is_down(page):
     assert (result["figures_extracted"], result["figures_failed"]) == (0, 3)
 
 
+def test_a_page_whose_text_is_refused_keeps_its_figures(page):
+    """A consent form's screenshot, images and elements are no figures of the article (#881)."""
+    page.images = {"a.png": _png(300)}
+    page.answers = {300: "inline", 500: "screenshot", 600: "element"}
+    page.render(screenshot=500, elements=(600,))
+    page.rendered |= {"html": f"<html><body><article>{ARTICLE * 5}</article></body></html>"}
+    page.ingest()
+
+    page.answers = {300: "consent logo", 500: "consent form", 600: "consent button"}
+    page.rendered |= {"html": f"<html><body><article>{ARTICLE}</article></body></html>"}
+    result = page.ingest()
+
+    assert page.figures() == ["element", "inline", "screenshot"] and "nothing was changed" in result["warning"]
+    assert (result["figures_extracted"], result["figures_failed"]) == (0, 0)
+
+
 @pytest.mark.parametrize("lost", ["vision", "capture"])
 def test_an_element_that_fails_keeps_its_figure(page, lost):
     """Whether its description or its screenshot failed (#702)."""

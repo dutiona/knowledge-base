@@ -183,7 +183,7 @@ def cmd_ingest_url(args: argparse.Namespace) -> None:
     from .web import ingest_url
 
     conn = _get_conn(args.db)
-    result = ingest_url(conn, args.url, session_id=args.session_id)
+    result = ingest_url(conn, args.url, session_id=args.session_id, allow_less_text=args.allow_less_text)
     _print(result, quiet=args.quiet)
 
 
@@ -464,6 +464,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_url = sub.add_parser("ingest-url", help="Ingest a web page by URL.")
     p_url.add_argument("url", help="URL to fetch and ingest.")
     p_url.add_argument("--session-id", dest="session_id", default=None)
+    p_url.add_argument(
+        "--allow-less-text",
+        action="store_true",
+        help="Take the page's text even when it is less than half of the stored one; without this, nothing changes.",
+    )
 
     # -- remove ---------------------------------------------------------------
     p_remove = sub.add_parser(

@@ -361,6 +361,21 @@ def test_reingest_exits_non_zero_when_a_job_it_waited_for_failed(tmp_path, capsy
 # ---------------------------------------------------------------------------
 
 
+def test_ingest_url_takes_a_shorter_page_with_its_option_only(tmp_path, http_requests, fake_dns, public_net, capsys):
+    """#881, as ``reingest`` does for a file."""
+    fake_dns["example.com"] = ["203.0.113.10"]
+    db, _doc = _store(tmp_path)
+    answers = []
+    with fake_embedding_provider():
+        for lines, *option in ((40,), (3,), (3, "--allow-less-text")):
+            html = "".join(f"<p>The opening of step {n} keeps the large grains.</p>" for n in range(lines))
+            html = f"<html><body><article>{html}</article></body></html>"
+            http_requests.handlers["example.com"] = lambda _r, html=html: httpx.Response(200, html=html)
+            main(["--db", str(db), "ingest-url", "https://example.com/post", *option])
+            answers.append(json.loads(capsys.readouterr().out))
+    assert ["warning" in answer for answer in answers] == [False, True, False]
+
+
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_cmd_ingest_url(tmp_path, http_requests, fake_dns, public_net):
     fake_dns["example.com"] = ["203.0.113.10"]
@@ -368,7 +383,7 @@ def test_cmd_ingest_url(tmp_path, http_requests, fake_dns, public_net):
     conn, db_path = _setup(tmp_path)
     conn.close()
 
-    args = _make_args(tmp_path, url="https://example.com/paper", session_id=None)
+    args = _make_args(tmp_path, url="https://example.com/paper", session_id=None, allow_less_text=False)
     cmd_ingest_url(args)
 
     conn = get_connection(db_path)

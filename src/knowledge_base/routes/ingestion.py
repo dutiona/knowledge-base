@@ -141,26 +141,30 @@ def ingest_text(name: str, content: str) -> str:
 
 
 @tool(mcp)
-def ingest_url(url: str, session_id: str | None = None) -> str:
+def ingest_url(url: str, session_id: str | None = None, allow_less_text: bool = False) -> str:
     """Ingest a web page by URL. Fetches the page, extracts main content, and indexes it.
 
     Ingest deletes no text. Text identical to the page's current revision is skipped. Any other text at
     the same URL becomes the page's current revision: searches then return only that one, and the
-    earlier ones come back with include_superseded=true. So a page that now answers with a login or
-    consent form takes the place of the good text until it is ingested again. A failed ingest stored no
-    text and leaves the current revision in place.
+    earlier ones come back with include_superseded=true. But a page that now gives less than half of the
+    text stored from it changes nothing, and ``warning`` says so: it is often a login or consent form. A
+    failed ingest stored no text and leaves the current revision in place.
 
-    The answer's ``revision`` is the page's current one, and ``chunks_superseded`` how many passages of
-    the one before it no longer has. Token-shaped secrets and URL passwords are stored as
-    ``[REDACTED:<rule>]``, and the page under its URL without its userinfo.
+    The answer's ``words`` counts the text taken from the page: a few dozen where an article was expected
+    are a login or consent form, or a notice. ``revision`` is the page's current one, and
+    ``chunks_superseded`` how many passages of the one before it no longer has. Token-shaped secrets
+    and URL passwords are stored as ``[REDACTED:<rule>]``, and the page under its URL without its
+    userinfo.
 
     Args:
         url: The URL to fetch and ingest.
         session_id: Optional session ID for co-occurrence tracking.
+        allow_less_text: Take the page's text even when it is less than half of the stored one. Only
+            after reading the page: it really became short.
     """
     conn = _get_conn()
     try:
-        return json.dumps(_ingest_url(conn, url, session_id=session_id))
+        return json.dumps(_ingest_url(conn, url, session_id=session_id, allow_less_text=allow_less_text))
     except httpx.HTTPError as e:  # ingest_url reports every page-fetch failure as ValidationError: this is the embedder
         kind, retryable = embedder_failure(e)
         raise ToolError(f"{kind}; the page's text was not stored" + (", retry later" if retryable else "")) from e
