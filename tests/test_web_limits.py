@@ -399,10 +399,15 @@ def test_a_character_set_named_after_the_first_bytes_is_not_looked_for(kb_conn, 
     "head",
     [
         '<!-- <meta charset="shift_jis"> -->',
-        "<script>s = '<meta charset=\"shift_jis\">'</script>",
-        "<metadata charset=koi8-r>",
+        "<script>s = '<meta charset=\"shift_jis\">'</script >",
+        '<style>/* <meta charset="shift_jis"> */</style>',
+        "<metadata charset=shift_jis>",
+        "<meta-data charset=shift_jis>",
+        '<meta name="description" content="Example charset=shift_jis">',
+        '<me<!-- x -->ta charset="shift_jis">',
+        "<meta charset='a\0b'>",
     ],
-    ids=["a comment", "a script", "another tag"],
+    ids=["comment", "script", "style", "metadata", "meta-data", "description", "in two pieces", "a NUL"],
 )
 def test_a_tag_that_is_none_names_no_character_set(kb_conn, http_requests, head):
     page = _french(head + '<meta charset="windows-1252">').encode("cp1252")
@@ -515,6 +520,15 @@ def test_a_text_file_keeps_the_limits_and_the_guard_of_a_page(kb_conn, http_requ
     _serve(http_requests, {"/start": _page(_README.encode(), kind)})
     with pytest.raises(ValidationError, match="over the 100-byte cap"):
         ingest_url(kb_conn, _URL)
+
+
+@pytest.mark.parametrize("start", ["<!--", "<script>"])
+def test_a_tag_in_what_the_first_bytes_do_not_close_names_none(kb_conn, http_requests, start):
+    end = {"<!--": "-->", "<script>": "</script>"}[start]
+    page = _french(f'{start}<meta charset="shift_jis">{" " * 5000}{end}').encode("cp1252")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/html"})})
+    result = ingest_url(kb_conn, _URL)
+    assert "broken characters" in result["warning"] and "Le mod\ufffdle" in _stored(kb_conn)
 
 
 @pytest.mark.parametrize("url", ["https://page.example.test:abc/", "https://page.example.test/\x00", "http://[::1/"])
