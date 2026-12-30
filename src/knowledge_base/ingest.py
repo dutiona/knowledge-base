@@ -882,6 +882,14 @@ def stored_letters(conn: sqlite3.Connection, source_uri: str) -> int:
     return _letters(row["content"] for row in conn.execute(held, (source_uri,)))
 
 
+def less_than_stored(conn: sqlite3.Connection, source_uri: str, text: str) -> tuple[int, int] | None:
+    """The ``_letters`` that *text* and *source_uri*'s current revision hold, when *text* has less than half of them.
+
+    *text* is counted as :func:`ingest_text` would store it, redacted and cut, since the cut repeats some of it."""
+    given, held = _letters(set(_text_chunks(conn, scrub(text)))), stored_letters(conn, source_uri)
+    return (given, held) if 2 * given < held else None
+
+
 def _no_text_warning(images: bool, source_type: str, stays: bool = False) -> str:
     return (
         f"{'only its images were stored' if images else 'nothing was stored'}: no text was found in this file."

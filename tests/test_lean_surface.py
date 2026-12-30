@@ -439,7 +439,7 @@ def test_no_http_tool_deletes(
 
     monkeypatch.setenv("KNOWLEDGE_BASE_VISION", "off")
     monkeypatch.setenv("KNOWLEDGE_BASE_BROWSER", "off")
-    _serve("an edited page about quokkas, now with other words entirely")
+    _serve("an edited page about quokkas, now with other words entirely " * 30)
 
     async def _run():
         async with Client(server.network) as client:
