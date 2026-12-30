@@ -1311,11 +1311,11 @@ def test_map_reduce_logs_failed_chunk(tmp_path, caplog):
     ):
         _extract_map_reduce(conn, p, chunks)
 
-    chunk_logs = [m for m in caplog.messages if "Chunk" in m and "/" in m]
-    assert "FAILED" in chunk_logs[0]
-    # Subsequent chunks should have entity counts, not FAILED
-    if len(chunk_logs) > 1:
-        assert "methods=" in chunk_logs[1]
+    # By the chunk's own number: ended calls are logged in no promised order (`as_completed`).
+    chunk_logs = {m.split("/")[0]: m for m in caplog.messages if m.startswith("Chunk")}
+    assert len(chunk_logs) == len(chunks) > 1
+    assert "FAILED" in chunk_logs.pop("Chunk   1")
+    assert all("methods=" in m and "FAILED" not in m for m in chunk_logs.values())
 
 
 @pytest.mark.usefixtures("stub_document_embedder")

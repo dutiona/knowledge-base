@@ -72,9 +72,10 @@ def test_a_full_answer_may_say_where_it_lies_and_a_passage_may_answer_two_parts(
     assert [(judgment.part, judgment.span) for judgment in question.judgments] == [(1, (12, 240)), (2, None)]
 
 
-def test_the_papers_on_memory_management_can_be_judged(tmp_path):
-    """The folder came with #760, after the list of public folders: a passage of it could not be graded."""
-    doc = "memory-management/a.pdf"
+@pytest.mark.parametrize("folder", ["memory-management", "distributed-systems"])
+def test_the_papers_of_a_later_folder_can_be_judged(tmp_path, folder):
+    """They came with #760 and #566, after the list of public folders: a passage of theirs could not be graded."""
+    doc = f"{folder}/a.pdf"
     (question,) = golden.load_questions(
         _write(tmp_path, _line(judgments=[{"doc": doc, "content_hash": HASH, "relevance": 2}]))
     )
@@ -146,6 +147,16 @@ def test_same_subject_is_judged_whatever_the_order_of_its_judgments(tmp_path):
     for order in (judgments, [judgments[0], judgments[2], judgments[1]]):
         (question,) = golden.load_questions(_write(tmp_path, _line(category="same_subject", parts=2, judgments=order)))
         assert question.parts == 2
+
+
+def test_same_subject_is_kept_when_a_new_cut_loses_the_answer_to_one_part(tmp_path):
+    """A carry grades again what a re-ingest changed: the lower grades may leave a part, or a paper, without a full
+    answer. That is a missed question, which the set keeps, and no reason to refuse every grade of the day."""
+    lost = {"doc": "agent-memory/b.pdf", "content_hash": "f" * 16, "relevance": 0, "part": 2}
+    for judgments in ([{**FULL, "part": 1}, lost], [{**FULL, "part": 1}, lost, {**FULL, "part": 2}]):
+        line = _line(category="same_subject", parts=2, judgments=judgments)
+        (question,) = golden.load_questions(_write(tmp_path, line))
+        assert len(question.judgments) == len(judgments)
 
 
 def test_every_broken_rule_is_listed_at_once(tmp_path):
