@@ -197,8 +197,16 @@ def _reading(tmp_path):
         ("", f"\n{_LICENCE} page # of 4, posted 2026-12-0#"),
         ("Running head\n\n" + _LICENCE + "\n\n", ""),
         ("", f"\n{_LICENCE} page ~ of iv"),
+        ("", f"\n{_paragraph('licence', 24)} CC"),
     ],
-    ids=["first", "last", "last, with a number that changes", "under a running head", "last, with a Roman number"],
+    ids=[
+        "first",
+        "last",
+        "last, with a number that changes",
+        "under a running head",
+        "last, with a Roman number",
+        "of 25 words, one of Roman letters",
+    ],
 )
 def test_a_stamp_on_every_page_is_no_lost_prose(kb_conn, tmp_path, before, after):
     """#879: a preprint server's licence line, which a reader leaves out as it does a running head."""

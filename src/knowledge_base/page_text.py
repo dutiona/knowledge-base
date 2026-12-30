@@ -102,10 +102,16 @@ def _triples(words: list[str]) -> list[tuple[str, ...]]:
 
 
 def _edges(page: str) -> dict[int, tuple[str, ...]]:
-    """The first and the last two paragraphs of *page*, by their place: the words of each, without a Roman numeral."""
+    """The first and the last two paragraphs of *page* that are long enough for prose, by their place: the words of
+    each, but for its Roman numerals."""
     paragraphs = _PARAGRAPH_BREAK_RE.split(page)
     held = [i for i, paragraph in enumerate(paragraphs) if paragraph.strip()]
-    return {i: tuple(w for w in _words(paragraphs[i]) if not _ROMAN_RE.fullmatch(w)) for i in {*held[:2], *held[-2:]}}
+    words = {i: _words(paragraphs[i]) for i in {*held[:2], *held[-2:]}}
+    return {
+        i: tuple(w for w in said if not _ROMAN_RE.fullmatch(w))
+        for i, said in words.items()
+        if len(said) >= _UNIT_LEAST_WORDS
+    }
 
 
 def _stamps(pages: list[str]) -> frozenset[tuple[str, ...]]:
@@ -114,7 +120,7 @@ def _stamps(pages: list[str]) -> frozenset[tuple[str, ...]]:
     head (#879). A page number or a date in figures may change in it: numbers are no words here."""
     on = Counter(words for page in pages for words in {*_edges(_clean(page)).values()})
     least = max(_STAMP_PAGES, len(pages) / 2)
-    return frozenset(words for words, held in on.items() if held >= least and len(words) >= _UNIT_LEAST_WORDS)
+    return frozenset(words for words, held in on.items() if held >= least)
 
 
 def _without(stamps: frozenset[tuple[str, ...]], page: str) -> str:
