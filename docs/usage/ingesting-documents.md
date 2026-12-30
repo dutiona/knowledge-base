@@ -20,6 +20,8 @@ A page that breaks a limit alone, such as one with a figure of many thousand dra
 { "file": "/home/user/papers/heat-map.pdf", "chunks_added": 60, "unparsed_pages": { "6": { "text_left_out": 12100 } } }
 ```
 
+A page whose own text the parser drops gives its flat text too, with its figures, and is named the same way: one for which the parser gives less than a tenth of the letters and digits in the page's text layer, when that has 200 or more. Type under 2 points does not count, nor does the address of a link or an image. A scan with a publisher's stamp is like that: the recognised text is hidden under the picture, and the parser gives the visible stamp alone. A document may have any number of such pages.
+
 **A number that a search does not find may then still be in the paper:** open the PDF at that page. A [page file](#a-page-file) that gives the page's text is used by its own rules, and the page is then not named.
 
 A PDF fails alone when more than 3 of its pages break a limit, when none of its pages can be parsed, when the slices that broke a limit have cost more than 40 minutes, or when the parser cannot read it: nothing of it is stored, the error names the file and, for a limit, the page or the first page of the slice that broke it, with the pages given up before, and an earlier ingest of it stays as it was. In a directory the next file is ingested; the failed file is listed with its `error` in `details` and counted in `files_failed`, and `knowledge-base-ingest` exits non-zero.

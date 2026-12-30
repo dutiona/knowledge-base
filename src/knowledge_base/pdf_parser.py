@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
+from .chunking import IMAGE_REF_RE
 from .exceptions import PdfParseError
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,8 @@ LEAST_TIME_S = 30.0  # half of a slow slice gets half its time, never less than 
 MOST_UNPARSED_PAGES = 3
 MOST_LOST_S = 4 * TIME_LIMIT_S  # in killed slices: pages far apart cost a full descent of halves each
 LEAST_TYPE_PT = 2.0  # smaller type is not read on paper: the cells of a heat map, say
+LEAST_OWN_LETTERS = 200  # letters and digits in a page's own text, to tell that the parser dropped it
+LEAST_SHARE_PARSED = 0.1  # of those letters; a page of formulas gives 0.11 (#866)
 
 _POLL_S = 0.05
 _EXIT_GRACE_S = 5
@@ -52,13 +56,16 @@ def parse_pdf(
 
     A slice over a limit is parsed again in two halves, down to one page; a page that breaks a limit alone gives its
     flat text instead, and *unparsed* takes its number and how many pieces of that text were left out as too small to
-    read (#818). When pymupdf4llm is missing or refuses the document, every page is its flat text, numbered ``None``.
+    read (#818). So does a page of whose own text the parser gives next to nothing, such as a scan with a visible stamp
+    over its hidden text (#866). When pymupdf4llm is missing or refuses the document, every page is its flat text,
+    numbered ``None``.
     Raises :class:`PdfParseError`, naming the file, when the parser fails, when no page can be parsed or more than
     ``MOST_UNPARSED_PAGES`` cannot, and when the killed slices have cost more than ``MOST_LOST_S``.
     """
     earlier = _files(image_dir)
     pages: list[tuple[int | None, str]] = []
     given_up: dict[int, int] = {}
+    dropped: dict[int, int] = {}
     lost = 0.0
     # A stack of (first page, page count, time limit), the next slice last.
     mode, slices = "markdown", [(0, PAGES_PER_CHILD, float(TIME_LIMIT_S))]
@@ -92,13 +99,15 @@ def parse_pdf(
             logger.warning("pymupdf4llm failed (%s), falling back to flat extraction", part["refusal"])
             _remove_new_files(image_dir, earlier)  # flat text refers to no figure
             given_up.clear()  # nothing is left out of the flat text of a whole document
+            dropped.clear()
             pages, mode, slices = [], "flat", [(0, PAGES_PER_CHILD, float(TIME_LIMIT_S))]
             continue
         pages += [(number, text) for number, text in part["pages"]]
+        dropped |= {int(number): left_out for number, left_out in part.get("dropped", {}).items()}
         if not slices and first + count < part["page_count"]:
             slices.append((first + count, PAGES_PER_CHILD, float(TIME_LIMIT_S)))
     if unparsed is not None:
-        unparsed.update(given_up)
+        unparsed.update(sorted((given_up | dropped).items()))
     return pages
 
 
@@ -220,6 +229,23 @@ def _markdown_pages(path: str, wanted: range, image_dir: str | None) -> list[tup
     return pages
 
 
+def _put_back(page: Any, parsed: str) -> tuple[str, int] | None:
+    """The ``_readable`` text of *page* with the images of its *parsed* text, when that gives next to none of it."""
+
+    def letters(text: str) -> int:
+        return sum(map(str.isalnum, text))
+
+    # The address of a link or an image is no text; a DOI can hold parentheses of its own.
+    given = letters(re.sub(r"\]\((?:[^()]|\([^()]*\))*\)", "]", parsed))
+    if given >= LEAST_SHARE_PARSED * letters(page.get_text()):
+        return None
+    text, left_out = _readable(page)
+    own = letters(text)  # without the type that nobody reads: the parser may leave out the cells of a heat map
+    if own < LEAST_OWN_LETTERS or given >= LEAST_SHARE_PARSED * own:
+        return None
+    return "\n\n".join([text, *(match.group(0) for match in IMAGE_REF_RE.finditer(parsed))]), left_out
+
+
 def _readable(page: Any) -> tuple[str, int]:
     """The text of *page* set in type of ``LEAST_TYPE_PT`` or more, and how many pieces of text are smaller."""
     import fitz  # pymupdf
@@ -258,11 +284,21 @@ def main() -> None:
         if mode == "readable":
             text, result["left_out"] = _readable(doc[wanted[0]])
             result["pages"] = [(wanted[0] + 1, text)]
-    if mode == "markdown" and wanted:
-        try:
-            result["pages"] = _markdown_pages(path, wanted, image_dir[0] if image_dir else None)
-        except (ImportError, RuntimeError, OSError) as exc:
-            result = {"refusal": f"{type(exc).__name__}: {exc}"}
+        if mode == "markdown" and wanted:
+            try:
+                pages = _markdown_pages(path, wanted, image_dir[0] if image_dir else None)
+                result["dropped"] = {}
+                for at, (index, (number, text)) in enumerate(zip(wanted, pages, strict=True)):
+                    try:
+                        own = _put_back(doc[index], text)
+                    except RuntimeError:  # MuPDF cannot read it: the page stays as parsed
+                        continue
+                    if own:
+                        pages[at] = (number, own[0])
+                        result["dropped"][number] = own[1]
+                result["pages"] = pages
+            except (ImportError, RuntimeError, OSError) as exc:
+                result = {"refusal": f"{type(exc).__name__}: {exc}"}
     Path(out).write_text(json.dumps(result))
 
 

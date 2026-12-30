@@ -294,6 +294,90 @@ def test_a_document_that_breaks_no_limit_names_no_page(fake_parser, tmp_path):
     assert unparsed == {}
 
 
+# The parser's answer for a stamped scan (#866): the stamp and the picture, without the text hidden under it.
+STAMPED = """
+def to_markdown(path, pages, **kwargs):
+    text = "stamp of the shop\\n\\n![](scan.pdf-0001-00.png)"
+    return [{"metadata": {"page_number": p + 1}, "text": text} for p in pages]
+"""
+
+
+@pytest.mark.parametrize(
+    ("stamp", "words", "taken"),
+    [
+        ("stamp of the shop", 39, False),  # 14 letters of 195: too little text of its own to tell
+        ("stamp of the shop", 40, True),
+        ("stamp of my old bookshop", 40, False),  # 20 letters of 200, a tenth
+        ("stamp of my old bookshop", 41, True),
+        (
+            "[stamp of the shop](https://shop.example/S0140-6736(20)30183-5/a-long-name)",
+            40,
+            True,
+        ),  # the address is no text
+    ],
+)
+def test_a_page_that_the_parser_drops_is_read_from_its_own_text(fake_parser, tmp_path, stamp, words, taken):
+    fake_parser(STAMPED.replace("stamp of the shop", stamp))
+    with fitz.open() as doc:
+        for _ in range(5):  # more pages than a document may lose to the limits
+            doc.new_page().insert_textbox((72, 72, 500, 700), "words " * words)
+        doc.save(str(tmp_path / "scan.pdf"))
+    unparsed = {}
+    pages = parse_pdf(tmp_path / "scan.pdf", None, unparsed)
+
+    assert [number for number, _ in pages] == [1, 2, 3, 4, 5]
+    assert all(("words words" in text) is taken and text.endswith("![](scan.pdf-0001-00.png)") for _, text in pages)
+    assert unparsed == (dict.fromkeys(range(1, 6), 0) if taken else {})
+
+
+def test_type_too_small_to_read_does_not_make_a_page_look_dropped(fake_parser, tmp_path):
+    """A heat map: the parser leaves the numbers in its cells out, as it should."""
+    fake_parser(STAMPED)
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 72), "stamp of the shop")
+        page.insert_textbox((72, 100, 500, 700), "0123456789 " * 60, fontsize=0.5)
+        doc.save(str(tmp_path / "map.pdf"))
+    unparsed = {}
+    assert parse_pdf(tmp_path / "map.pdf", None, unparsed)[0][1].startswith("stamp") and unparsed == {}
+
+
+def test_a_page_whose_own_text_cannot_be_read_stays_as_parsed(tmp_path, monkeypatch):
+    path, out = make_pdf(tmp_path / "scan.pdf", 2, ("words " * 7 + "\n") * 6), tmp_path / "pages.json"
+    monkeypatch.setattr(sys, "argv", ["parser", "markdown", str(path), "0", "2", "30", str(out)])
+    monkeypatch.setattr(pdf_parser, "_markdown_pages", lambda *_: [(1, "## One"), (2, "## Two")])
+    monkeypatch.setattr(pdf_parser.signal, "alarm", lambda _seconds: None)
+    readable = pdf_parser._readable
+
+    def _broken_first(page):
+        if page.number == 0:
+            raise RuntimeError("a broken font")
+        return readable(page)
+
+    monkeypatch.setattr(pdf_parser, "_readable", _broken_first)
+    pdf_parser.main()
+    said = json.loads(out.read_text())
+    assert said["pages"][0] == [1, "## One"] and "words words" in said["pages"][1][1]
+    assert said["dropped"] == {"2": 0} and "refusal" not in said
+
+
+def test_a_stamped_scan_gives_the_text_hidden_under_its_picture(tmp_path):
+    """With the real parser, which takes the visible stamp for all the text there is."""
+    hidden = "Cubical homology tells the shapes of an image apart by their holes and their parts. " * 12
+    with fitz.open() as doc:
+        page = doc.new_page()
+        picture = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 60, 80))
+        picture.clear_with(230)
+        page.insert_image(page.rect, pixmap=picture)
+        page.insert_textbox((60, 60, 540, 700), hidden, fontsize=10, render_mode=3)
+        page.insert_text((60, 780), "Authorized use limited to one shop.", fontsize=7)
+        doc.save(str(tmp_path / "scan.pdf"))
+    unparsed = {}
+    ((number, text),) = parse_pdf(tmp_path / "scan.pdf", None, unparsed)
+    assert number == 1 and " ".join(text.split()).count("Cubical homology") == 12 and "Authorized use" in text
+    assert unparsed == {1: 0}
+
+
 def test_half_of_a_slow_slice_gets_half_its_time(children, tmp_path):
     children.pages, children.broken = 20, {6}
     unparsed = {}
