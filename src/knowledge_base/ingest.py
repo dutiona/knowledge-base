@@ -545,7 +545,7 @@ def _keep_repairs(conn: sqlite3.Connection, source_uri: str, path: Path, chosen:
 
 
 def _name_pages(items: list[_Item], notes: _PageNotes) -> list[_Item]:
-    """*items* with the pages each took from a page file (#776), and those the parser gave up (#818), named in its
+    """*items* with the pages each took from a page file (#776), and those the parser gave up (#818) or dropped the text of (#866), named in its
     metadata.
 
     A passage names such pages among those the cut lists for it, and one held more than once those of all its places:

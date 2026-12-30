@@ -235,7 +235,8 @@ def _put_back(page: Any, parsed: str) -> tuple[str, int] | None:
     def letters(text: str) -> int:
         return sum(map(str.isalnum, text))
 
-    given = letters(re.sub(r"\]\([^)]*\)", "]", parsed))  # the address of a link or an image is no text
+    # The address of a link or an image is no text; a DOI can hold parentheses of its own.
+    given = letters(re.sub(r"\]\((?:[^()]|\([^()]*\))*\)", "]", parsed))
     if given >= LEAST_SHARE_PARSED * letters(page.get_text()):
         return None
     text, left_out = _readable(page)

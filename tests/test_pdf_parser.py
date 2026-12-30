@@ -309,7 +309,11 @@ def to_markdown(path, pages, **kwargs):
         ("stamp of the shop", 40, True),
         ("stamp of my old bookshop", 40, False),  # 20 letters of 200, a tenth
         ("stamp of my old bookshop", 41, True),
-        ("[stamp of the shop](https://shop.example/a-long-name-for-one-document)", 40, True),  # the address is no text
+        (
+            "[stamp of the shop](https://shop.example/S0140-6736(20)30183-5/a-long-name)",
+            40,
+            True,
+        ),  # the address is no text
     ],
 )
 def test_a_page_that_the_parser_drops_is_read_from_its_own_text(fake_parser, tmp_path, stamp, words, taken):
