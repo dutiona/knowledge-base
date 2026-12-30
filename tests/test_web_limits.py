@@ -10,6 +10,7 @@ import gzip
 import io
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator
 from unittest.mock import patch
 
@@ -319,6 +320,122 @@ def test_the_redirect_limit_holds_for_a_client_that_follows_redirects(http_reque
 def test_a_charset_that_is_no_text_encoding_reads_as_utf8(kb_conn, http_requests, charset):
     _serve(http_requests, {"/start": _page(headers={"content-type": f"text/html; charset={charset}"})})
     assert ingest_url(kb_conn, _URL)["chunks_added"] >= 1
+
+
+_FRENCH = "<p>Le modèle mémorise l’état caché déjà lu, à l’étape où il dépasse 5 €.</p>" * 12
+
+
+def _french(head: str) -> str:
+    article = f"<article><h1>Mémoire</h1>{_FRENCH}</article>"
+    return f"<html><head><title>Mémoire</title>{head}</head><body>{article}</body></html>"
+
+
+def _stored(conn) -> str:
+    return " ".join(row["content"] for row in conn.execute("SELECT content FROM passages"))
+
+
+@pytest.mark.parametrize(
+    ("header", "head", "written"),
+    [
+        ("text/html", '<meta charset="windows-1252">', "cp1252"),
+        ("text/html", "<META content='text/html; charset=ISO-8859-1' http-equiv=Content-Type>", "cp1252"),
+        ("text/html; charset=iso-8859-1", "", "cp1252"),
+        ("text/html; charset=utf-8", '<meta charset="windows-1252">', "utf-8"),
+        ("text/html; charset=no-such-charset", '<meta charset="windows-1252">', "cp1252"),
+        ("text/html; charset=utf-16", "", "utf-16"),
+        ("text/html", '<meta charset="utf-16">', "utf-8"),
+        ("text/html", '<meta charset="no-such-charset">', "utf-8"),
+        ("text/html", '<meta charset="windows-1252">', "utf-8"),
+        ("text/html", '<meta charset="no-such-charset"><meta charset="windows-1252">', "cp1252"),
+        ("text/html", '<meta charset="utf-16"><meta charset="windows-1252">', "cp1252"),
+        ("text/html", "", "utf-8"),
+    ],
+    ids=[
+        "meta",
+        "http-equiv",
+        "latin-1 as browsers read it",
+        "the header first",
+        "a header that names nothing",
+        "utf-16 by the header",
+        "a meta that cannot be",
+        "a meta that names nothing",
+        "a meta left from before",
+        "the first meta that names something",
+        "the first meta that can be",
+        "nothing",
+    ],
+)
+def test_a_page_is_read_in_the_character_set_that_it_names(kb_conn, http_requests, header, head, written):
+    """#882: with a header that names none, the one inside the HTML was not looked at."""
+    _serve(http_requests, {"/start": _page(_french(head).encode(written), {"content-type": header})})
+    result = ingest_url(kb_conn, _URL)
+
+    assert "déjà lu, à l’étape où il dépasse 5 €." in _stored(kb_conn)
+    assert result["title"] == "Mémoire" and "warning" not in result
+
+
+def test_a_page_with_broken_characters_says_so(kb_conn, http_requests):
+    _serve(http_requests, {"/start": _page(_french("").encode("cp1252"), {"content-type": "text/html"})})
+    result = ingest_url(kb_conn, _URL)
+
+    broken = "\ufffd"
+    assert re.fullmatch(
+        r"the text taken from this page holds [\d,]+ broken characters \(�\), most often because the page names no "
+        r"character set, or a wrong one\. Words that hold one are not found by a search\. ingest_text stores a text "
+        r"that you pass in\.",
+        result["warning"],
+    )
+    assert result["chunks_added"] >= 1 and broken in _stored(kb_conn)
+
+
+def test_a_character_set_named_after_the_first_bytes_is_not_looked_for(kb_conn, http_requests):
+    """A page about HTML may show such a tag in its text."""
+    page = _french("<!--" + " " * 5000 + '--><meta charset="windows-1252">').encode("cp1252")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/html"})})
+    assert "broken characters" in ingest_url(kb_conn, _URL)["warning"]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<!-- <meta charset="shift_jis"> -->',
+        "<script>s = '<meta charset=\"shift_jis\">'</script >",
+        '<style>/* <meta charset="shift_jis"> */</style>',
+        '<title>Le <meta charset="shift_jis"> en HTML</title>',
+        '<textarea><meta charset="shift_jis"></textarea>',
+        "<metadata charset=shift_jis>",
+        "<meta-data charset=shift_jis>",
+        '<meta name="description" content="Example charset=shift_jis">',
+        '<me<!-- x -->ta charset="shift_jis">',
+        "<meta charset='a\0b'>",
+    ],
+    ids=[
+        "comment",
+        "script",
+        "style",
+        "title",
+        "textarea",
+        "metadata",
+        "meta-data",
+        "description",
+        "in two pieces",
+        "a NUL",
+    ],
+)
+def test_a_tag_that_is_none_names_no_character_set(kb_conn, http_requests, head):
+    page = _french(head + '<meta charset="windows-1252">').encode("cp1252")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/html"})})
+    ingest_url(kb_conn, _URL)
+    assert "déjà lu, à l’étape où il dépasse 5 €." in _stored(kb_conn)
+
+
+@pytest.mark.parametrize("start", ["<!--", "<script>"])
+def test_a_tag_in_what_the_first_bytes_do_not_close_names_none(kb_conn, http_requests, start):
+    end = {"<!--": "-->", "<script>": "</script>"}[start]
+    page = _french(f'{start}<meta charset="shift_jis">{" " * 5000}{end}').encode("cp1252")
+    _serve(http_requests, {"/start": _page(page, {"content-type": "text/html"})})
+    result = ingest_url(kb_conn, _URL)
+    assert "broken characters" in result["warning"] and "Le mod\ufffdle" in _stored(kb_conn)
 
 
 @pytest.mark.parametrize("url", ["https://page.example.test:abc/", "https://page.example.test/\x00", "http://[::1/"])

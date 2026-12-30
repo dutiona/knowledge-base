@@ -247,6 +247,12 @@ You can force a file to be treated as code (or as any other type but `figure`, w
 Use the `ingest_url` tool. Content is extracted with trafilatura (strips boilerplate, extracts main text and tables).
 Over HTTP the server stores the page's text only: `--http` refuses to run with vision or the browser fallback on.
 
+The page is read in the character set that its `Content-Type` header names. Without one it is read as UTF-8 when all of
+it is UTF-8, else in the set that the page names itself in its first 4,096 bytes (`<meta charset="windows-1252">`). A
+name that Python does not know, such as `windows-31j`, counts as none, and so does a tag that says UTF-16 or
+UTF-32, which could not have been read. With no set left it is read as UTF-8 all the same. Latin-1 and ASCII are read as windows-1252, as browsers do.
+When the text still holds broken characters (`�`), it is stored, and the answer's `warning` counts them.
+
 Redirects are followed, and every hop keeps the SSRF floor: its host is resolved once, refused unless every answer is
 a public address outside `KNOWLEDGE_BASE_HOST_ADDRESSES`, and the request connects to the address it checked (TLS
 still verifies the host name). A redirect into loopback, a private range, the tailnet's `100.64.0.0/10` or the host's
