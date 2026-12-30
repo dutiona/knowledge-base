@@ -1144,6 +1144,18 @@ def test_a_stored_text_is_weighed_as_it_is(kb_conn, stub_document_embedder, text
     assert less_than_stored(kb_conn, "https://example.com/post", "a") == (1, letters)
 
 
+def test_a_stored_text_cut_to_the_embedders_limit_is_weighed_as_it_is(kb_conn, stub_document_embedder):
+    """A piece shorter than the overlap: the next window repeats the end of two pieces."""
+    text = " ".join(f"w{n:04}" for n in range(300))
+    windows = _chunk_text(text)
+    pieces = [w[a:b] for w in windows for a, b in ((0, 900), (900, None)) if w[a:b]]
+    ingest_text(kb_conn, "placeholder", source_uri="https://example.com/post", source_type="web")
+    for i, piece in enumerate(pieces, 1):
+        add_chunk(kb_conn, piece, source_uri="https://example.com/post", source_type="web", chunk_index=i)
+    letters = sum(map(str.isalnum, text)) + len("placeholder")
+    assert less_than_stored(kb_conn, "https://example.com/post", "a") == (1, letters)
+
+
 @pytest.mark.usefixtures("stub_document_embedder")
 def test_a_page_that_really_became_short_is_let_in(http_requests, kb_conn):
     url = "https://example.com/post"

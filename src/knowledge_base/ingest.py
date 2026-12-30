@@ -891,9 +891,10 @@ def less_than_stored(conn: sqlite3.Connection, source_uri: str, text: str) -> tu
         (source_uri,),
     )
     for (content,) in rows:
-        repeats = (CHUNK_OVERLAP, *range(len(content), 0, -1))  # more where the cut would have split a link
-        held += _letters([content[next((n for n in repeats if before.endswith(content[:n])), 0) :]])
-        before = content
+        # More than the usual overlap where the cut would have split a link; over several short passages, too.
+        repeats = (CHUNK_OVERLAP, *range(min(len(content), len(before)), 0, -1))
+        own = content[next((n for n in repeats if before.endswith(content[:n])), 0) :]
+        held, before = held + _letters([own]), (before + own)[-4 * CHUNK_SIZE :]
     return (given, held) if 2 * given < held else None
 
 
