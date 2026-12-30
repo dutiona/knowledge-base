@@ -1018,7 +1018,8 @@ def _broken_text_warning(text: str) -> str | None:
     )
 
 
-_META_CHARSET = re.compile(rb"<meta[^>]*?charset\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
+_NO_TAGS = re.compile(rb"<!--.*?-->|<(script|style)\b.*?</\1", re.IGNORECASE | re.DOTALL)
+_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
 _META_WITHIN = 4096  # a page names its character set before its text; browsers look at 1,024 bytes
 
 
@@ -1043,7 +1044,8 @@ def _decoded(page: _Fetched) -> str:
     try:
         return page.body.decode("utf-8")
     except UnicodeDecodeError:
-        named = (_codec(name.decode("ascii", "replace")) for name in _META_CHARSET.findall(page.body[:_META_WITHIN]))
+        head = _NO_TAGS.sub(b"", page.body[:_META_WITHIN])
+        named = (_codec(name.decode("ascii", "replace")) for name in _META_CHARSET.findall(head))
         codec = next((c for c in named if c and not c.startswith(("utf-16", "utf-32"))), "utf-8")
         return page.body.decode(codec, errors="replace")
 
