@@ -169,6 +169,11 @@ its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
 
 A page that gives no text keeps the text stored from it earlier, and `warning` says so.
 
+A `warning` also says when fewer than half of the page's words were stored, on a page of 200 words or more. The others can
+be readers' comments and lists around the text, or a part of the text: the reader keeps one block of a page, and some
+pages hold each section in a block of its own. Compare the stored text with the page; `ingest_text` takes a text that you
+pass in.
+
 Falls back to browser rendering (if configured) when trafilatura extracts insufficient content (< 200 chars). When browser rendering is active, figures may also be extracted from a viewport screenshot. `figures_failed` counts the images that could not be downloaded, captured or described; the [figures stored for them](../usage/ingesting-documents.md#figures-of-a-page-ingested-again) stay.
 
 ### ingest_text
