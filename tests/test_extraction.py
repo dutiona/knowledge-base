@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import httpx
@@ -1503,8 +1504,9 @@ def test_parallel_map_progress_callback(tmp_path):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
-def test_max_workers_clamped_to_chunk_count(tmp_path):
-    """max_workers is clamped to the number of chunks (no idle threads)."""
+@pytest.mark.parametrize("limit", [3, 1000])
+def test_max_workers_clamped_to_chunk_count(tmp_path, limit):
+    """max_workers is clamped to the number of chunks (no idle threads), and to the limit that spares the LLM server."""
     conn = _setup(tmp_path)
     md = tmp_path / "long.md"
     md.write_text("\n".join(f"Section {i}: " + f"content-{i} " * 100 for i in range(20)))
@@ -1516,11 +1518,15 @@ def test_max_workers_clamped_to_chunk_count(tmp_path):
             return json.dumps({"groups": []})
         return json.dumps({"methods": [], "datasets": [], "metrics": []})
 
-    # max_workers=999 should be clamped silently; no error expected
-    with patch("knowledge_base.extraction._llm_call", _mock_llm):
-        result = extract_structure(conn, p, max_workers=999)
+    with (
+        patch("knowledge_base.extraction._llm_call", _mock_llm),
+        patch("knowledge_base.extraction._MAX_WORKERS_LIMIT", limit),
+        patch("knowledge_base.extraction.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool,
+    ):
+        extract_structure(conn, p, max_workers=999)
 
-    assert "error" not in result
+    (chunks,) = conn.execute("SELECT count(*) FROM chunks").fetchone()
+    assert pool.call_args_list[0].kwargs["max_workers"] == min(chunks, limit)
 
 
 @pytest.mark.usefixtures("stub_document_embedder")

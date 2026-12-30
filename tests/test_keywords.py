@@ -33,28 +33,22 @@ def test_stopword_only_query_returns_empty():
 
 
 def test_preserves_technical_terms():
-    keywords = extract_keywords("ResNet-50 accuracy on ImageNet")
-    assert any("resnet" in k for k in keywords)
-    assert "accuracy" in keywords
-    assert any("imagenet" in k for k in keywords)
+    assert extract_keywords("ResNet-50 accuracy on ImageNet") == ["resnet-50", "accuracy", "imagenet"]
 
 
 def test_max_keywords_limit():
     query = "deep learning neural network transformer attention mechanism self-supervised contrastive"
-    keywords = extract_keywords(query, max_keywords=3)
-    assert len(keywords) <= 3
+    assert extract_keywords(query, max_keywords=3) == ["self-supervised", "deep", "learning"]  # the compound first
+    assert len(extract_keywords(query)) == 5
 
 
 def test_hyphenated_terms_kept():
     keywords = extract_keywords("self-supervised pre-training methods")
-    # Hyphenated compounds should survive as single terms
-    assert any("self-supervised" in k or "self" in k for k in keywords)
+    assert keywords == ["self-supervised", "pre-training", "methods"]  # each compound as one term
 
 
 def test_numeric_terms_preserved():
-    keywords = extract_keywords("GPT-4 vs GPT-3.5 performance")
-    assert any("gpt" in k for k in keywords)
-    assert "performance" in keywords
+    assert extract_keywords("GPT-4 vs GPT-3.5 performance") == ["gpt-4", "gpt-3.5", "performance"]
 
 
 def test_build_fts_query_from_keywords():
@@ -129,8 +123,7 @@ def test_contraction_fragments_filtered():
 def test_single_char_lowercase_not_kept():
     # "a" is a stopword, but even if it weren't, lowercase single chars
     # from within words should not leak through
-    keywords = extract_keywords("something about testing")
-    assert all(len(k) > 1 for k in keywords)
+    assert extract_keywords("the value of x in testing") == ["value", "testing"]
 
 
 def test_compile_fts_query_quotes_every_token_and_joins_with_or():
