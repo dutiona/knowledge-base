@@ -480,6 +480,87 @@ def test_no_http_tool_deletes(
     conn.close()
 
 
+# --- holding back new texts (#887) ---
+
+_HOLD = "The store is being rebuilt until 9 January."
+
+
+@pytest.fixture
+def page_url(http_requests, fake_dns, public_net, monkeypatch) -> str:
+    """A page that ``ingest_url`` can take, with vision and the browser off as over HTTP."""
+    monkeypatch.setenv("KNOWLEDGE_BASE_VISION", "off")
+    monkeypatch.setenv("KNOWLEDGE_BASE_BROWSER", "off")
+    fake_dns["page.example.test"] = ["203.0.113.10"]
+    page = f"<html><body><article><p>{'a page about quokkas ' * 40}</p></article></body></html>"
+    http_requests.handlers["page.example.test"] = lambda _request: httpx.Response(200, html=page)
+    return "https://page.example.test/article"
+
+
+def _served(*calls: tuple[str, dict]) -> list:
+    """The result of each call, made in this process on what the service serves."""
+    from fastmcp import Client
+
+    async def _run():
+        async with Client(server.network) as client:
+            return [await client.call_tool(name, arguments, raise_on_error=False) for name, arguments in calls]
+
+    return asyncio.run(_run())
+
+
+def test_a_hold_refuses_new_texts_and_nothing_else(
+    declared_db, monkeypatch, http_requests, page_url, stub_embedder, stub_document_embedder
+):
+    from knowledge_base.db import get_connection
+    from knowledge_base.papers import register_paper
+
+    conn = get_connection()
+    passage = add_chunk(conn, "stored earlier about quokkas", source_uri="corpus:/a/paper.pdf", source_type="pdf")
+    register_paper(conn, "A paper", source_uri="corpus:/a/paper.pdf")
+    conn.commit()
+    before = _snapshot(conn)
+    monkeypatch.setenv("KNOWLEDGE_BASE_INGEST_HOLD", _HOLD)
+
+    refused = _served(("ingest_text", {"name": "a.md", "content": _DOCUMENT}), ("ingest_url", {"url": page_url}))
+    assert [result.is_error for result in refused] == [True, True]
+    assert (list(http_requests), list(stub_document_embedder), _snapshot(conn)) == ([], [], before)
+
+    document = {"document": "corpus:/a/paper.pdf"}
+    served = _served(
+        ("search_index", {"query": "quokkas"}),
+        ("read_on", document | {"chunk_id": passage}),
+        ("judge_query", {"verdict": "answered", "query": "quokkas"}),
+        ("related_papers", document),
+    )
+    assert [result.is_error for result in served] == [False] * 4
+    conn.close()
+
+
+def test_the_words_of_a_hold_reach_the_session(kb_http, monkeypatch):
+    """Over the real server, which masks the text of every error but a ``ToolError``."""
+    monkeypatch.setenv("KNOWLEDGE_BASE_INGEST_HOLD", f" {_HOLD} ")
+    text = _call(kb_http, "ingest_text", {"name": "a.md", "content": _DOCUMENT})
+    page = _call(kb_http, "ingest_url", {"url": "https://page.example.test/article"})
+    assert (text["isError"], page["isError"]) == (True, True)
+    assert _text(text) == (
+        "nothing was stored: KB takes no new texts for now. Keep the whole text in a file, or ask the user to keep it, "
+        f"and send it again later; sending it now gives this answer again. {_HOLD}"
+    )
+    assert _text(page) == (
+        "nothing was stored: KB takes no new texts for now. Note the address, or tell it to the user, "
+        f"and send it again later; sending it now gives this answer again. {_HOLD}"
+    )
+
+
+@pytest.mark.parametrize("hold", [None, "", "  "], ids=["unset", "empty", "blank"])
+def test_an_empty_hold_holds_nothing(
+    declared_db, monkeypatch, page_url, stub_embedder, stub_document_embedder, operator_ollama, hold
+):
+    if hold is not None:
+        monkeypatch.setenv("KNOWLEDGE_BASE_INGEST_HOLD", hold)
+    stored = _served(("ingest_text", {"name": "a.md", "content": _DOCUMENT}), ("ingest_url", {"url": page_url}))
+    assert all(json.loads(result.content[0].text)["chunks_added"] for result in stored)
+
+
 # --- the request-body cap ---
 
 _JSON_HEADERS = {"Accept": "application/json", "Content-Type": "application/json"}

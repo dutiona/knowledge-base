@@ -15,6 +15,7 @@ from ..auth import calling_machine
 from ..exceptions import NotFoundError, ValidationError
 from ..ingest import ingest_directory, ingest_file, ingest_text as _ingest_text, reingest_file
 from ..links import request_links
+from ..settings import ingest_hold
 from ..web import configure_browser, ingest_url as _ingest_url
 from . import embedder_failure, tool
 
@@ -101,6 +102,15 @@ _NAME_RULE = (
 )
 
 
+def _refuse_while_held(keep: str) -> None:
+    """Raise while new texts are held back; *keep* tells the session what to do with what it wanted stored."""
+    if why := ingest_hold():
+        raise ToolError(
+            f"nothing was stored: KB takes no new texts for now. {keep}, and send it again later; "
+            f"sending it now gives this answer again. {why}"
+        )
+
+
 @tool(mcp)
 def ingest_text(name: str, content: str) -> str:
     """Ingest a text or markdown document you pass in, under a name search results will cite.
@@ -121,6 +131,7 @@ def ingest_text(name: str, content: str) -> str:
             opens it as a path.
         content: The text or markdown to store.
     """
+    _refuse_while_held("Keep the whole text in a file, or ask the user to keep it")
     name = name.strip()
     if (
         not 1 <= len(name) <= 255
@@ -163,6 +174,7 @@ def ingest_url(url: str, session_id: str | None = None, allow_less_text: bool = 
         allow_less_text: Take the page's text even when it is less than half of the stored one. Only
             after reading the page: it really became short.
     """
+    _refuse_while_held("Note the address, or tell it to the user")
     conn = _get_conn()
     try:
         return json.dumps(_ingest_url(conn, url, session_id=session_id, allow_less_text=allow_less_text))
