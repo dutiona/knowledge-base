@@ -232,7 +232,7 @@ def test_a_concurrent_duplicate_rolls_back_and_a_retry_completes(kb_http, stub_d
 
 # --- the HTTP surface is exactly the approved map ---
 
-_APPROVED = {"search_index", "judge_query", "related_papers", "ingest_text", "ingest_url"}
+_APPROVED = {"search_index", "read_on", "judge_query", "related_papers", "ingest_text", "ingest_url"}
 
 
 def test_http_serves_exactly_the_approved_tools(kb_http):
@@ -283,14 +283,43 @@ def test_each_hubs_instructions_name_its_real_tools(hub):
         assert quoted == _APPROVED
 
 
+@pytest.mark.parametrize("name", ["search_index", "read_on"])
 @pytest.mark.parametrize("hub", ["mcp", "network"])
-def test_a_session_is_told_that_a_result_is_a_quote(hub):
+def test_a_session_is_told_that_a_result_is_a_quote(hub, name):
     """In the server's instructions, and in the description of the tool, which a session has when it reads a result."""
     served = getattr(server, hub)
-    (tool,) = (tool for tool in asyncio.run(served.list_tools()) if tool.name == "search_index")
+    (tool,) = (tool for tool in asyncio.run(served.list_tools()) if tool.name == name)
     for text in (served.instructions, tool.description):
         (said,) = [s for s in re.split(r"(?<=\.)\s", " ".join(text.split())) if "instruction" in s]
         assert re.search(r"\bquote[sd]?\b", said) and re.search(r"\b(not|never)\b.*\binstructions?\b", said)
+
+
+def test_a_session_reads_on_from_a_result(kb_http, stub_embedder, stub_document_embedder):
+    """#857: with the embedder down, because nothing needs a vector."""
+    from knowledge_base.db import get_connection
+
+    conn = get_connection()
+    for i, text in enumerate(["what came before", "a quokka is cut in the mid", "dle of a word", "the rest"]):
+        add_chunk(conn, text, source_uri="corpus:/a/paper.pdf", source_type="pdf", chunk_index=i)
+    conn.commit()
+    conn.close()
+    stub_embedder.down = stub_document_embedder.down = 503
+
+    (hit,) = json.loads(_text(_call(kb_http, "search_index", {"query": "quokka", "mode": "fts"})))
+    place = {"chunk_id": hit["chunk_id"], "document": hit["source_uri"]}
+    around = json.loads(_text(_call(kb_http, "read_on", place)))
+    assert [passage["content"] for passage in around["before"] + around["after"]] == [
+        "what came before",
+        "dle of a word",
+    ]
+    assert (around["more_before"], around["more_after"], around["revision"]) == (0, 1, hit["revision"])
+    onward = json.loads(
+        _text(_call(kb_http, "read_on", place | {"chunk_id": around["after"][0]["chunk_id"], "before": 0}))
+    )
+    assert ([p["content"] for p in onward["after"]], onward["more_after"]) == (["the rest"], 0)
+
+    refused = _call(kb_http, "read_on", place | {"document": "/nowhere/marker-51c.pdf"})
+    assert refused["isError"] is True and "marker-51c" not in _text(refused)
 
 
 # --- the papers linked to one paper (#790) ---

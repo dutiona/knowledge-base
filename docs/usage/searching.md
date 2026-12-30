@@ -229,6 +229,18 @@ when the passage runs over more than two, or when its own are not known (`pages_
 one page: each piece of a longer section named all the section's pages. Ingesting the paper again gives each piece its
 own.
 
+### Reading On
+
+A passage is about 1,000 characters, so a result can stop in the middle of a sentence or a table. `read_on` gives the
+passages just before and after it, from the same document:
+
+```json
+{ "name": "read_on", "arguments": { "chunk_id": 42, "document": "corpus:/topology/a.pdf" } }
+```
+
+It takes the result's `chunk_id` and `source_uri` as they are, and up to 5 passages a side with `before` and `after`
+([fields](../reference/mcp-tools.md#read_on)).
+
 ## Current Text and History
 
 A document is searched as it was last ingested. When its text changes, the new text is its current

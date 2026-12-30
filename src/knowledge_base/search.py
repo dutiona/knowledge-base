@@ -16,7 +16,7 @@ from .db import (
 )
 from .embed_swap import declared_provider_config, get_space, supplied_query_vector
 from .embeddings import embed_query, truncate_embedding
-from .exceptions import KnowledgeBaseError, ValidationError
+from .exceptions import KnowledgeBaseError, NotFoundError, ValidationError
 from .keywords import build_fts_query, compile_fts_query, extract_keywords
 from .search_names import spell
 from .utils import DeadlineExceeded, deadline_left
@@ -515,3 +515,46 @@ def search(
             )
 
     return results
+
+
+#: The most passages that ``read_on`` gives on each side.
+MAX_READ_ON = 5
+
+
+def read_on(conn: sqlite3.Connection, chunk_id: int, document: str, before: int = 1, after: int = 1) -> dict:
+    """The passages around *chunk_id* in the current text of *document*, a stored name that is never resolved.
+
+    One passage can stand in several documents, so the name says in which to read. ``before`` and ``after`` are in the
+    document's order, without the passage itself; ``more_before`` and ``more_after`` count what is left on each side.
+    Figures are no part of the text. One statement, so that a concurrent ingest cannot mix two revisions.
+    """
+    if not (0 <= before <= MAX_READ_ON and 0 <= after <= MAX_READ_ON):
+        raise ValidationError(f"before and after must be between 0 and {MAX_READ_ON}")
+    rows = conn.execute(
+        "WITH text AS (SELECT id, content, source_type, chunk_index, metadata, revision,"
+        "  row_number() OVER (ORDER BY chunk_index, occurrence_id) AS place, count(*) OVER () AS passages"
+        "  FROM passages WHERE source_uri = :document AND source_type <> 'figure'),"
+        " here AS (SELECT place FROM text WHERE id = :chunk)"
+        " SELECT text.*, text.place - here.place AS away FROM text, here"
+        " WHERE text.place BETWEEN here.place - :before AND here.place + :after ORDER BY text.place",
+        {"document": document, "chunk": chunk_id, "before": before, "after": after},
+    ).fetchall()
+    if not rows:
+        raise NotFoundError(
+            "the current text of this document has no such passage. Give a search result's chunk_id and source_uri as "
+            "they are; a superseded passage and a figure cannot be read on from"
+        )
+
+    def shown(row: sqlite3.Row) -> dict:
+        passage = {"chunk_id": row["id"], "chunk_index": row["chunk_index"], "content": row["content"]}
+        pages = _shown_pages(row["metadata"]) if row["source_type"] == "pdf" else None
+        return passage | ({"pages": pages} if pages else {})
+
+    return {
+        "document": document,
+        "revision": rows[0]["revision"],
+        "before": [shown(row) for row in rows if row["away"] < 0],
+        "after": [shown(row) for row in rows if row["away"] > 0],
+        "more_before": rows[0]["place"] - 1,
+        "more_after": rows[-1]["passages"] - rows[-1]["place"],
+    }
