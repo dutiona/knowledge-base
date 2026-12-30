@@ -31,6 +31,7 @@ from knowledge_base.ingest import (
     pdf_image_dir,
     reingest_file,
     remove_document,
+    replace_figures,
 )
 from knowledge_base.search import FUSION_HEAD, SearchTrace, search
 from knowledge_base.papers import (
@@ -122,6 +123,17 @@ def test_a_figure_never_takes_a_text_row(store, figure_first):
 
     for write in (figure, text) if figure_first else (text, figure):
         write()
+
+    assert _holders(store, SHARED) == [(PAGE, "web", 0)]
+
+
+def test_a_late_figure_extraction_leaves_the_text_published_meanwhile(store):
+    """An extraction names the figures it replaces when it starts; by its end one can have become the page's text."""
+    _replace_figures(store, PAGE, (0, None), [(9000, SHARED, "{}", VECTOR, None)])
+    old = [chunk_id for (chunk_id,) in store.execute("SELECT id FROM passages")]
+    ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
+
+    replace_figures(store, PAGE, old, [(9000, SHARED, "{}", VECTOR, None)])
 
     assert _holders(store, SHARED) == [(PAGE, "web", 0)]
 
@@ -219,6 +231,8 @@ def test_remove_leaves_another_papers_links_alone(store, tmp_path):
         chunk = store.execute("SELECT id FROM chunks").fetchone()[0]
         store.execute("UPDATE papers SET abstract_chunk_id = ? WHERE id = ?", (chunk, paper))
         store.execute("INSERT INTO methods (name, paper_id, chunk_id) VALUES ('opening', ?, ?)", (paper, chunk))
+        store.execute("INSERT INTO datasets (name, paper_id, chunk_id) VALUES ('grains', ?, ?)", (paper, chunk))
+        store.execute("INSERT INTO metrics (name, value, paper_id, chunk_id) VALUES ('area', 1, ?, ?)", (paper, chunk))
         entity = store.execute(
             "INSERT INTO entities (canonical_name, entity_type, paper_id) VALUES ('opening', 'method', ?)", (paper,)
         ).lastrowid
@@ -232,7 +246,8 @@ def test_remove_leaves_another_papers_links_alone(store, tmp_path):
 
     remove_document(store, draft_uri)
 
-    for table, column in (("papers", "abstract_chunk_id"), ("methods", "chunk_id")):
+    named = [(table, "chunk_id") for table in ("methods", "datasets", "metrics")]
+    for table, column in (("papers", "abstract_chunk_id"), *named):
         links = store.execute(f"SELECT {column} FROM {table} ORDER BY id")  # noqa: S608  # literal names
         assert [r[0] for r in links] == [None, chunk]
     mentions = store.execute("SELECT e.paper_id FROM entity_mentions m JOIN entities e ON e.id = m.entity_id")
@@ -507,15 +522,16 @@ def test_a_failed_ingest_gives_the_images_back(store, tmp_path, stub_document_em
         assert [folder.name for folder in images.parent.iterdir()] == [images.name]
 
 
+@pytest.mark.parametrize("stuck", ["the new images", "the earlier images"])
 @pytest.mark.parametrize("again", [ingest_file, reingest_file])
-def test_images_that_cannot_be_replaced_stay_and_the_answer_says_so(store, tmp_path, again):
+def test_images_that_cannot_be_replaced_stay_and_the_answer_says_so(store, tmp_path, again, stuck):
     path, _ = _file(tmp_path, "paper.pdf", "%PDF-1.4 fake")
     with _parsed_with_image(SHARED, "figure.png"):
         ingest_file(store, path)
     images, rename = pdf_image_dir(path, store), Path.rename
 
     def failing(self, target):
-        if self.name == "read":
+        if self.name == "read" if stuck == "the new images" else self == images:
             raise OSError(28, "No space left on device")
         return rename(self, target)
 
@@ -976,7 +992,9 @@ def test_two_names_that_become_one_keep_the_survivors_revisions(store, tmp_path)
 
 
 def test_a_name_with_figures_alone_takes_the_others_current_text(store):
-    """No text of the survivor is current, so the absorbed name's stays searchable."""
+    """No text of the survivor is current, so the absorbed name's stays searchable. A figure that says what a third
+    document's text says stays too."""
+    ingest_text(store, "a figure", source_uri="content:///third.md", source_type="markdown")
     ingest_text(store, SHARED, source_uri=PAGE, source_type="web")
     add_revision(store, PAGE, LATER, source_type="web")
     _replace_figures(store, NOTE, (0, None), [(9000, "a figure", "{}", VECTOR, None)])

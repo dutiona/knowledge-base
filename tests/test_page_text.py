@@ -436,6 +436,19 @@ def test_an_ingest_that_would_undo_a_repair_is_refused(kb_conn, tmp_path, again,
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("again", [ingest_file, reingest_file])
+def test_a_repaired_pdf_does_not_hold_back_another(kb_conn, tmp_path, again):
+    other = tmp_path / "other.pdf"
+    other.write_bytes(b"%PDF-1.4 other")
+    with _parsed([(1, _CLEAN_PAGE)]):
+        ingest_file(kb_conn, other)
+    _repaired(kb_conn, tmp_path)
+
+    with _parsed([(1, _CLEAN_PAGE)]):
+        assert again(kb_conn, other)["chunks_added"] == 0
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
 def test_a_parser_page_that_is_no_longer_damaged_does_not_undo_a_repair_quietly(kb_conn, tmp_path):
     pdf = _repaired(kb_conn, tmp_path)
     with _parsed([(1, _CLEAN_PAGE), (2, _REPAIRED)]), pytest.raises(PageTextError, match="no longer damaged"):
