@@ -1013,13 +1013,18 @@ def _partial_text_warning(html: str, text: str) -> str | None:
     pages, three gave less than half of that, one a post cut after its first section, one an article above its readers'
     comments. So the difference is told, and that reading is never stored.
     """
-    stored, held = len(text.split()), len(trafilatura.baseline(html)[1].split())
-    if held < _PARTIAL_MIN_WORDS or 2 * stored >= held:
+    try:
+        plainer = trafilatura.baseline(html)[1]
+    except Exception:  # it only adds a sentence: the page is stored without it
+        logger.warning("The plainer reading of a page failed", exc_info=True)
+        return None
+    taken, found = len(text.split()), len(plainer.split())
+    if found < _PARTIAL_MIN_WORDS or 2 * taken >= found:
         return None
     return (
-        f"{stored:,} of this page's about {held:,} words were stored. The others can be comments and lists around its "
-        "text, or a part of the text that was not read: compare the stored text with the page. ingest_text stores a "
-        "text that you pass in."
+        f"the text taken from this page has {taken:,} words, and a plainer reading of the page finds about {found:,}. "
+        "The others can be comments and lists around the text, or a part of the text that was not taken: compare the "
+        "stored text with the page. ingest_text stores a text that you pass in."
     )
 
 
@@ -1144,6 +1149,8 @@ def ingest_url(
                     if tmpdir:
                         shutil.rmtree(tmpdir, ignore_errors=True)
 
+    partial = _partial_text_warning(read_html, text)  # before the page's images and text are stored
+
     # Extract inline images from HTML.
     # Phase 1: always parse static HTML.
     # Phase 2 (#131): when browser fallback fired, also parse rendered DOM.
@@ -1189,8 +1196,5 @@ def ingest_url(
         session_id=session_id,
         metadata={"title": extracted_title} if extracted_title else None,
     )
-    if warning := _partial_text_warning(read_html, text):
-        stored["warning"] = warning
-    if not stored["chunks_added"]:
-        return {**_base_result, **stored}
-    return {**_base_result, **stored, "title": extracted_title}
+    answer = {**_base_result, **stored} | ({"warning": partial} if partial else {})
+    return answer | ({"title": extracted_title} if stored["chunks_added"] else {})

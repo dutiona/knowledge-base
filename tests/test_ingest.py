@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import json
+import re
 import shutil
 import socket
 import sqlite3
@@ -1039,16 +1040,26 @@ def _sections(count: int, lines: int) -> str:
 def test_a_page_stored_in_part_says_so(http_requests, kb_conn):
     http_requests.handlers["example.com"] = _respond(html=_sections(5, 12))
     result = ingest_url(kb_conn, "https://example.com/post")
-    assert result["warning"] == (
-        "180 of this page's about 845 words were stored. The others can be comments and lists around its text, or a "
-        "part of the text that was not read: compare the stored text with the page. ingest_text stores a text that "
-        "you pass in."
+    said = re.fullmatch(
+        r"the text taken from this page has 180 words, and a plainer reading of the page finds about (\d+)\. "
+        r"The others can be comments and lists around the text, or a part of the text that was not taken: "
+        r"compare the stored text with the page\. ingest_text stores a text that you pass in\.",
+        result["warning"],
     )
+    assert said and 800 <= int(said[1]) <= 900  # how the library joins paragraphs is its own affair
     stored = " ".join(r[0] for r in kb_conn.execute("SELECT content FROM chunks"))
     assert result["chunks_added"] > 0 and "Part 0 line 11" in stored and "Part 1" not in stored
 
     again = ingest_url(kb_conn, "https://example.com/post")
     assert again["chunks_added"] == 0 and again["warning"] == result["warning"]
+
+
+@pytest.mark.usefixtures("stub_document_embedder")
+def test_a_failed_plainer_reading_stores_the_page_all_the_same(http_requests, kb_conn):
+    http_requests.handlers["example.com"] = _respond(html=_sections(5, 12))
+    with patch("knowledge_base.web.trafilatura.baseline", side_effect=RuntimeError("a broken page")):
+        result = ingest_url(kb_conn, "https://example.com/post")
+    assert result["chunks_added"] > 0 and "warning" not in result
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
