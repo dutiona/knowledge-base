@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -178,7 +179,16 @@ def test_an_address_that_now_gives_a_text_file_has_no_figures(page):
     with patch("knowledge_base.web.ingest_text", side_effect=down), pytest.raises(httpx.ConnectError):
         page.ingest()
     assert page.figures() == ["of the page"]
-    assert page.ingest()["revision"] == 2 and page.figures() == []
+    locked = sqlite3.OperationalError("database is locked")
+    with patch("knowledge_base.web.replace_figures", side_effect=locked):
+        stored = page.ingest()
+    assert (stored["revision"], stored["chunks_added"] > 0) == (2, True) and page.figures() == ["of the page"]
+    assert stored["warning"] == (
+        "the text was stored, but the figures of the page that was at this address before could not be removed: "
+        "ingest it again to remove them."
+    )
+    again = page.ingest()
+    assert again["chunks_added"] == 0 and "warning" not in again and page.figures() == []
 
 
 def test_a_page_of_figures_alone_still_replaces_them(page):

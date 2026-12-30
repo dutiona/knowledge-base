@@ -1308,6 +1308,14 @@ def ingest_url(
         metadata={"title": extracted_title} if extracted_title else None,
     )
     if is_text:  # stored now; an earlier answer of this address may have been a page with figures
-        _replace_figures(conn, source_uri, (0, None), [])
+        try:
+            _replace_figures(conn, source_uri, (0, None), [])
+        except sqlite3.Error:  # not raised: a failed ingest stored nothing
+            logger.warning("Removing the earlier figures failed for %s", source_uri, exc_info=True)
+            left = (
+                "the text was stored, but the figures of the page that was at this address before could not be "
+                "removed: ingest it again to remove them."
+            )
+            warning = f"{warning} {left}".strip()
     answer = {**_base_result, **stored} | ({"warning": warning} if warning else {})
     return answer | ({"title": extracted_title} if stored["chunks_added"] else {})
