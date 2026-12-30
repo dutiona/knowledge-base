@@ -4,7 +4,7 @@ import base64
 import io
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -174,6 +174,10 @@ def test_an_address_that_now_gives_a_text_file_has_no_figures(page):
     page.http.handlers["page.example.test"] = lambda _r: httpx.Response(200, text="Moved.")
     assert "nothing was changed" in page.ingest()["warning"] and page.figures() == ["of the page"]
     page.http.handlers["page.example.test"] = lambda _r: httpx.Response(200, text="The whole text of a file. " * 40)
+    down = httpx.ConnectError("the embedder is down")
+    with patch("knowledge_base.web.ingest_text", side_effect=down), pytest.raises(httpx.ConnectError):
+        page.ingest()
+    assert page.figures() == ["of the page"]
     assert page.ingest()["revision"] == 2 and page.figures() == []
 
 
