@@ -399,7 +399,7 @@ _RepairCheck = Callable[[Chosen | None], None]
 
 class _PageNotes(NamedTuple):
     """What an ingest says of a PDF's pages: what became of its page file (#776), None without one, and the pages the
-    parser gave up, each with how many pieces of its flat text were left out (#818)."""
+    parser gave up or dropped the text of (#866), each with how many pieces of its flat text were left out (#818)."""
 
     chosen: Chosen | None
     unparsed: dict[int, int]
@@ -910,8 +910,8 @@ def ingest_file(
     ``damaged_passages``: the file's distinct text passages, and those of them that hold a damaged character, with
     ``pages_uncertain`` when some passages name the pages of a longer text (#824). A PDF with a page file beside it also
     returns ``page_text``: the reader, the pages ``used``, those ``refused`` with the reason, and how many were
-    ``unneeded`` (``page_text.choose``). One with a page that breaks the parser's limits returns ``unparsed_pages``:
-    each such page, and how many pieces of its text were left out. Raises ``PdfParseError`` or ``NotTextError`` when the
+    ``unneeded`` (``page_text.choose``). One with a page that breaks the parser's limits, or whose text
+    the parser drops, returns ``unparsed_pages``: each such page, and how many pieces of its text were left out. Raises ``PdfParseError`` or ``NotTextError`` when the
     file cannot be read as its type, and ``PageTextError`` when its page file is refused or when ingesting it would undo
     a repair made from one; nothing is then stored.
     """

@@ -56,8 +56,8 @@ Ingest a file or directory into the research index.
 `passages` and `damaged_passages` are there for a PDF only, and `pages_uncertain` when it is not 0: see
 [Damaged PDF Text](../usage/ingesting-documents.md#damaged-pdf-text). A PDF with a page file beside it also returns
 `page_text`, what became of the file's pages: see
-[A Page File](../usage/ingesting-documents.md#a-page-file). A PDF with a page that breaks the parser's limits also
-returns `unparsed_pages`: see [PDF Ingestion](../usage/ingesting-documents.md#pdf-ingestion).
+[A Page File](../usage/ingesting-documents.md#a-page-file). A PDF with a page that breaks the parser's limits, or
+whose text the parser drops, also returns `unparsed_pages`: see [PDF Ingestion](../usage/ingesting-documents.md#pdf-ingestion).
 
 A file that gives no text, a scan for example, never takes the place of stored text: every count is 0 and `warning` says
 why. A new PDF of images alone stores those, for its figures, and its `warning` says so. That is no

@@ -20,7 +20,7 @@ A page that breaks a limit alone, such as one with a figure of many thousand dra
 { "file": "/home/user/papers/heat-map.pdf", "chunks_added": 60, "unparsed_pages": { "6": { "text_left_out": 12100 } } }
 ```
 
-A page whose own text the parser drops is read the same way, and named too: one for which it gives less than a tenth of the letters in the page's text layer, when that has 200 or more. A scan with a publisher's stamp is like that: the recognised text is hidden under the picture, and the parser gives the visible stamp alone.
+A page whose own text the parser drops gives its flat text too, with its figures, and is named the same way: one for which the parser gives less than a tenth of the letters and digits in the page's text layer, when that has 200 or more, type under 2 points aside. A scan with a publisher's stamp is like that: the recognised text is hidden under the picture, and the parser gives the visible stamp alone. A document may have any number of such pages.
 
 **A number that a search does not find may then still be in the paper:** open the PDF at that page. A [page file](#a-page-file) that gives the page's text is used by its own rules, and the page is then not named.
 

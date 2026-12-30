@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -36,7 +37,7 @@ LEAST_TIME_S = 30.0  # half of a slow slice gets half its time, never less than 
 MOST_UNPARSED_PAGES = 3
 MOST_LOST_S = 4 * TIME_LIMIT_S  # in killed slices: pages far apart cost a full descent of halves each
 LEAST_TYPE_PT = 2.0  # smaller type is not read on paper: the cells of a heat map, say
-LEAST_OWN_LETTERS = 200  # in a page's own text, to tell that the parser dropped it
+LEAST_OWN_LETTERS = 200  # letters and digits in a page's own text, to tell that the parser dropped it
 LEAST_SHARE_PARSED = 0.1  # of those letters; a page of formulas gives 0.11 (#866)
 
 _POLL_S = 0.05
@@ -234,11 +235,11 @@ def _put_back(page: Any, parsed: str) -> tuple[str, int] | None:
     def letters(text: str) -> int:
         return sum(map(str.isalnum, text))
 
-    given = letters(IMAGE_REF_RE.sub(r"\1", parsed))
+    given = letters(re.sub(r"\]\([^)]*\)", "]", parsed))  # the address of a link or an image is no text
     if given >= LEAST_SHARE_PARSED * letters(page.get_text()):
         return None
     text, left_out = _readable(page)
-    own = letters(text)  # without the type that nobody reads, which the parser may well drop
+    own = letters(text)  # without the type that nobody reads: the parser may leave out the cells of a heat map
     if own < LEAST_OWN_LETTERS or given >= LEAST_SHARE_PARSED * own:
         return None
     return "\n\n".join([text, *(match.group(0) for match in IMAGE_REF_RE.finditer(parsed))]), left_out
@@ -287,7 +288,11 @@ def main() -> None:
                 pages = _markdown_pages(path, wanted, image_dir[0] if image_dir else None)
                 result["dropped"] = {}
                 for at, (index, (number, text)) in enumerate(zip(wanted, pages, strict=True)):
-                    if own := _put_back(doc[index], text):
+                    try:
+                        own = _put_back(doc[index], text)
+                    except RuntimeError:  # MuPDF cannot read it: the page stays as parsed
+                        continue
+                    if own:
                         pages[at] = (number, own[0])
                         result["dropped"][number] = own[1]
                 result["pages"] = pages
