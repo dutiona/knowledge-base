@@ -1014,9 +1014,34 @@ def _broken_text_warning(text: str) -> str | None:
     )
 
 
-_NO_TAGS = re.compile(rb"<!--.*?-->|<(script|style)\b.*?</\1", re.IGNORECASE | re.DOTALL)
-_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
 _META_WITHIN = 4096  # a page names its character set before its text; browsers look at 1,024 bytes
+
+
+class _MetaCharsets(html.parser.HTMLParser):
+    """The character sets that the ``<meta>`` tags of a page name, in their order."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.names: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "meta":
+            return
+        said = {name: value or "" for name, value in attrs}
+        if "charset" in said:
+            self.names.append(said["charset"].strip())
+        elif said.get("http-equiv", "").strip().lower() == "content-type":
+            self.names.extend(re.findall(r"(?i)charset\s*=\s*[\"']?\s*([^\s;\"']+)", said.get("content", "")))
+
+
+def _named_inside(body: bytearray) -> list[str]:
+    """The character sets that the page *body* names in its first bytes."""
+    parser = _MetaCharsets()
+    try:
+        parser.feed(body[:_META_WITHIN].decode("latin-1"))  # a tag that these bytes cut, or a comment, stays unread
+    except Exception:  # as for the page's images: malformed HTML names what was read so far
+        logger.warning("The first bytes of a page could not be read as HTML", exc_info=True)
+    return parser.names
 
 
 def _codec(name: str) -> str | None:
@@ -1025,7 +1050,7 @@ def _codec(name: str) -> str | None:
     try:
         codec = codecs.lookup(name).name
         b"a".decode(codec, errors="replace")  # base64 and rot13 are of no text, idna and undefined refuse this
-    except (LookupError, UnicodeError):
+    except (LookupError, ValueError):  # a UnicodeError, or a NUL in the name
         return None
     if codec == "punycode":  # a hostname codec that decodes a run of digits in quadratic time, after the deadline
         return None
@@ -1040,8 +1065,7 @@ def _decoded(page: _Fetched) -> str:
     try:
         return page.body.decode("utf-8")
     except UnicodeDecodeError:
-        head = _NO_TAGS.sub(b"", page.body[:_META_WITHIN])
-        named = (_codec(name.decode("ascii", "replace")) for name in _META_CHARSET.findall(head))
+        named = map(_codec, _named_inside(page.body))
         codec = next((c for c in named if c and not c.startswith(("utf-16", "utf-32"))), "utf-8")
         return page.body.decode(codec, errors="replace")
 
