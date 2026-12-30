@@ -167,6 +167,16 @@ def test_a_refusal_never_comes_after_the_figures_were_replaced(page, monkeypatch
     assert page.figures() == ["another screenshot"] and "warning" not in result and result["revision"] == 3
 
 
+def test_an_address_that_now_gives_a_text_file_has_no_figures(page):
+    page.images, page.answers = {"a.png": _png(300)}, {300: "of the page"}
+    page.ingest()
+    assert page.figures() == ["of the page"]
+    page.http.handlers["page.example.test"] = lambda _r: httpx.Response(200, text="Moved.")
+    assert "nothing was changed" in page.ingest()["warning"] and page.figures() == ["of the page"]
+    page.http.handlers["page.example.test"] = lambda _r: httpx.Response(200, text="The whole text of a file. " * 40)
+    assert page.ingest()["revision"] == 2 and page.figures() == []
+
+
 def test_a_page_of_figures_alone_still_replaces_them(page):
     page.text, page.images, page.answers = "", {"a.png": _png(300)}, {300: "first"}
     page.render()

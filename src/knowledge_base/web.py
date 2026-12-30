@@ -1260,7 +1260,9 @@ def ingest_url(
         extra_sources = [(rendered_html_for_phase2, rendered_base_url)]
 
     try:
-        if not less and not is_text:  # its images are the page's figures only when its text is the page's
+        if is_text and not less:  # an earlier answer of this address may have been a page with figures
+            _replace_figures(conn, source_uri, (0, None), [])
+        elif not less:  # its images are the page's figures only when its text is the page's
             figures_extracted += _extract_html_images(
                 conn,
                 html,
