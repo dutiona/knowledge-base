@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from collections.abc import Set
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -95,27 +95,22 @@ def test_search_source_type_filter(tmp_path):
     assert len(results) >= 1
 
 
-@pytest.mark.usefixtures("stub_document_embedder")
+@pytest.mark.parametrize("mode", ["fts", "hybrid"])
 @patch("knowledge_base.search.embed_query", _fake_embed_single)
-def test_search_hybrid_uses_keyword_prefilter(tmp_path):
-    """Hybrid search with keyword_prefilter=True extracts intent keywords for FTS."""
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
+def test_the_keyword_prefilter_leaves_the_filler_words_out(tmp_path, mode):
+    conn = get_connection(tmp_path / "test.db")
     init_schema(conn)
+    rust = add_chunk(conn, "Rust handles an error by its type.", source_uri="/docs/rust.md")
+    filler = add_chunk(conn, "What are the words for that?", source_uri="/docs/filler.md")
+    conn.commit()
 
-    md = tmp_path / "paper.md"
-    md.write_text("Rust error handling in async code uses Result types and the ? operator.\n")
-    ingest_file(conn, md)
+    def keyword_leg(prefilter: bool) -> set[int]:
+        trace = SearchTrace()
+        search(conn, "What are the ways for Rust?", mode=mode, keyword_prefilter=prefilter, trace=trace)
+        return set(trace.fts or [])
 
-    # With keyword prefilter, a verbose query should still find the doc
-    results = search(
-        conn,
-        "What are the best practices for Rust error handling in async code?",
-        mode="hybrid",
-        keyword_prefilter=True,
-    )
-    assert len(results) >= 1
-    assert "rust" in results[0].content.lower()
+    assert keyword_leg(False) == {rust, filler}
+    assert keyword_leg(True) == {rust}
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
@@ -139,27 +134,6 @@ def test_search_keyword_prefilter_stopword_only_query(tmp_path):
     )
     assert results
     assert {r.match_type for r in results} == {"vec"}
-
-
-@pytest.mark.usefixtures("stub_document_embedder")
-@patch("knowledge_base.search.embed_query", _fake_embed_single)
-def test_search_fts_with_keyword_prefilter(tmp_path):
-    """FTS-only mode also respects keyword_prefilter."""
-    db_path = tmp_path / "test.db"
-    conn = get_connection(db_path)
-    init_schema(conn)
-
-    md = tmp_path / "doc.md"
-    md.write_text("Neural network architectures for image classification tasks.\n")
-    ingest_file(conn, md)
-
-    results = search(
-        conn,
-        "What neural network is best for image classification?",
-        mode="fts",
-        keyword_prefilter=True,
-    )
-    assert len(results) >= 1
 
 
 # --- the query is compiled into valid FTS5 (#319, #427) ---
@@ -436,6 +410,25 @@ def test_an_embedder_failure_never_names_the_embedder(tmp_path, stub_document_em
     assert f"HTTP {status}" in text
     assert not names_the_embedder(text)
     assert ("retry later" in text) is retry
+
+
+def test_an_embedder_that_cannot_be_reached_is_worth_a_retry(tmp_path, stub_document_embedder):
+    import httpx
+    from fastmcp.exceptions import ToolError
+
+    from tests.conftest import names_the_embedder
+    from tests.declared_env import TEST_EMBED_URL
+
+    conn = get_connection(tmp_path / "test.db")
+    init_schema(conn)
+    stub_document_embedder.answer = Mock(side_effect=httpx.ConnectError(f"connection refused by {TEST_EMBED_URL}"))
+    with (
+        patch("knowledge_base.routes.search._get_conn", return_value=conn),
+        pytest.raises(ToolError, match=r"the embedding service failed \(ConnectError\); retry later") as raised,
+    ):
+        search_index("q")
+
+    assert not names_the_embedder(str(raised.value))
 
 
 def test_an_unknown_space_is_refused_with_its_reason(tmp_path):
@@ -746,7 +739,7 @@ def _crafted_legs(tmp_path, monkeypatch, count: int):
 
 
 @patch("knowledge_base.search.embed_query", _fake_embed_single)
-def test_the_first_results_do_not_depend_on_the_number_asked(tmp_path, monkeypatch):
+def test_a_request_for_more_results_does_not_change_the_first_ones(tmp_path, monkeypatch):
     """One passage is first in the keyword leg and absent from the vector leg; 25 passages stand in both legs between
     ranks 31 and 55. Asking for 20 results used to bring those 25 in front of it."""
     conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 120)
@@ -757,6 +750,19 @@ def test_the_first_results_do_not_depend_on_the_number_asked(tmp_path, monkeypat
 
     assert first[5] == first[10] == first[20] == first[30]
     assert lone in first[20]
+
+
+@patch("knowledge_base.search.embed_query", _fake_embed_single)
+def test_a_request_for_a_few_results_gives_the_first_of_a_longer_one(tmp_path, monkeypatch):
+    """Five passages stand in both legs between ranks 16 and 20: three times the 5 asked for would not reach them."""
+    conn, ids, give = _crafted_legs(tmp_path, monkeypatch, 60)
+    both = ids[:5]
+    give([*ids[5:20], *both, *ids[20:30]], [*ids[30:45], *both, *ids[45:55]])
+
+    asked = {top_k: [hit.chunk_id for hit in search(conn, "passage", top_k=top_k)] for top_k in (1, 5, 10, 30)}
+
+    assert asked[5] == both
+    assert all(found == asked[30][:top_k] for top_k, found in asked.items())
 
 
 @pytest.mark.parametrize("mode", ["fts", "vec"])
