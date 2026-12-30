@@ -33,7 +33,8 @@ class SearchResult:
     the filters; ``also_in`` names the others that hold it. ``revision`` counts for the cited document only, and
     ``ingested_at`` is when its row was stored. ``observed_at``, the last time an ingest found the document's current
     text, is None when the cited passage is not part of it. Times are in UTC. ``pages`` are those of a PDF that the
-    passage comes from, from 1, or None when they are not known closely (``_shown_pages``).
+    passage comes from, from 1, or None when they are not known closely (``_shown_pages``). ``paper`` holds what is
+    known of the title, the authors' line and the year of the paper registered for the cited document.
     """
 
     chunk_id: int
@@ -48,6 +49,7 @@ class SearchResult:
     observed_at: str | None
     also_in: list[str] = field(default_factory=list)
     pages: list[int] | None = None
+    paper: dict = field(default_factory=dict)
 
     @property
     def superseded(self) -> bool:
@@ -82,6 +84,37 @@ def _shown_pages(metadata: str) -> list[int] | None:
     pages = held.get("pages")
     known = isinstance(pages, list) and (len(pages) == 1 or (len(pages) <= _SHOWN_PAGES and "own_pages" in held))
     return pages if known and all(type(page) is int and page > 0 for page in pages) else None
+
+
+def _authors_line(authors: str | None) -> str | None:
+    """A paper's stored *authors* as a citation names them, or None when the record does not name each one."""
+    try:
+        names = json.loads(authors or "[]")
+    except ValueError:
+        return None
+    if not (isinstance(names, list) and names and all(isinstance(name, str) and name.strip() for name in names)):
+        return None
+    return " and ".join(names) if len(names) < 3 else f"{names[0]} et al."
+
+
+def _name_papers(conn: sqlite3.Connection, results: list[SearchResult]) -> None:
+    """Fill in the ``paper`` of each result whose cited document is a registered paper's file."""
+    rows = _batched_select(
+        conn,
+        "SELECT f.path, p.title, p.authors, p.year FROM paper_paths f JOIN papers p ON p.id = f.paper_id"
+        " WHERE f.path IN ({ph})",
+        list({result.source_uri for result in results}),
+    )
+    known = {
+        row["path"]: {
+            "title": row["title"] if row["title"].strip() else None,
+            "authors": _authors_line(row["authors"]),
+            "year": row["year"] if isinstance(row["year"], int) else None,
+        }
+        for row in rows
+    }
+    for result in results:
+        result.paper = {name: value for name, value in known.get(result.source_uri, {}).items() if value is not None}
 
 
 # Default parameters for Reciprocal Rank Fusion merge
@@ -514,6 +547,7 @@ def search(
                 )
             )
 
+    _name_papers(conn, results)
     return results
 
 

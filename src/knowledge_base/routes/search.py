@@ -62,6 +62,8 @@ def search_index(
     ``revision`` counts for the cited document only; ``ingested_at`` is when that revision was stored and
     ``observed_at`` the last time its text was found unchanged, not when the document was published.
     ``pages`` are a PDF passage's pages, counted from the file's first; absent when they are not known closely.
+    ``title``, ``authors`` and ``year`` are of the paper registered for the cited document, as recorded, and are quoted
+    too; absent when not known.
 
     Args:
         query: Natural language search query. Its words are matched as plain terms:
@@ -148,6 +150,7 @@ def search_index(
                 "content": r.content,
                 "source_type": r.source_type,
                 "source_uri": r.source_uri,
+                **r.paper,
                 "chunk_index": r.chunk_index,
                 "score": round(r.score, 6),
                 "match_type": r.match_type,
