@@ -636,6 +636,20 @@ def test_backfill_writes_nothing_for_a_chunk_changed_while_it_embeds(tmp_path):
     other.close()
 
 
+def test_a_removal_passes_over_a_space_whose_table_is_gone(tmp_path):
+    """A cleanup killed between its two steps leaves the space's row without its table."""
+    conn = _setup(tmp_path)
+    gone = _add_chunk(conn, "zero", 0)
+    insert_chunk_vec(conn, gone, [0.1] * 4)
+    conn.commit()
+    create_space(conn, "s", "m", 4)
+    conn.execute("DROP TABLE chunks_vec_s")
+
+    assert release_chunks(conn, "/test/paper.pdf", [gone]) == 1
+
+    assert conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == 0
+
+
 def test_a_refusal_ends_with_its_chunk_its_content_or_its_space(tmp_path, monkeypatch):
     conn = _setup(tmp_path)
     deleted = _add_chunk(conn, "zero", 0)
