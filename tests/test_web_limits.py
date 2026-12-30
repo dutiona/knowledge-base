@@ -457,8 +457,8 @@ def test_a_page_sent_as_plain_text_is_read_as_a_page(kb_conn, http_requests, sta
 
 
 def test_a_text_file_is_never_said_to_be_stored_in_part(kb_conn, http_requests):
-    """Read as a page, its entities would make many words of one."""
-    body = "&nbsp;".join(f"word{n}" for n in range(300)).encode()
+    """Read as a page, its tags would part what is one word as it stands."""
+    body = "".join(f"<p>word{n}</p>" for n in range(300)).encode()
     _serve(http_requests, {"/start": _page(body, {"content-type": "text/plain"})})
     assert "warning" not in ingest_url(kb_conn, _URL)
 
