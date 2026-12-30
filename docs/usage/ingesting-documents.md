@@ -245,6 +245,9 @@ You can force a file to be treated as code (or as any other type but `figure`, w
 Use the `ingest_url` tool. Content is extracted with trafilatura (strips boilerplate, extracts main text and tables).
 Over HTTP the server stores the page's text only: `--http` refuses to run with vision or the browser fallback on.
 
+A file that the server sends as `text/plain` or `text/markdown`, such as a README on a code host or an RFC, is stored as
+it comes, unless it begins as an HTML page. One that holds NUL bytes near its start is refused as a binary file.
+
 The page is read in the character set that its `Content-Type` header names. Without one it is read as UTF-8 when all of
 it is UTF-8, else in the set that the page names itself in its first 4,096 bytes (`<meta charset="windows-1252">`). A
 name that Python does not know, such as `windows-31j`, counts as none, and so does a tag that says UTF-16 or

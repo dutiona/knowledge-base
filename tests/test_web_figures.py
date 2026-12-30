@@ -28,7 +28,7 @@ class _Page:
     """A page and what surrounds it. An image is known by its width, and ``answers`` holds what vision says of it."""
 
     def __init__(self, conn, http, tmp_path) -> None:
-        self.conn, self.tmp_path = conn, tmp_path
+        self.conn, self.http, self.tmp_path = conn, http, tmp_path
         self.images: dict[str, httpx.Response | bytes] = {}
         self.static: list[str] | None = None  # the images the HTML names, when not all
         self.text = ARTICLE
@@ -137,6 +137,18 @@ def test_a_page_whose_text_is_refused_keeps_its_figures(page):
             assert page.figures() == ["element", "inline", "screenshot"] and warning in result["warning"]
             assert (result["figures_extracted"], result["figures_failed"]) == (0, 0)
             assert bool(result["words"]) is bool(text)
+
+
+def test_a_text_file_is_not_rendered_and_its_tags_are_its_text(page):
+    """A short README by its address, with a picture in it (#885)."""
+    page.images, page.answers = {"a.png": _png(300)}, {300: "a picture", 500: "a screenshot"}
+    page.render(screenshot=500)
+    text = '# A library\n\n<img src="https://img.example.test/a.png">\n'
+    page.http.handlers["page.example.test"] = lambda _r: httpx.Response(200, text=text)
+    result = page.ingest()
+
+    assert (result["browser_rendered"], page.figures()) == (False, []) and "warning" not in result
+    assert [r["content"] for r in page.conn.execute("SELECT content FROM passages")] == [text]
 
 
 def test_a_page_of_figures_alone_still_replaces_them(page):

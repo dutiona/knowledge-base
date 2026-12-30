@@ -41,6 +41,7 @@ from .utils import (
     validate_base_url,
 )
 from .ingest import (
+    _BINARY_PROBE_BYTES,
     Figure,
     _embed_with_config,
     ingest_text,
@@ -947,6 +948,8 @@ class _Fetched:
     url: httpx.URL
     charset: str | None
     """What the ``Content-Type`` header names, if anything."""
+    kind: str
+    """The type and subtype of that header, in lower case."""
 
 
 #: The userinfo of an http(s) URL inside a message, up to the authority's last "@".
@@ -994,7 +997,8 @@ def _fetch(client: httpx.Client, url: str) -> _Fetched:
                         body += chunk
                         deadline_left()
                     deadline_left()
-                    return _Fetched(body, response.url, response.charset_encoding)
+                    kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    return _Fetched(body, response.url, response.charset_encoding, kind)
                 finally:
                     response.close()
     except DeadlineExceeded:
@@ -1042,6 +1046,11 @@ def _decoded(page: _Fetched) -> str:
         named = (_codec(name.decode("ascii", "replace")) for name in _META_CHARSET.findall(page.body[:_META_WITHIN]))
         codec = next((c for c in named if c and not c.startswith(("utf-16", "utf-32"))), "utf-8")
         return page.body.decode(codec, errors="replace")
+
+
+_TEXT_KINDS = {"text/plain", "text/markdown", "text/x-markdown"}
+# Atomic and possessive: a file of comments alone would take exponential time to refuse.
+_PAGE_START = re.compile(r"(?>\s|<!--.*?-->)*+<(?:!doctype\s+html|html)\b", re.IGNORECASE | re.DOTALL)
 
 
 # ---------------------------------------------------------------------------
@@ -1111,12 +1120,22 @@ def ingest_url(
     except (httpx.HTTPError, httpx.InvalidURL) as e:  # InvalidURL (a bad port, a control character) is no HTTPError
         raise ValidationError(f"Failed to fetch {source_uri}: {_USERINFO.sub(r'\1', str(e))}") from e
 
-    html = _decoded(fetched)
-    text, read_html = trafilatura.extract(html, include_links=False, include_tables=True) or "", html
+    html = _decoded(fetched).removeprefix("\ufeff")
+    # A README or an RFC by its address is its own text (#885); a server may send a page under that type, too.
+    is_text = fetched.kind in _TEXT_KINDS and not _PAGE_START.match(html)
+    if is_text and "\0" in html[:_BINARY_PROBE_BYTES]:
+        raise ValidationError(
+            f"Failed to read {source_uri}: it is sent as text and holds NUL bytes, as a binary file does"
+        )
     extracted_title = None
-    metadata = trafilatura.extract_metadata(html)
-    if metadata and metadata.title:
-        extracted_title = metadata.title
+    if is_text:
+        text = html
+    else:
+        text = trafilatura.extract(html, include_links=False, include_tables=True) or ""
+        metadata = trafilatura.extract_metadata(html)
+        if metadata and metadata.title:
+            extracted_title = metadata.title
+    read_html = html
 
     browser_rendered = False
     figures_extracted = 0
@@ -1129,7 +1148,7 @@ def ingest_url(
         return None if allow_less_text and text.strip() else less_than_stored(conn, source_uri, text)
 
     # Browser fallback: if trafilatura got insufficient content, try rendering
-    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS:
+    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS and not is_text:
         browser_config = _get_browser_config(conn)
         if browser_config:
             render_result = _render_with_browser(url, browser_config)
@@ -1207,7 +1226,7 @@ def ingest_url(
         extra_sources = [(rendered_html_for_phase2, rendered_base_url)]
 
     try:
-        if not less:  # its images are the page's figures only when its text is the page's
+        if not less and not is_text:  # its images are the page's figures only when its text is the page's
             figures_extracted += _extract_html_images(
                 conn,
                 html,
@@ -1231,7 +1250,7 @@ def ingest_url(
 
     if not text.strip():
         warning = "the page's text was not stored: no text was found in this page."
-        if rendered_html_for_phase2 is None:
+        if rendered_html_for_phase2 is None and not is_text:
             warning += " A page that builds its text with a script needs browser rendering."
         if stored_letters(conn, source_uri):
             warning += " The text stored from it earlier stays."
