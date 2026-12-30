@@ -97,9 +97,9 @@ characters cannot be converted. This is for supplied pages only: Markdown files 
 The last condition exists because a reader of images can drop text: a model was seen to stop after the first column of
 a page. KB compares each stretch of prose of the parser's page (a paragraph of 25 words or more, in windows of 60 words
 when it is longer) with the supplied page, and refuses the page when under a quarter of a stretch's three-word sequences
-are found there. A publisher's stamp is no prose of the page: a licence or download line, the same words but for its
-numbers, among the first or the last two paragraphs of three pages or more and of half of them. The check sees dropped
-prose only. It does not see an invented word, a wrong symbol in a formula, a dropped
+are found there. A publisher's stamp does not count: a licence or download line, or any other paragraph of 25
+words or more that stands with the same words, but for its numbers, among the first or the last two paragraphs of three
+pages or more and of half of all pages. The check sees dropped prose only. It does not see an invented word, a wrong symbol in a formula, a dropped
 item of under 25 words, or text the parser itself did not read as prose. It refused none of the 383 damaged pages it was
 measured on, and 28 of 535 undamaged ones with a formula or a table; how many of those 28 were sound is not known.
 
