@@ -1041,7 +1041,7 @@ def test_a_page_stored_in_part_says_so(http_requests, kb_conn):
     http_requests.handlers["example.com"] = _respond(html=_sections(5, 12))
     result = ingest_url(kb_conn, "https://example.com/post")
     said = re.fullmatch(
-        r"the text taken from this page has 180 words, and a plainer reading of the page finds about (\d+)\. "
+        r"the text taken from this page has 180 words, and a plainer reading of the page finds about (\d+) words\. "
         r"The others can be comments and lists around the text, or a part of the text that was not taken: "
         r"compare the stored text with the page\. ingest_text stores a text that you pass in\.",
         result["warning"],
@@ -1055,11 +1055,11 @@ def test_a_page_stored_in_part_says_so(http_requests, kb_conn):
 
 
 @pytest.mark.usefixtures("stub_document_embedder")
-def test_a_failed_plainer_reading_stores_the_page_all_the_same(http_requests, kb_conn):
+def test_a_failed_plainer_reading_stores_the_page_and_says_so(http_requests, kb_conn):
     http_requests.handlers["example.com"] = _respond(html=_sections(5, 12))
     with patch("knowledge_base.web.trafilatura.baseline", side_effect=RuntimeError("a broken page")):
         result = ingest_url(kb_conn, "https://example.com/post")
-    assert result["chunks_added"] > 0 and "warning" not in result
+    assert result["chunks_added"] > 0 and "could not be checked" in result["warning"]
 
 
 @pytest.mark.usefixtures("stub_document_embedder")

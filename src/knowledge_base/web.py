@@ -1007,24 +1007,23 @@ def _fetch(client: httpx.Client, url: str) -> _Fetched:
 
 
 def _partial_text_warning(html: str, text: str) -> str | None:
-    """Why *text*, read from *html*, may be a part of the page, or None (#869).
+    """Why *text*, taken from *html*, may be a part of the page, or None (#869).
 
     trafilatura keeps one block of a page. Its plainer reading keeps every paragraph, comments and menus included: on 70
     pages, three gave less than half of that, one a post cut after its first section, one an article above its readers'
     comments. So the difference is told, and that reading is never stored.
     """
     try:
-        plainer = trafilatura.baseline(html)[1]
-    except Exception:  # it only adds a sentence: the page is stored without it
+        taken, found = len(text.split()), len(trafilatura.baseline(html)[1].split())
+    except Exception:  # it only adds a sentence: the page is stored all the same
         logger.warning("The plainer reading of a page failed", exc_info=True)
-        return None
-    taken, found = len(text.split()), len(plainer.split())
+        return "whether the text taken from this page is all of it could not be checked: compare it with the page."
     if found < _PARTIAL_MIN_WORDS or 2 * taken >= found:
         return None
     return (
-        f"the text taken from this page has {taken:,} words, and a plainer reading of the page finds about {found:,}. "
-        "The others can be comments and lists around the text, or a part of the text that was not taken: compare the "
-        "stored text with the page. ingest_text stores a text that you pass in."
+        f"the text taken from this page has {taken:,} words, and a plainer reading of the page finds about {found:,} "
+        "words. The others can be comments and lists around the text, or a part of the text that was not taken: "
+        "compare the stored text with the page. ingest_text stores a text that you pass in."
     )
 
 
@@ -1149,7 +1148,7 @@ def ingest_url(
                     if tmpdir:
                         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    partial = _partial_text_warning(read_html, text)  # before the page's images and text are stored
+    partial = _partial_text_warning(read_html, text) if text.strip() else None  # before the text is stored
 
     # Extract inline images from HTML.
     # Phase 1: always parse static HTML.
