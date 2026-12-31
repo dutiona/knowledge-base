@@ -975,13 +975,26 @@ def _lines(name: str, count: int) -> list[str]:
         ([f"With $x$ before. {line}" for line in _lines("one", 60)], None),
         ([f"{line} With $x$ behind." for line in _lines("one", 60)], None),
         ([line.replace("one", "two") for line in _lines("one", 60)], "1 of the 1"),
+        ([line.replace(" ", " $y$ ") for line in _lines("one", 60)], None),
+        ([f"{line} ${n}" for n, line in enumerate(_lines("one", 60))], None),
     ],
-    ids=["whole", "less than half gone", "more than half gone", "another beginning", "another end", "a like one"],
+    ids=[
+        "whole",
+        "less than half gone",
+        "more than half gone",
+        "another beginning",
+        "another end",
+        "a like one",
+        "full of formulas",
+        "a shell's signs",
+    ],
 )
 def test_an_article_is_known_by_its_lines(text, told):
     code = f"<script>{'let x = 1; ' * 500}</script>" + _article("a comment inside it", 5)
-    for tag in ("p", "div"):
-        inner = "".join(f"<{tag}>{line}</{tag}>" for line in _lines("one", 60)) + code
+    formula = " <math><mi>y</mi></math> " if "$y$" in text[0] else " "
+    coloured = "".join(f"<p>{line.replace(',', '<i>,</i>')}</p>" for line in _lines("one", 60))
+    for lines in ("<br>".join(_lines("one", 60)), coloured):
+        inner = lines.replace(" ", formula) + code
         said = _left_articles_warning(f"<html><body><article>{inner}</article></body></html>", "\n".join(text))
         assert said is None if told is None else said and f" {told} articles" in said
 
@@ -1041,6 +1054,9 @@ def test_an_address_that_gives_no_page_says_what_it_gives(kb_conn, http_requests
 def test_a_page_without_text_is_still_a_page(kb_conn, http_requests, kind):
     _serve(http_requests, {"/start": _page(b"<html><body></body></html>", {"content-type": kind})})
     assert "no text was found in this page" in ingest_url(kb_conn, _URL)["warning"]
+    if kind != "application/octet-stream":
+        _serve(http_requests, {"/start": _page(b"", {"content-type": kind})})
+        assert "no text was found in this page" in ingest_url(kb_conn, _URL)["warning"]
 
 
 def test_a_pdf_is_not_given_to_the_browser(kb_conn, http_requests):

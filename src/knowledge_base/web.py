@@ -1247,11 +1247,12 @@ def _left_articles_warning(html: str, text: str) -> str | None:
     """
     tree = trafilatura.load_html(html)
     articles = [] if tree is None else tree.xpath("//article[not(ancestor::article)]")
-    stored = re.sub(r"\$[^$]*\$", " ", text).split() if articles else []
+    stored = re.findall(r"\w+", re.sub(r"\$[^$\n]*\$", " ", text)) if articles else []
     taken = {tuple(stored[n : n + 5]) for n in range(len(stored))}
     left = 0
     for article in articles:
-        words = " ".join(article.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::math)]")).split()
+        own = article.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::math)]")
+        words = re.findall(r"\w+", " ".join(own))
         gone = 5 * sum(tuple(words[n : n + 5]) not in taken for n in range(0, len(words) - 4, 5))
         left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > len(words)
     if not left:
