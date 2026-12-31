@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -1090,34 +1091,46 @@ _PAGE_START = re.compile(
 _LATEX_ENCODING = re.compile(r"(?i)\b(la)?tex\b")
 
 
+def _is_hidden(element) -> bool:
+    style = (element.get("style") or "").replace(" ", "").lower()
+    return element.get("hidden") is not None or element.get("aria-hidden") == "true" or "display:none" in style
+
+
+def _as_text(text: str) -> str:
+    """*text* without the control characters that lxml takes from a page and does not take back."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\ufffe\uffff]", "", text)
+
+
 def _write_formulas(tree) -> None:
     """Put the LaTeX of each MathML formula, or else its letters, in its place."""
     for formula in list(tree.iter("math")):
         given = [n.text_content() for n in formula.iter("annotation") if _LATEX_ENCODING.search(n.get("encoding", ""))]
         tex = next(filter(str.strip, [*given, formula.get("alttext", "")]), "")
         letters = "".join(formula.xpath(".//text()[not(ancestor::annotation or ancestor::annotation-xml)]"))
-        said, tail = f"${' '.join(tex.split())}$" if tex else " ".join(letters.split()), formula.tail
-        apart = formula.get("display") == "block" or not tex  # as the page shows it
+        said = _as_text(f"${' '.join(tex.split())}$" if tex else " ".join(letters.split()))
+        apart, tail, parent = formula.get("display") == "block", formula.tail, formula.getparent()
+        in_line = (
+            next(formula.iterancestors("p", "li", "td", "th", "dd", "dt", "h1", "h2", "h3", "h4"), None) is not None
+        )
         formula.clear()
-        formula.tag, formula.text, formula.tail = "span", f" {said} " if apart else said, tail
+        # As the page shows it: on a line of its own, or, when it is letters alone, apart from the words around it.
+        formula.tag = "p" if apart and not in_line else "span"
+        formula.text, formula.tail = f" {said} " if apart or not tex else said, tail
+        if _is_hidden(parent) and parent.text_content().strip() == said:  # a wiki shows a picture of it instead
+            parent.attrib.clear()
 
 
 def _write_captions(tree) -> None:
-    """Make each caption a paragraph after its figure, which trafilatura drops whole unless it holds a table."""
-    for hidden in tree.xpath("(.//figure | .//figcaption)[@hidden or @aria-hidden='true']"):
-        for caption in list(hidden.iter("figcaption")):
-            caption.clear(keep_tail=True)
-    seen = set(tree.xpath(".//figure[descendant::table]"))
-    for figure in list(tree.iter("figure")):
-        if figure in seen or figure.getparent() is None:
-            continue
-        seen.update(figure.iter("figure"))
-        for caption in reversed(list(figure.iter("figcaption"))):  # reversed: each goes right after the figure
-            caption.tail, figure.tail = figure.tail, None
-            figure.addnext(caption)
-    for caption in tree.iter("figcaption"):
-        caption.tag = "p"
-        caption.attrib.clear()  # trafilatura drops an element whose class says "caption", too
+    """Make each caption a paragraph, and keep the figure, which trafilatura drops whole unless it holds a table."""
+    for figure in tree.iter("figure"):
+        if not _is_hidden(figure):
+            figure.tag = "div"
+    for caption in list(tree.iter("figcaption")):
+        for block in caption.iter("div", "p", "li", "br"):
+            block.tail = f" {block.tail or ''}"
+        said, tail = "" if _is_hidden(caption) else _as_text(" ".join(caption.text_content().split())), caption.tail
+        caption.clear()  # trafilatura drops an element whose class says "caption", too
+        caption.tag, caption.text, caption.tail = "p", said, tail
 
 
 def _mark_code(tree) -> Callable[[str], str]:
@@ -1138,28 +1151,39 @@ def _mark_code(tree) -> Callable[[str], str]:
         for line in block.iter("div", "li", "p"):  # a line that is an element begins and ends one
             empty = blank if all(text in ("", "\n") for text in line.itertext()) else ""
             line.text, line.tail = edge + empty + (line.text or ""), edge + (line.tail or "")
-        code, tail = re.sub(f"(?:\n?{edge})+\n?", "\n", "".join(block.itertext())), block.tail
-        code = code.replace(f"{blank}\n", "\n").strip("\n")
-        block.clear()
+        code = _as_text(block.text_content()).replace("\xa0", " ")
+        code = re.sub(f"(?:\n?{edge})+\n?", "\n", code).replace(f"{blank}\n", "\n").strip("\n")
         # The reader weighs a block by its words, so one blank stays between two of them: the last of several, or one
         # more after the end of a line whose next one is not indented.
         code = re.sub(" +(?= )", lambda blanks: blank * len(blanks[0]), code)
         code = code.replace(f"\n{blank}", indented + blank).replace("\n ", f"{indented} ").replace("\n", f"{line_end} ")
         code = blank + code[1:] if code.startswith(" ") else code
-        block.text, block.tail = code.replace("\t", tab), tail
+        del block[:]
+        block.text = code.replace("\t", tab)
     back = {ord(blank): " ", ord(tab): "\t", ord(line_end): "\n", ord(indented): "\n"}
     return lambda text: text.replace(f"{line_end} ", "\n").translate(back)
 
 
 def _page_text(html: str) -> str:
-    """The main text of a page, by trafilatura, with the formulas, the form of code and the captions it drops (#893)."""
-    tree = trafilatura.load_html(html)
-    if tree is None:
-        return ""
-    _write_formulas(tree)
-    _write_captions(tree)
-    code_back = _mark_code(tree)
-    return code_back(trafilatura.extract(tree, include_links=False, include_tables=True) or "")
+    """The main text of a page, by trafilatura, with the formulas, the form of code and the captions it drops (#893).
+
+    It weighs the parts of a page by their text, so what is added can cost a part that it took without. Then, or when
+    the page cannot be prepared, the text is trafilatura's alone.
+    """
+    alone = trafilatura.extract(html, include_links=False, include_tables=True) or ""
+    try:
+        tree = trafilatura.load_html(html)
+        if tree is None:
+            return alone
+        _write_formulas(tree)
+        _write_captions(tree)
+        code_back = _mark_code(tree)
+        text = code_back(trafilatura.extract(tree, include_links=False, include_tables=True) or "")
+    except Exception:
+        logger.warning("The formulas, code and captions of a page could not be read", exc_info=True)
+        return alone
+    lost = Counter(filter(str.isalnum, alone)) - Counter(filter(str.isalnum, text))
+    return alone if lost else text
 
 
 def _partial_text_warning(html: str, text: str) -> str | None:

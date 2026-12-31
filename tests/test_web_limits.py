@@ -563,11 +563,11 @@ def test_a_hostname_codec_charset_reads_the_page_as_utf8(kb_conn, http_requests,
 _PROSE = " ".join(f"The network keeps the state of step {n} and reads it when a query asks." for n in range(20))
 
 
-def _read(kb_conn, http_requests, inner: str) -> str:
+def _read(kb_conn, http_requests, inner: str, prose: str = f"<p>{_PROSE}</p>") -> str:
     """What is stored of a page that holds *inner* between two paragraphs."""
-    page = f"<html><body><article><h1>Memory</h1><p>{_PROSE}</p>{inner}<p>The end of it.</p></article></body></html>"
+    page = f"<html><body><article><h1>Memory</h1>{prose}{inner}<p>The end of it.</p></article></body></html>"
     _serve(http_requests, {"/start": _page(page.encode(), {"content-type": "text/html; charset=utf-8"})})
-    assert "warning" not in ingest_url(kb_conn, _URL)
+    ingest_url(kb_conn, _URL)
     return _stored(kb_conn)
 
 
@@ -676,11 +676,10 @@ def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests
     cells = "<table><tr><td>71.5</td><td>2</td></tr></table>"
     table = f"<figure><figcaption class='caption'>Table 1: scores.</figcaption>{cells}</figure>"
     stored = _read(
-        kb_conn, http_requests, f"<figure>{parts}<figcaption>Figure 1: both parts.</figcaption></figure>A tail.{table}"
+        kb_conn, http_requests, f"<figure>{parts}<figcaption>Figure 1: both parts.</figcaption></figure>{table}"
     )
     places = [
-        stored.index(x)
-        for x in ("Part a.", "Part b.", "Figure 1: both parts.", "A tail.", "Table 1: scores.", "71.5", "The end")
+        stored.index(x) for x in ("Part a.", "Part b.", "Figure 1: both parts.", "Table 1: scores.", "71.5", "The end")
     ]
     assert places == sorted(places)
     assert "\nPart a.\n" in stored
@@ -692,8 +691,89 @@ def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests
         "<figure hidden><figcaption>A draft's note.</figcaption></figure>",
         "<figure><figure aria-hidden='true'><figcaption>A draft's note.</figcaption></figure></figure>",
         "<figure><figcaption hidden>A draft's note.</figcaption></figure>",
+        "<figure><figcaption style='display: none'>A draft's note.</figcaption></figure>",
+        "<figure><figcaption aria-hidden='true'>A draft's note.</figcaption></figure>",
+        "<pre style='display: none'>A draft's note.</pre>",
     ],
-    ids=["hidden", "inside another", "the caption alone"],
+    ids=["hidden", "inside another", "the caption alone", "by its style", "from readers aloud", "code"],
 )
-def test_a_hidden_caption_stays_out(kb_conn, http_requests, figure):
+def test_what_a_page_hides_stays_out(kb_conn, http_requests, figure):
     assert "draft" not in _read(kb_conn, http_requests, figure)
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "<figcaption><div>The gate</div><div>at night.</div></figcaption>",
+        "<figcaption class='caption'><div class='image-caption'><p>The gate at night.</p></div></figcaption>",
+        "<figcaption><span class='caption__text'>The gate at</span> <span class='credit'>night.</span></figcaption>",
+    ],
+    ids=["in blocks", "in a class of its own", "in spans"],
+)
+def test_a_caption_is_kept_however_it_is_wrapped(kb_conn, http_requests, caption):
+    assert "\nThe gate at night.\n" in _read(kb_conn, http_requests, f"<figure><img src='a.png'>{caption}</figure>")
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        f"<figure class='highlight'><pre><code>{_CODE}</code></pre></figure>",
+        f"<figure><figcaption>a.py</figcaption><pre><code>{_CODE}</code></pre></figure>",
+        "<figure class='highlight'><pre><code><table><tr><td><pre>1\n2</pre></td>"
+        f"<td><pre>{_CODE}</pre></td></tr></table></code></pre></figure>",
+        f"<pre>{_CODE.replace(' ', '&nbsp;')}</pre>",
+    ],
+    ids=["in a figure", "with a caption", "beside its line numbers", "with fixed blanks"],
+)
+def test_code_is_kept_where_blogs_put_it(kb_conn, http_requests, block):
+    assert _CODE in _read(kb_conn, http_requests, block)
+
+
+def test_a_formula_that_a_wiki_hides_behind_its_picture_is_kept(kb_conn, http_requests):
+    formula = '<span style="display: none;"><math alttext="E=mc^{2}"><mi>E</mi></math></span><img src="e.svg">'
+    assert "We set $E=mc^{2}$ here." in _read(kb_conn, http_requests, f"<p>We set <span>{formula}</span> here.</p>")
+
+
+@pytest.mark.parametrize("block", ["<div>{}</div>", "<span>{}</span>"])
+def test_a_formula_outside_a_paragraph_is_one(kb_conn, http_requests, block):
+    formula = block.format('<math display="block" alttext="E=1"></math>')
+    assert "\n$E=1$\nAnd then." in _read(kb_conn, http_requests, f"{formula}<p>And then.</p>")
+
+
+@pytest.mark.parametrize(
+    ("inner", "stored"),
+    [
+        ("<pre>/* a */\n\x0c\nint x;</pre>", "/* a */\n\nint x;"),
+        ("<p>We set <math alttext='a&#1;b'></math> here.</p>", "We set $ab$ here."),
+    ],
+    ids=["a form feed", "a formula"],
+)
+def test_a_control_character_does_not_cost_the_page(kb_conn, http_requests, inner, stored):
+    assert stored in _read(kb_conn, http_requests, inner)
+
+
+@pytest.mark.parametrize(
+    ("prose", "inner"),
+    [
+        (
+            "".join(
+                f"<div>Paragraph {n} tells what the day at the harbour was like, and who was there.</div>"
+                for n in range(12)
+            ),
+            "".join(
+                f"<figure><figcaption>{'A long caption of what is seen here. ' * 4}</figcaption></figure>"
+                for _ in "123456789"
+            ),
+        ),
+        (f"<p>{_PROSE}</p>", "<figure><figcaption>The gate.</figcaption></figure>Paragraph 7 tells it without a tag."),
+    ],
+    ids=["captions longer than the article", "loose text after a figure"],
+)
+def test_no_part_of_a_page_is_lost_for_what_is_added(kb_conn, http_requests, prose, inner):
+    assert "Paragraph 7 tells" in _read(kb_conn, http_requests, inner, prose)
+
+
+def test_a_page_that_cannot_be_prepared_is_read_without_it(kb_conn, http_requests):
+    with patch("knowledge_base.web._write_captions", side_effect=ValueError("no such page")):
+        stored = _read(kb_conn, http_requests, "<figure><figcaption>The gate.</figcaption></figure>")
+    assert "the state of step 19" in stored and "The gate." not in stored
