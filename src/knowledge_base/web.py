@@ -20,6 +20,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 import httpx
 import trafilatura
 
+from .documents import document_name, other_spellings
 from .exceptions import ValidationError
 from .settings import (
     BROWSER_VAR,
@@ -1254,7 +1255,7 @@ def ingest_url(
     text or Markdown, which is stored as it comes, without figures or a title.
     Falls back to browser rendering when trafilatura extracts insufficient content.
 
-    The document is stored under the URL without its userinfo, in *session_id* when one is given. Its text is stored as
+    The document is stored under :func:`document_name`, in *session_id* when one is given. Its text is stored as
     ``ingest_text`` does, which deletes none; its figures are replaced, but one whose new description fails stays and
     is counted in ``figures_failed``. A page that gives less than half of the letters and digits of its current text
     changes nothing, unless *allow_less_text*: a login or consent form often answers with status 200 (#881).
@@ -1262,9 +1263,13 @@ def ingest_url(
     Returns ``url``, ``source_uri``, ``source_type``, ``browser_rendered``, ``figures_extracted``, ``figures_failed``,
     ``words`` of the text taken from the page, ``chunks_added`` and ``chunks_skipped``, ``revision`` and
     ``chunks_superseded`` when that text was stored, and ``title`` when a chunk was added. A ``warning`` says that the
-    page has no text, that it was refused for its little text, or that much less was stored than it holds. Raises
+    page has no text, that it was refused for its little text, that much less was stored than it holds, or that it also
+    stands under other spellings of its address. Raises
     ValidationError for a URL that is refused or cannot be fetched.
     """
+    url = url.strip(" ")
+    if re.search(r"[\x00-\x1f\x7f]", url):  # urlparse passes over some, and then no userinfo would be found
+        raise ValidationError("URL must hold no control characters")
     try:
         parsed = urlparse(url)
     except ValueError as e:  # an unclosed IPv6 bracket
@@ -1274,7 +1279,13 @@ def ingest_url(
     if not parsed.hostname:
         raise ValidationError("URL must include a hostname")
     # The page is stored and logged under its URL without userinfo; it is fetched with all of it (#592).
-    source_uri = without_userinfo(url)
+    source_uri = document_name(conn, url)
+    also = ""
+    if others := other_spellings(conn, source_uri):
+        also = (
+            " This page is also stored under another spelling of its address, and that text stays as it was: "
+            + ", ".join(others)
+        )
     # The client floors and pins the first request and every redirect hop, so a refused hop is never sent and
     # raises ValidationError (#572); _fetch bounds the fetch's size, redirects and time (#588).
     try:
@@ -1415,7 +1426,7 @@ def ingest_url(
             warning += " A page that builds its text with a script needs browser rendering."
         if stored_letters(conn, source_uri):
             warning += " The text stored from it earlier stays."
-        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning}
+        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning + also}
 
     if less:
         warning = (
@@ -1424,7 +1435,7 @@ def ingest_url(
             "consent form, or a notice. If the shorter text is right, ingest it again with allow_less_text "
             "(knowledge-base-ingest ingest-url --allow-less-text)."
         )
-        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning}
+        return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning + also}
 
     stored = ingest_text(
         conn,
@@ -1444,5 +1455,6 @@ def ingest_url(
                 "removed: ingest it again to remove them."
             )
             warning = f"{warning} {left}".strip()
+    warning = (warning + also).strip()
     answer = {**_base_result, **stored} | ({"warning": warning} if warning else {})
     return answer | ({"title": extracted_title} if stored["chunks_added"] else {})

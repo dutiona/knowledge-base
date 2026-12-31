@@ -38,7 +38,7 @@ from .db import (
 )
 from .migrate import _main_db_path
 from .redact import redact_json, scrub
-from .documents import document_name, document_path, naming_folder
+from .documents import document_name, document_path, naming_folder, other_spellings
 from .embed_swap import declared_provider_config, record_truncation, space_embedder
 from .embeddings import Cuts, split_inputs
 from .exceptions import (
@@ -1187,7 +1187,8 @@ def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
     since nothing can tell. The name is taken as it is stored.
     """
     uri = without_userinfo(source_uri)  # ingest stores a URL without its userinfo
-    is_file = not uri.lower().startswith(("http://", "https://", "content://"))
+    is_page = uri.lower().startswith(("http://", "https://"))
+    is_file = not is_page and not uri.lower().startswith("content://")
     if is_file and document_path(uri).exists():
         raise ValidationError(
             f"{uri} exists: reingest replaces a file document from its file; remove takes a URL, a content:// "
@@ -1195,7 +1196,11 @@ def remove_document(conn: sqlite3.Connection, source_uri: str) -> dict:
         )
     ids = [r[0] for r in conn.execute("SELECT DISTINCT chunk_id FROM chunk_occurrences WHERE source_uri = ?", (uri,))]
     if not ids:
-        raise NotFoundError(f"no document is stored under {uri}")
+        # Told, not removed: a second removal of one spelling must not take the page that stands under another.
+        others = other_spellings(conn, uri) if is_page else []
+        raise NotFoundError(
+            f"no document is stored under {uri}" + (f"; the page is stored under {', '.join(others)}" if others else "")
+        )
     try:
         deleted = release_chunks(conn, uri, ids)
         conn.commit()

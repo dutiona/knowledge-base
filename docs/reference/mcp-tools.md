@@ -28,7 +28,7 @@ A document's `source_uri` names it in every result. It is an opaque identifier, 
 | --- | --- |
 | file (`ingest`, stdio), with a [corpus folder](../usage/ingesting-documents.md#names-of-files) declared | its place in that folder, `corpus:/<theme>/<file>` |
 | file (`ingest`, stdio), without one | the absolute path, `/...` |
-| web page (`ingest_url`) | the URL as given without its `user:pass@`, `https://...` |
+| web page (`ingest_url`) | the URL without its `user:pass@`, [in one spelling](../usage/ingesting-documents.md#web-pages), `https://...` |
 | content (`ingest_text`) | `content://<machine>/<name>` over HTTP, `content:///<name>` over stdio |
 
 Return values are JSON strings unless noted otherwise.
@@ -147,7 +147,8 @@ stored one: then nothing changes, its figures included, and `warning` says so, s
 consent form. `allow_less_text` lets it in. Failures are tool errors (see Surfaces), and leave the current revision in
 place.
 Token-shaped secrets and URL passwords are stored as `[REDACTED:<rule>]`, and the page is stored under its URL without
-its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)).
+its userinfo (see [Redaction](../usage/ingesting-documents.md#redaction)), in [one spelling](../usage/ingesting-documents.md#web-pages).
+`source_uri` is that name; when the page also stands under other spellings, `warning` names them.
 
 | Parameter         | Type          | Required | Default | Description                                                      |
 | ----------------- | ------------- | -------- | ------- | ---------------------------------------------------------------- |
