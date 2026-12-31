@@ -1255,7 +1255,7 @@ def _left_articles_warning(html: str, text: str) -> str | None:
     articles = [] if tree is None else tree.xpath("//article[not(ancestor::article)]")
     # With the formulas and without them: what stands between two dollar signs can be two prices, too.
     taken = set()
-    for some in (text, re.sub(r"\$[^$]*\$", " ", text)) if articles else ():
+    for some in (text, re.sub(r"\$[^$\n]*\$", " ", text)) if articles else ():
         stored = _words(some)
         taken.update(hash(tuple(stored[n : n + 5])) for n in range(len(stored)))
     left = 0
