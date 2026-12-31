@@ -1086,15 +1086,11 @@ _PAGE_START = re.compile(
 # ---------------------------------------------------------------------------
 
 
-#: What stands for the blanks, line ends and tabs of a code block that trafilatura would drop while it reads the page.
-_BLANK_SIGNS = {" ": "\u2420", "\n": "\u240a", "\t": "\u2409"}
-
-
 def _page_text(html: str) -> str:
     """The main text of a page, by trafilatura, with the formulas, the form of code and the captions it leaves out.
 
-    Each is made plain text in its place first (#893). A page that shows the signs of :data:`_BLANK_SIGNS` itself keeps
-    them, and its code is read as trafilatura reads it.
+    Each is made plain text in its place first (#893). The blanks of code would still go, so Braille patterns that the
+    page does not hold stand for them meanwhile. The code of a page that leaves none free is read as it was.
     """
     tree = trafilatura.load_html(html)
     if tree is None:
@@ -1108,17 +1104,21 @@ def _page_text(html: str) -> str:
         tail = formula.tail
         formula.clear()
         formula.tag, formula.text, formula.tail = "span", said, tail
-    marked = not any(sign in html for sign in _BLANK_SIGNS.values())
-    for block in list(tree.iter("pre")) if marked else []:
+    used = set(tree.text_content())
+    signs = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used][:4]
+    for block in list(tree.iter("pre")) if len(signs) == 4 else []:
         for part in list(block.iter("button", "script", "style", "svg")):
             part.drop_tree()
-        for line_end in block.iter("br"):
-            line_end.text = "\n"
-        code, tail = "".join(block.itertext()).strip("\n"), block.tail
+        for broken in block.iter("br"):
+            broken.text = "\n"
+        code, tail = "\n" + "".join(block.itertext()).strip("\n"), block.tail
         block.clear()
-        # The words stay as many, with a blank between them: the reader weighs a block by its words.
-        code = re.sub(r"(?m)^ | {2,}|\t", lambda blanks: blanks[0].translate(str.maketrans(_BLANK_SIGNS)), code)
-        block.text, block.tail = code.replace("\n", f"{_BLANK_SIGNS['\n']} "), tail
+        # The reader weighs a block by its words, so one blank stays between two of them: the last of several, or one
+        # more after the end of a line whose next one is not indented.
+        blank, tab, line_end, indented = signs
+        code = re.sub(" +(?= )", lambda blanks, sign=blank: sign * len(blanks[0]), code)
+        code = code.replace(f"\n{blank}", indented + blank).replace("\n ", f"{indented} ").replace("\n", f"{line_end} ")
+        block.text, block.tail = code[1:].replace("\t", tab), tail
     # trafilatura drops a figure whole, but for one that holds a table.
     kept = {figure for table in tree.iter("table") for figure in table.iterancestors("figure")}
     for caption in reversed(list(tree.iter("figcaption"))):  # reversed: each goes right after its figure
@@ -1128,10 +1128,11 @@ def _page_text(html: str) -> str:
             caption.tail, dropped[-1].tail = dropped[-1].tail, None
             dropped[-1].addnext(caption)
     text = trafilatura.extract(tree, include_links=False, include_tables=True) or ""
-    if not marked:
-        return text
-    text = re.sub(f"{_BLANK_SIGNS['\n']} ?", "\n", text)
-    return text.translate({ord(sign): blank for blank, sign in _BLANK_SIGNS.items()})
+    if len(signs) == 4:
+        blank, tab, line_end, indented = signs
+        text = text.replace(f"{line_end} ", "\n")
+        text = text.translate({ord(blank): " ", ord(tab): "\t", ord(line_end): "\n", ord(indented): "\n"})
+    return text
 
 
 def _partial_text_warning(html: str, text: str) -> str | None:

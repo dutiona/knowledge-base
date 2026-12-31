@@ -605,7 +605,7 @@ def test_a_formula_on_a_line_of_its_own_is_apart_from_the_words_around_it(kb_con
     assert "We set $E$ here, with m so." in _read(kb_conn, http_requests, inner)
 
 
-_CODE = "def f(x):\n    if x:\n\treturn 1\n\n    return 0"
+_CODE = "def f(x):\n   if  x:\n\treturn 1\n\n return 0"
 
 
 @pytest.mark.parametrize(
@@ -625,10 +625,16 @@ def test_code_of_a_page_keeps_its_lines_and_blanks(kb_conn, http_requests, block
     assert _CODE in stored and "Copy" not in stored and "Its tail." in stored
 
 
-def test_the_signs_that_stand_for_blanks_are_kept_when_a_page_has_them(kb_conn, http_requests):
-    assert "A blank is \u2420 and a line end \u240a here." in _read(
-        kb_conn, http_requests, "<p>A blank is \u2420 and a line end \u240a here.</p><pre>a = 1\n  b = 2</pre>"
-    )
+@pytest.mark.parametrize("written", ["{}", "&#{};"], ids=["as they are", "as references"])
+def test_a_page_that_holds_the_signs_for_blanks_keeps_them_and_its_code(kb_conn, http_requests, written):
+    signs = "".join(written.format(chr(n) if written == "{}" else n) for n in range(0x2800, 0x2808))
+    stored = _read(kb_conn, http_requests, f"<p>In Braille: {signs}.</p><pre>{_CODE}</pre>")
+    assert "In Braille: \u2800\u2801\u2802\u2803\u2804\u2805\u2806\u2807." in stored and _CODE in stored
+
+
+def test_a_page_with_every_sign_for_blanks_keeps_them(kb_conn, http_requests):
+    braille = "".join(map(chr, range(0x2800, 0x2900)))
+    assert braille in _read(kb_conn, http_requests, f"<p>{braille}</p><pre>a = 1</pre>")
 
 
 def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests):
