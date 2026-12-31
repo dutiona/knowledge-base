@@ -334,7 +334,7 @@ def test_quoted_text_is_read_in_linear_time():
 
 
 def test_the_linearity_check_rejects_a_quadratic_shape():
-    """The check is the deliverable: a quadratic detector must raise, not merely be slow, at each of the three looks."""
+    """The check is the deliverable: a quadratic detector must raise, not merely be slow, after all three looks."""
     sizes = []
 
     def rescan(text: str) -> None:
