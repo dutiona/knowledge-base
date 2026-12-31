@@ -1263,7 +1263,9 @@ def _left_articles_warning(html: str, text: str) -> str | None:
         taken.update(hash(tuple(stored[n : n + 5])) for n in range(len(stored)))
     left = 0
     for article in articles:
-        own = article.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::math)]")
+        own = article.xpath(
+            ".//text()[not(ancestor::script or ancestor::style or ancestor::math or ancestor::*[@aria-hidden='true'])]"
+        )
         words = _words(" ".join(own))
         gone = 5 * sum(hash(tuple(words[n : n + 5])) not in taken for n in range(0, len(words) - 4, 5))
         left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > len(words)
@@ -1280,7 +1282,7 @@ def _no_page_warning(kind: str) -> str | None:
     if kind in ("", "text/html", *_TEXT_KINDS) or (kind.endswith("xml") and not kind.startswith("image/")):
         return None
     # A server's words, shown to a session: only what a type can be.
-    known = re.fullmatch(r"(application|audio|font|image|model|text|video)/[\w.+-]{1,40}", kind)
+    known = re.fullmatch(r"(application|audio|font|image|model|text|video)/[\w.+-]{1,80}", kind)
     return f"no text was stored: this address gives {f'{kind}, not a' if known else 'no'} web page."
 
 

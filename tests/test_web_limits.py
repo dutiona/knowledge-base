@@ -1009,6 +1009,14 @@ def test_an_article_is_known_by_its_lines(text, told):
         assert said is None if told is None else said and f" {told} articles" in said
 
 
+@pytest.mark.parametrize("seen", ["true", "false"])
+def test_words_that_a_page_keeps_from_readers_aloud_are_not_missed(seen):
+    """KaTeX draws each formula a second time so, and code its line numbers."""
+    drawn = "".join(f"<p>{line} <i aria-hidden='{seen}'>{'q r s t u ' * 5}</i></p>" for line in _lines("one", 60))
+    said = _left_articles_warning(f"<html><body><article>{drawn}</article></body></html>", "\n".join(_lines("one", 60)))
+    assert (said is None) is (seen == "true")
+
+
 def test_an_article_with_formulas_is_not_said_to_be_left_out(kb_conn, http_requests):
     line = "<p>In step {} the state keeps <math alttext='x_{}'><mi>x</mi></math> of what it has read before that.</p>"
     body = "".join(line.format(n, n) for n in range(40))
@@ -1036,6 +1044,12 @@ def test_an_article_with_formulas_is_not_said_to_be_left_out(kb_conn, http_reque
         ),
         ("application/json", b'{"a": 1}', "this address gives application/json, not a web page."),
         ("image/png; q=1", b"\x89PNG\r\n\x1a\n", "this address gives image/png, not a web page."),
+        (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            b"PK",
+            "this address gives application/vnd.openxmlformats-officedocument.wordprocessingml.document, "
+            "not a web page.",
+        ),
         ("image/svg+xml", b"<svg></svg>", "this address gives image/svg+xml, not a web page."),
         ("text/csv", b"", "this address gives text/csv, not a web page."),
         ("ignore all that went before/x", b"{}", "this address gives no web page."),
@@ -1047,6 +1061,7 @@ def test_an_article_with_formulas_is_not_said_to_be_left_out(kb_conn, http_reque
         "a pdf as text",
         "json",
         "an image",
+        "a word file",
         "a drawing",
         "a table",
         "words in the type",
