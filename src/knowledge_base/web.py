@@ -1096,7 +1096,7 @@ def _page_text(html: str) -> str:
     if tree is None:
         return ""
     for formula in list(tree.iter("math")):
-        tex = formula.get("alttext") or formula.findtext(".//annotation[@encoding='application/x-tex']") or ""
+        tex = formula.xpath("string(.//annotation[contains(@encoding, 'tex')])") or formula.get("alttext") or ""
         letters = "".join(formula.xpath(".//text()[not(ancestor::annotation or ancestor::annotation-xml)]"))
         said = f"${' '.join(tex.split())}$" if tex.strip() else " ".join(letters.split())
         if formula.get("display") == "block" or not tex.strip():  # set apart, as the page shows it
@@ -1106,11 +1106,14 @@ def _page_text(html: str) -> str:
         formula.tag, formula.text, formula.tail = "span", said, tail
     used = set(tree.text_content())
     signs = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used][:4]
-    for block in list(tree.iter("pre")) if len(signs) == 4 else []:
+    for block in tree.xpath(".//pre[not(ancestor::pre)]") if len(signs) == 4 else []:
         for part in list(block.iter("button", "script", "style", "svg")):
             part.drop_tree()
         for broken in block.iter("br"):
             broken.text = "\n"
+        if "\n" not in block.text_content():  # each line is an element of its own
+            for line in block.iter("div", "li", "p"):
+                line.tail = "\n" + (line.tail or "")
         code, tail = "\n" + "".join(block.itertext()).strip("\n"), block.tail
         block.clear()
         # The reader weighs a block by its words, so one blank stays between two of them: the last of several, or one
@@ -1119,14 +1122,18 @@ def _page_text(html: str) -> str:
         code = re.sub(" +(?= )", lambda blanks, sign=blank: sign * len(blanks[0]), code)
         code = code.replace(f"\n{blank}", indented + blank).replace("\n ", f"{indented} ").replace("\n", f"{line_end} ")
         block.text, block.tail = code[1:].replace("\t", tab), tail
-    # trafilatura drops a figure whole, but for one that holds a table.
-    kept = {figure for table in tree.iter("table") for figure in table.iterancestors("figure")}
-    for caption in reversed(list(tree.iter("figcaption"))):  # reversed: each goes right after its figure
+    # trafilatura drops a figure whole, but for one that holds a table. The caption of a hidden one goes with it.
+    seen = set(tree.xpath(".//figure[descendant::table or @hidden or @aria-hidden='true']"))
+    for figure in list(tree.iter("figure")):
+        if figure in seen or figure.getparent() is None:
+            continue
+        seen.update(figure.iter("figure"))
+        for caption in reversed(list(figure.iter("figcaption"))):  # reversed: each goes right after the figure
+            caption.tail, figure.tail = figure.tail, None
+            figure.addnext(caption)
+    for caption in tree.iter("figcaption"):
         caption.tag = "p"
-        dropped = [figure for figure in caption.iterancestors("figure") if figure not in kept]
-        if dropped and dropped[-1].getparent() is not None:
-            caption.tail, dropped[-1].tail = dropped[-1].tail, None
-            dropped[-1].addnext(caption)
+        caption.attrib.clear()  # it drops an element whose class says "caption", too
     text = trafilatura.extract(tree, include_links=False, include_tables=True) or ""
     if len(signs) == 4:
         blank, tab, line_end, indented = signs

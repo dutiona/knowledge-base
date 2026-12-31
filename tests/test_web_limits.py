@@ -579,6 +579,7 @@ _TEX = '<annotation encoding="application/x-tex">E=mc^{2}</annotation>'
     [
         ('<math alttext="E=mc^{2}"><mi>E</mi><mo>=</mo><mi>m</mi></math>', "$E=mc^{2}$"),
         (f"<math><semantics><mrow><mi>E</mi><mo>=</mo></mrow>{_TEX}</semantics></math>", "$E=mc^{2}$"),
+        (f'<math alttext="E is m times c squared"><semantics><mi>E</mi>{_TEX}</semantics></math>', "$E=mc^{2}$"),
         ('<math alttext="a\n  +b"><mi>a</mi></math>', "$a +b$"),
         ("<math><mi>E</mi><mo>=</mo><mn>2</mn></math>", "E=2"),
         (
@@ -589,6 +590,7 @@ _TEX = '<annotation encoding="application/x-tex">E=mc^{2}</annotation>'
     ids=[
         "its alternative text",
         "its annotation",
+        "both",
         "over two lines",
         "letters alone",
         "another language",
@@ -625,6 +627,10 @@ def test_code_of_a_page_keeps_its_lines_and_blanks(kb_conn, http_requests, block
     assert _CODE in stored and "Copy" not in stored and "Its tail." in stored
 
 
+def test_code_with_an_element_for_each_line_keeps_its_lines(kb_conn, http_requests):
+    assert "a = 1\nb = 2" in _read(kb_conn, http_requests, "<pre><div>a = 1</div><div>b = 2</div></pre>")
+
+
 @pytest.mark.parametrize("written", ["{}", "&#{};"], ids=["as they are", "as references"])
 def test_a_page_that_holds_the_signs_for_blanks_keeps_them_and_its_code(kb_conn, http_requests, written):
     signs = "".join(written.format(chr(n) if written == "{}" else n) for n in range(0x2800, 0x2808))
@@ -638,8 +644,11 @@ def test_a_page_with_every_sign_for_blanks_keeps_them(kb_conn, http_requests):
 
 
 def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests):
-    parts = "".join(f"<figure><img src='{n}.png'><figcaption>Part {n}.</figcaption></figure>" for n in "ab")
-    table = "<figure><figcaption>Table 1: scores.</figcaption><table><tr><td>71.5</td><td>2</td></tr></table></figure>"
+    parts = "".join(
+        f"<figure><img src='{n}.png'><figcaption class='caption'>Part {n}.</figcaption></figure>" for n in "ab"
+    )
+    cells = "<table><tr><td>71.5</td><td>2</td></tr></table>"
+    table = f"<figure><figcaption class='caption'>Table 1: scores.</figcaption>{cells}</figure>"
     stored = _read(
         kb_conn, http_requests, f"<figure>{parts}<figcaption>Figure 1: both parts.</figcaption></figure>A tail.{table}"
     )
@@ -648,3 +657,9 @@ def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests
         for x in ("Part a.", "Part b.", "Figure 1: both parts.", "A tail.", "Table 1: scores.", "71.5", "The end")
     ]
     assert places == sorted(places)
+    assert "\nPart a.\n" in stored
+
+
+def test_the_caption_of_a_hidden_figure_stays_out(kb_conn, http_requests):
+    hidden = "<figure hidden><img src='a.png'><figcaption>A draft's note.</figcaption></figure>"
+    assert "draft" not in _read(kb_conn, http_requests, hidden)
