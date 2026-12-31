@@ -16,6 +16,7 @@ Change the file only through a linked pair of PRs, memory-engine first, both quo
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -290,13 +291,19 @@ def _assert_linear(run, make, *, small: int = _SMALL, runs: int = 1) -> None:
     A ratio of the same work at two sizes is a property of the algorithm; the absolute bound this replaces was a
     property of the runner (8.2 s against 6 s on a shared runner, #664). CPU time keeps a noisy neighbour's
     descheduling out, and each shape is built outside the clock. A shape read in a few milliseconds needs the fastest
-    of several *runs*: one run of it measures the machine's load as much as the work.
+    of several *runs*: one run of it measures the machine's load as much as the work. A busy machine slows single runs
+    of any shape, so one over the limit is looked at up to three times, and the fastest times of all looks count.
     """
     short, long = make(small), make(small * 2)
-    pairs = [(_cpu_seconds(run, short), _cpu_seconds(run, long)) for _ in range(runs)]
-    t_small, t_large = (min(times) for times in zip(*pairs, strict=True))
-    ratio = t_large / max(t_small, 1e-6)
-    assert ratio < _MAX_GROWTH, f"t(2N)/t(N) = {ratio:.2f} at N = {small} bytes: a linear pass doubles"
+    pairs: list[tuple[float, float]] = []
+    ratio = 0.0
+    for _ in range(3):
+        pairs += [(_cpu_seconds(run, short), _cpu_seconds(run, long)) for _ in range(runs)]
+        t_small, t_large = (min(times) for times in zip(*pairs, strict=True))
+        ratio = t_large / max(t_small, 1e-6)
+        if ratio < _MAX_GROWTH:
+            return
+    raise AssertionError(f"t(2N)/t(N) = {ratio:.2f} at N = {small} bytes: a linear pass doubles")
 
 
 def _rescan(text: str) -> None:
@@ -323,9 +330,37 @@ def test_quoted_text_is_read_in_linear_time():
 
 
 def test_the_linearity_check_rejects_a_quadratic_shape():
-    """The check is the deliverable: a quadratic detector must raise, not merely be slow."""
+    """The check is the deliverable: a quadratic detector must raise, not merely be slow, at each of the three looks."""
+    sizes = []
+
+    def rescan(text: str) -> None:
+        sizes.append(len(text))
+        _rescan(text)
+
     with pytest.raises(AssertionError, match=r"t\(2N\)/t\(N\)"):
-        _assert_linear(_rescan, lambda n: "x" * n, small=2**13)
+        _assert_linear(rescan, lambda n: "x" * n, small=2**13)
+    assert sizes == [2**13, 2**14] * 3
+
+
+@pytest.mark.parametrize(
+    ("seconds", "linear"),
+    [
+        ([1.0, 2.0], True),
+        ([1.0, 3.0, 1.0, 2.0], True),
+        ([1.0, 3.0, 1.0, 3.0, 1.0, 2.0], True),
+        ([1.0, 3.0] * 3, False),
+        # A slow small run makes a quadratic shape look linear: it counts with the fast one before it.
+        ([1.0, 4.0, 2.0, 4.0, 2.0, 4.0], False),
+    ],
+    ids=["at once", "at the second look", "at the third", "never", "a slow small run"],
+)
+def test_a_shape_over_the_limit_is_looked_at_again(monkeypatch, seconds, linear):
+    """#891: a busy machine can make one run of a linear shape look slow."""
+    left = list(seconds)
+    monkeypatch.setattr(f"{__name__}._cpu_seconds", lambda _run, _text: left.pop(0))
+    with contextlib.nullcontext() if linear else pytest.raises(AssertionError):
+        _assert_linear(scrub, lambda n: "x" * n, small=1)
+    assert left == []
 
 
 def test_a_text_is_read_between_its_neighbours():
