@@ -19,7 +19,7 @@ import pytest
 
 from knowledge_base import utils
 from knowledge_base.exceptions import ValidationError
-from knowledge_base.web import _extract_html_images, ingest_url
+from knowledge_base.web import _extract_html_images, _keeps, ingest_url
 from tests.conftest import fake_embedding_provider
 
 _URL = "https://page.example.test/start"
@@ -556,3 +556,276 @@ def test_a_hostname_codec_charset_reads_the_page_as_utf8(kb_conn, http_requests,
     # punycode decodes a run of digits in quadratic time, after the fetch and outside its deadline
     _serve(http_requests, {"/start": _page(headers={"content-type": f"text/html; charset={charset}"})})
     assert ingest_url(kb_conn, _URL)["chunks_added"] >= 1
+
+
+# --- formulas, code and captions (#893) ---
+
+_PROSE = " ".join(f"The network keeps the state of step {n} and reads it when a query asks." for n in range(20))
+
+
+def _read(kb_conn, http_requests, inner: str, prose: str = f"<p>{_PROSE}</p>") -> str:
+    """What is stored of a page that holds *inner* between two paragraphs."""
+    page = f"<html><body><article><h1>Memory</h1>{prose}{inner}<p>The end of it.</p></article></body></html>"
+    _serve(http_requests, {"/start": _page(page.encode(), {"content-type": "text/html; charset=utf-8"})})
+    ingest_url(kb_conn, _URL)
+    return _stored(kb_conn)
+
+
+@pytest.mark.parametrize("place", [0, 5, 11])
+def test_a_line_that_is_gone_is_noticed(place):
+    lines = [f"Step {n} keeps what the query asks, déjà lu, and reads it again." for n in range(12)]
+    added = [
+        x
+        for n, line in enumerate(lines)
+        for x in (line.replace("query", "query (added)"), f"Added after {n}: {line[7:]}")
+    ]
+    assert _keeps("\n".join(added), "\n".join(lines))
+    assert not _keeps("\n".join(x for x in added if not x.startswith(f"Step {place} ")), "\n".join(lines))
+
+
+_TEX = '<annotation encoding="application/x-tex">E=mc^{2}</annotation>'
+
+
+@pytest.mark.parametrize(
+    ("formula", "stored"),
+    [
+        ('<math alttext="E=mc^{2}"><mi>E</mi><mo>=</mo><mi>m</mi></math>', "$E=mc^{2}$"),
+        (f"<math><semantics><mrow><mi>E</mi><mo>=</mo></mrow>{_TEX}</semantics></math>", "$E=mc^{2}$"),
+        (f'<math alttext="E is m times c squared"><semantics><mi>E</mi>{_TEX}</semantics></math>', "$E=mc^{2}$"),
+        (
+            '<math alttext="E=mc^{2}"><mi>E</mi><annotation encoding="text/plain">energy</annotation>'
+            '<annotation encoding="TeX"> </annotation></math>',
+            "$E=mc^{2}$",
+        ),
+        ('<math alttext="a\n  +b"><mi>a</mi></math>', "$a +b$"),
+        ("<math><mi>E</mi><mo>=</mo><mn>2</mn></math>", "E=2"),
+        (
+            '<math><semantics><mi>E</mi><annotation encoding="StarMath 5.0">size 12 E</annotation></semantics></math>',
+            "E",
+        ),
+    ],
+    ids=[
+        "its alternative text",
+        "its annotation",
+        "both",
+        "a plain annotation and an empty one",
+        "over two lines",
+        "letters alone",
+        "another language",
+    ],
+)
+def test_a_formula_of_a_page_is_stored_where_it_stands(kb_conn, http_requests, formula, stored):
+    assert f"We set {stored} here, and go on." in _read(
+        kb_conn, http_requests, f"<p>We set {formula} here, and go on.</p>"
+    )
+
+
+def test_a_formula_on_a_line_of_its_own_is_apart_from_the_words_around_it(kb_conn, http_requests):
+    inner = '<p>We set<math display="block" alttext="E"></math>here, with<math><mi>m</mi></math>so.</p>'
+    assert "We set $E$ here, with m so." in _read(kb_conn, http_requests, inner)
+
+
+_CODE = "def f(x):\n   if  x:\n\treturn 1\n\n return 0"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        f"<pre>{_CODE}</pre>",
+        f"<pre><code>{_CODE}</code></pre>",
+        "<pre>" + _CODE.replace("\n", "<br>") + "</pre>",
+        "<pre><button>Copy</button><span></span><span class='k'>def</span> <span>f(x):</span>\n"
+        + _CODE.split("\n", 1)[1]
+        + "</pre>",
+    ],
+    ids=["bare", "code inside", "broken by tags", "coloured, with a button"],
+)
+def test_code_of_a_page_keeps_its_lines_and_blanks(kb_conn, http_requests, block):
+    stored = _read(kb_conn, http_requests, f"{block}<p>Its tail.</p>")
+    assert _CODE in stored and "Copy" not in stored and "Its tail." in stored
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "<div>a = 1</div><div>b = 2</div><div>c = 3</div>",
+        "<div>a = 1</div>\n<div>b = 2\n</div><div>c = 3</div>\n",
+        "<div>a = 1</div><div>b = 2</div>c = 3",
+    ],
+    ids=["nothing between them", "some line ends between them", "the last one bare"],
+)
+def test_code_with_an_element_for_each_line_keeps_its_lines(kb_conn, http_requests, block):
+    assert "\na = 1\nb = 2\nc = 3\n" in _read(kb_conn, http_requests, f"<pre>{block}</pre>")
+
+
+def test_an_element_without_text_is_an_empty_line_of_code(kb_conn, http_requests):
+    block = (
+        "<pre><div>a = 1</div><div></div><div><br></div><div>b = 2</div><div> </div><div>c = 3</div><div></div></pre>"
+    )
+    assert "\na = 1\n\n\nb = 2\n \nc = 3\nThe end" in _read(kb_conn, http_requests, block)
+
+
+def test_code_keeps_the_blank_that_it_begins_with(kb_conn, http_requests):
+    assert "\n x = 1\n   y = 2\n" in _read(kb_conn, http_requests, "<pre> x = 1\n   y = 2</pre>")
+
+
+@pytest.mark.parametrize("written", ["{}", "&#{};"], ids=["as they are", "as references"])
+def test_a_page_that_holds_the_signs_for_blanks_keeps_them_and_its_code(kb_conn, http_requests, written):
+    signs = "".join(written.format(chr(n) if written == "{}" else n) for n in range(0x2800, 0x2808))
+    stored = _read(kb_conn, http_requests, f"<p>In Braille: {signs}.</p><pre>{_CODE}</pre>")
+    assert "In Braille: \u2800\u2801\u2802\u2803\u2804\u2805\u2806\u2807." in stored and _CODE in stored
+
+
+def test_a_page_with_every_sign_for_blanks_keeps_them(kb_conn, http_requests):
+    braille = "".join(map(chr, range(0x2800, 0x2900)))
+    assert braille in _read(kb_conn, http_requests, f"<p>{braille}</p><pre>a = 1</pre>")
+
+
+def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests):
+    parts = "".join(
+        f"<figure><img src='{n}.png'><figcaption class='caption'>Part {n}.</figcaption></figure>" for n in "ab"
+    )
+    cells = "<table><tr><td>71.5</td><td>2</td></tr></table>"
+    table = f"<figure><figcaption class='caption'>Table 1: scores.</figcaption>{cells}</figure>"
+    stored = _read(
+        kb_conn, http_requests, f"<figure>{parts}<figcaption>Figure 1: both parts.</figcaption></figure>{table}"
+    )
+    places = [
+        stored.index(x) for x in ("Part a.", "Part b.", "Figure 1: both parts.", "Table 1: scores.", "71.5", "The end")
+    ]
+    assert places == sorted(places)
+    assert "\nPart a.\n" in stored
+
+
+@pytest.mark.parametrize(
+    "figure",
+    [
+        "<figure hidden><figcaption>A draft's note.</figcaption></figure>",
+        "<figure><figure aria-hidden='true'><figcaption>A draft's note.</figcaption></figure></figure>",
+        "<figure><figcaption hidden>A draft's note.</figcaption></figure>",
+        "<figure><figcaption style='display: none'>A draft's note.</figcaption></figure>",
+        "<figure><figcaption aria-hidden='true'>A draft's note.</figcaption></figure>",
+        "<pre style='display: none'>A draft's note.</pre>",
+        "<pre>print(1)<span style='display: none'># a draft</span></pre>",
+        "<pre><code>print(1)<span aria-hidden='true'># a draft</span></code></pre>",
+        "<figure><figcaption>The gate. <span hidden>A draft's note.</span></figcaption></figure>",
+        "<figure><figcaption>The gate. <button>Copy the draft</button></figcaption></figure>",
+        "<p>We set <span style='display: none'><math alttext='draft'><mi>d</mi></math></span> here.</p>",
+        "<p>We set <span class='math' style='display: none'>a draft: <math alttext='x'></math></span> here.</p>",
+    ],
+    ids=[
+        "hidden",
+        "inside another",
+        "the caption alone",
+        "by its style",
+        "from readers aloud",
+        "code",
+        "in code",
+        "in code from readers aloud",
+        "in a caption",
+        "a button",
+        "a formula",
+        "words beside one",
+    ],
+)
+def test_what_a_page_hides_stays_out(kb_conn, http_requests, figure):
+    assert "draft" not in _read(kb_conn, http_requests, figure)
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "<figcaption><div>The gate</div><div>at night.</div></figcaption>",
+        "<figcaption>The gate<h4>at</h4>night.</figcaption>",
+        "<figcaption class='caption'><div class='image-caption'><p>The gate at night.</p></div></figcaption>",
+        "<figcaption><span class='caption__text'>The gate at</span> <span class='credit'>night.</span></figcaption>",
+    ],
+    ids=["in blocks", "with a heading", "in a class of its own", "in spans"],
+)
+def test_a_caption_is_kept_however_it_is_wrapped(kb_conn, http_requests, caption):
+    assert "\nThe gate at night.\n" in _read(
+        kb_conn, http_requests, f"<figure class='wp-caption'><img src='a.png'>{caption}</figure>"
+    )
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        f"<figure class='highlight'><pre><code>{_CODE}</code></pre></figure>",
+        f"<figure><figcaption>a.py</figcaption><pre><code>{_CODE}</code></pre></figure>",
+        "<figure class='highlight'><pre><code><table><tr><td><pre>1\n2</pre></td>"
+        f"<td><pre>{_CODE}</pre></td></tr></table></code></pre></figure>",
+        f"<pre>{_CODE.replace(' ', '&nbsp;')}</pre>",
+    ],
+    ids=["in a figure", "with a caption", "beside its line numbers", "with fixed blanks"],
+)
+def test_code_is_kept_where_blogs_put_it(kb_conn, http_requests, block):
+    assert _CODE in _read(kb_conn, http_requests, block)
+
+
+def test_a_formula_that_a_wiki_hides_behind_its_picture_is_kept(kb_conn, http_requests):
+    formula = '<math alttext="E=mc^{2}"><mi>E</mi></math>'
+    formula = f'<span class="mwe-math-mathml-inline" style="display: none;">{formula}</span><img src="e.svg">'
+    assert "We set $E=mc^{2}$ here." in _read(kb_conn, http_requests, f"<p>We set <span>{formula}</span> here.</p>")
+
+
+@pytest.mark.parametrize("block", ["<div>{}</div>", "<span>{}</span>"])
+def test_a_formula_outside_a_paragraph_is_one(kb_conn, http_requests, block):
+    formula = block.format('<math display="block" alttext="E=1"></math>')
+    assert "\n$E=1$\nAnd then." in _read(kb_conn, http_requests, f"{formula}<p>And then.</p>")
+
+
+@pytest.mark.parametrize(
+    ("inner", "stored"),
+    [
+        ("<pre>/* a */\n\x0c\nint x;</pre>", "/* a */\n\nint x;"),
+        ("<p>We set <math alttext='a&#1;b'></math> here.</p>", "We set $ab$ here."),
+    ],
+    ids=["a form feed", "a formula"],
+)
+def test_a_control_character_does_not_cost_the_page(kb_conn, http_requests, inner, stored):
+    assert stored in _read(kb_conn, http_requests, inner)
+
+
+_LEFT_OUT = "formulas, captions and the form of code may be missing from the stored text: compare it with the page."
+
+
+@pytest.mark.parametrize(
+    ("prose", "words"),
+    [
+        ("".join(f"<div>Paragraph {n} tells what the day at the harbour was like.</div>" for n in range(12)), 30),
+        ("<div>Paragraph 7 tells it.</div>", 100),
+        (
+            f"<p>{_PROSE}</p>"
+            "<p>So.<figure><figcaption>Paragraph 7 of it tells</figcaption></figure>Paragraph 7 tells.</p>",
+            8,
+        ),
+    ],
+    ids=["an article in blocks", "one that is short beside its captions", "a sentence that repeats its caption"],
+)
+def test_no_line_of_a_page_is_lost_for_its_captions(kb_conn, http_requests, prose, words):
+    caption = (
+        f"<figure><figcaption>{'Paragraph of a caption that tells what is seen. ' * (words // 8)}</figcaption></figure>"
+    )
+    page = f"<html><body><article>{prose}{caption * 9}</article></body></html>"
+    _serve(http_requests, {"/start": _page(page.encode())})
+    assert _LEFT_OUT in ingest_url(kb_conn, _URL)["warning"]
+    assert "Paragraph 7 tells" in _stored(kb_conn)
+
+
+def test_a_page_that_cannot_be_prepared_is_read_without_it(kb_conn, http_requests):
+    with patch("knowledge_base.web._write_captions", side_effect=ValueError("no such page")):
+        stored = _read(kb_conn, http_requests, "<figure><figcaption>The gate.</figcaption></figure>")
+        assert _LEFT_OUT in ingest_url(kb_conn, _URL)["warning"]
+    assert "the state of step 19" in stored and "The gate." not in stored
+
+
+def test_the_caption_of_a_table_is_no_addition(kb_conn, http_requests):
+    """trafilatura keeps it by itself, so the text without the additions has it too."""
+    cells = "<table><tr><td>71.5</td><td>2</td></tr></table>"
+    figure = f"<figure><figcaption><p>Scores of both.</p></figcaption>{cells}</figure>"
+    _serve(
+        http_requests,
+        {"/start": _page(f"<html><body><article><p>{_PROSE}</p>{figure}</article></body></html>".encode())},
+    )
+    assert "warning" not in ingest_url(kb_conn, _URL) and "Scores of both." in _stored(kb_conn)
