@@ -1136,7 +1136,7 @@ def _mark_code(tree) -> Callable[[str], str]:
         for broken in block.iter("br"):
             broken.text = "\n"
         for line in block.iter("div", "li", "p"):  # a line that is an element begins and ends one
-            empty = "" if any(text.strip() for text in line.itertext()) else blank
+            empty = blank if all(text in ("", "\n") for text in line.itertext()) else ""
             line.text, line.tail = edge + empty + (line.text or ""), edge + (line.tail or "")
         code, tail = re.sub(f"(?:\n?{edge})+\n?", "\n", "".join(block.itertext())), block.tail
         code = code.replace(f"{blank}\n", "\n").strip("\n")

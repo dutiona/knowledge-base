@@ -647,8 +647,10 @@ def test_code_with_an_element_for_each_line_keeps_its_lines(kb_conn, http_reques
 
 
 def test_an_element_without_text_is_an_empty_line_of_code(kb_conn, http_requests):
-    block = "<pre><div>a = 1</div><div></div><div><br></div><div>b = 2</div><div></div></pre>"
-    assert "\na = 1\n\n\nb = 2\nThe end" in _read(kb_conn, http_requests, block)
+    block = (
+        "<pre><div>a = 1</div><div></div><div><br></div><div>b = 2</div><div> </div><div>c = 3</div><div></div></pre>"
+    )
+    assert "\na = 1\n\n\nb = 2\n \nc = 3\nThe end" in _read(kb_conn, http_requests, block)
 
 
 def test_code_keeps_the_blank_that_it_begins_with(kb_conn, http_requests):
