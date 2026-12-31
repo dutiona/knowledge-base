@@ -267,6 +267,9 @@ You can force a file to be treated as code (or as any other type but `figure`, w
 Use the `ingest_url` tool. Content is extracted with trafilatura (strips boilerplate, extracts main text and tables).
 Over HTTP the server stores the page's text only: `--http` refuses to run with vision or the browser fallback on.
 
+The reader takes one block of a page. When most of an article on it was not stored, 200 words or more, `warning` says so.
+When no text is found because the address gives no page, such as a PDF or an image, `warning` names what it gives.
+
 A file that the server sends as `text/plain` or `text/markdown`, such as a README on a code host or an RFC, is stored as
 it comes, without figures or a title, unless it begins as an HTML page. One that still holds NUL characters near its
 start once it is read in its character set is refused as a binary file.
@@ -279,8 +282,8 @@ you [remove](#removing-a-document) them.
 
 A formula written in MathML is stored as its own LaTeX between `$`, when the page gives it, as arXiv's and Wikipedia's
 pages do; else as its letters. A block of code (`<pre>`) keeps its lines and their blanks, and a figure its caption and
-the text in it. When adding these would cost the
-page a line of its text, they are left out, and `warning` says so.
+the text in it. The page is read with these and without them, which takes two to three times as long (0.7 s for a page
+of 790 kB): when they would cost it a line of its text, they are left out, and `warning` says so.
 
 The page is read in the character set that its `Content-Type` header names. Without one it is read as UTF-8 when all of
 it is UTF-8, else in the set that the page names itself in its first 4,096 bytes (`<meta charset="windows-1252">`). A

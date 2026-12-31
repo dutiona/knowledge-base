@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -1242,6 +1243,54 @@ def _partial_text_warning(html: str, text: str) -> str | None:
     )
 
 
+def _words(text: str) -> list[str]:
+    """The words of *text* without its signs, one way of writing an accent, and no invisible place to break a word."""
+    return re.findall(r"\w+", unicodedata.normalize("NFC", re.sub("[\u00ad\u200b]", "", text)))
+
+
+#: The words of an article, but for its formulas and what it keeps from readers aloud: the stored text differs there.
+_OWN_WORDS = (
+    ".//text()[not(ancestor::script or ancestor::style or ancestor::math"
+    " or ancestor::*[@aria-hidden='true'][ancestor::article])]"
+)
+
+
+def _left_articles_warning(html: str, text: str) -> str | None:
+    """How many articles of the page *html* are not in *text*, taken from it, or None (#897).
+
+    An article counts from 200 words on, when more than half of them are missing: a teaser has the same tag. Its words
+    are looked for five at a time, so what two articles have in common, or a formula written otherwise, weighs little.
+    """
+    tree = trafilatura.load_html(html)
+    articles = [] if tree is None else tree.xpath("//article[not(ancestor::article)]")
+    # With the formulas and without them: what stands between two dollar signs can be two prices, too.
+    taken = set()
+    for some in (text, re.sub(r"\$[^$\n]*\$", " ", text)) if articles else ():
+        stored = _words(some)
+        taken.update(hash(tuple(stored[n : n + 5])) for n in range(len(stored)))
+    left = 0
+    for article in articles:
+        own = article.xpath(_OWN_WORDS)
+        words = _words(" ".join(own))
+        gone = 5 * sum(hash(tuple(words[n : n + 5])) not in taken for n in range(0, len(words) - 4, 5))
+        left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > len(words)
+    if not left:
+        return None
+    return (
+        f"for the most part, {left} of the {len(articles)} articles on this page were not stored: compare the stored "
+        "text with the page."
+    )
+
+
+def _no_page_warning(kind: str) -> str | None:
+    """What an address gives whose content type is *kind*, when that is no page, or None (#897)."""
+    if kind in ("", "text/html", *_TEXT_KINDS) or (kind.endswith("xml") and not kind.startswith("image/")):
+        return None
+    # A server's words, shown to a session: only what a type can be.
+    known = re.fullmatch(r"(application|audio|font|image|model|text|video)/[\w.+-]{1,80}", kind)
+    return f"no text was stored: this address gives {f'{kind}, not a' if known else 'no'} web page."
+
+
 def ingest_url(
     conn: sqlite3.Connection,
     url: str,
@@ -1296,14 +1345,15 @@ def ingest_url(
 
     html = _decoded(fetched).removeprefix("\ufeff")
     # A README or an RFC by its address is its own text (#885); a server may send a page under that type, too.
-    is_text = fetched.kind in _TEXT_KINDS and not _PAGE_START.match(html)
+    is_pdf = html.startswith("%PDF-")
+    is_text = fetched.kind in _TEXT_KINDS and not _PAGE_START.match(html) and not is_pdf
     if is_text and "\0" in html[:_BINARY_PROBE_BYTES]:
         raise ValidationError(
             f"Failed to read {source_uri}: it is sent as text and holds NUL bytes, as a binary file does"
         )
     extracted_title = left_out = None
-    if is_text:
-        text = html
+    if is_text or is_pdf:
+        text = html if is_text else ""
     else:
         text, left_out = _page_text(html)
         metadata = trafilatura.extract_metadata(html)
@@ -1324,7 +1374,7 @@ def ingest_url(
         return None if allow_less_text and text.strip() else less_than_stored(conn, source_uri, text)
 
     # Browser fallback: if trafilatura got insufficient content, try rendering
-    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS and not is_text:
+    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS and not is_text and not is_pdf:
         browser_config = _get_browser_config(conn)
         if browser_config:
             render_result = _render_with_browser(url, browser_config)
@@ -1387,7 +1437,7 @@ def ingest_url(
     # Before the text is stored.
     said = [_broken_text_warning(text)] if text.strip() and not less else []
     if said and not is_text:  # a text file is stored whole
-        said += [left_out, _partial_text_warning(read_html, text)]
+        said += [left_out, _partial_text_warning(read_html, text), _left_articles_warning(read_html, text)]
     warning = " ".join(filter(None, said))
 
     # Extract inline images from HTML.
@@ -1424,6 +1474,10 @@ def ingest_url(
         warning = "the page's text was not stored: no text was found in this page."
         if rendered_html_for_phase2 is None and not is_text:
             warning += " A page that builds its text with a script needs browser rendering."
+        if is_pdf:
+            warning = "no text was stored: this address gives a PDF, not a web page: download it and ingest the file."
+        elif not _PAGE_START.match(html) and (no_page := _no_page_warning(fetched.kind)):
+            warning = no_page
         if stored_letters(conn, source_uri):
             warning += " The text stored from it earlier stays."
         return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning + also}

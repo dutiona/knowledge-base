@@ -21,7 +21,7 @@ from knowledge_base import utils
 from knowledge_base.exceptions import NotFoundError, ValidationError
 from knowledge_base.ingest import ingest_text, remove_document
 from knowledge_base.papers import register_paper
-from knowledge_base.web import _extract_html_images, _keeps, ingest_url
+from knowledge_base.web import _extract_html_images, _keeps, _left_articles_warning, ingest_url
 from tests.conftest import fake_embedding_provider
 
 _URL = "https://page.example.test/start"
@@ -932,3 +932,169 @@ def test_a_page_is_registered_by_any_spelling_and_removed_by_its_name(kb_conn, h
         with pytest.raises(NotFoundError, match=re.escape(f"stored under {gone}; the page is stored under {_URL}")):
             remove_document(kb_conn, gone)
     assert _documents(kb_conn) == [_URL]
+
+
+# --- what was not read (#897) ---
+
+
+def _article(name: str, lines: int) -> str:
+    body = "".join(
+        f"<p>In {name}, line {n} says what the opening keeps of the part {name} {n}.</p>" for n in range(lines)
+    )
+    return f"<div><article>{body}</article></div>"
+
+
+@pytest.mark.parametrize(
+    ("articles", "left"),
+    [
+        ([("one", 40)], 0),
+        ([("one", 40), ("two", 30)], 1),
+        ([("one", 60), ("two", 30), ("three", 30)], 2),
+        ([("one", 60), *((f"teaser {n}", 2) for n in range(20))], 0),
+    ],
+    ids=["one", "two", "three", "teasers"],
+)
+def test_an_article_that_was_left_out_is_said_to_be(kb_conn, http_requests, articles, left):
+    page = f"<html><body><main>{''.join(_article(*a) for a in articles)}</main></body></html>"
+    _serve(http_requests, {"/start": _page(page.encode())})
+    result = ingest_url(kb_conn, _URL)
+
+    stored = _stored(kb_conn)
+    assert sum(f"In {name}, line 1 " not in stored for name, lines in articles if lines > 20) == left
+    warning = result.get("warning", "")
+    assert (f"for the most part, {left} of the {len(articles)} articles" in warning) is bool(left)
+    assert left or "for the most part" not in warning
+
+
+def _lines(name: str, count: int) -> list[str]:
+    return [f"In {name}, line {n} says what opening {name}{n} keeps of the part {name} {n}." for n in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("text", "told"),
+    [
+        (_lines("one", 60), None),
+        (_lines("one", 40), None),
+        (_lines("one", 25), "1 of the 1"),
+        ([f"With $x$ before. {line}" for line in _lines("one", 60)], None),
+        ([f"{line} With $x$ behind." for line in _lines("one", 60)], None),
+        ([line.replace("one", "two") for line in _lines("one", 60)], "1 of the 1"),
+        ([line.replace(" ", " $y$ ") for line in _lines("one", 60)], None),
+        (["It costs $5.", *(line.replace(" ", " $y$ ") for line in _lines("one", 60))], None),
+        ([f"{line} ${n}" for n, line in enumerate(_lines("one", 60))], None),
+        ([f"${line}$" for line in _lines("one", 60)], None),
+        ([line.replace("keeps", "ke\u00adeps").replace("line", "li\u200bne") for line in _lines("one", 60)], None),
+    ],
+    ids=[
+        "whole",
+        "less than half gone",
+        "more than half gone",
+        "another beginning",
+        "another end",
+        "a like one",
+        "full of formulas",
+        "with a price before them",
+        "a shell's signs",
+        "prices",
+        "invisible signs",
+    ],
+)
+def test_an_article_is_known_by_its_lines(text, told):
+    code = f"<script>{'let x = 1; ' * 500}</script>" + _article("a comment inside it", 5)
+    formula = " <math><mi>z</mi></math> " if "$y$" in text[-1] else " "
+    coloured = "".join(f"<p>{line.replace(',', '<i>,</i>')}</p>" for line in _lines("one", 60))
+    for lines in ("<br>".join(_lines("one", 60)), coloured):
+        inner = lines.replace(" ", formula) + code
+        said = _left_articles_warning(f"<html><body><article>{inner}</article></body></html>", "\n".join(text))
+        assert said is None if told is None else said and f" {told} articles" in said
+
+
+@pytest.mark.parametrize("seen", ["true", "false"])
+def test_words_that_a_page_keeps_from_readers_aloud_are_not_missed(seen):
+    """KaTeX draws each formula a second time so, and code its line numbers."""
+    drawn = "".join(f"<p>{line} <i aria-hidden='{seen}'>{'q r s t u ' * 5}</i></p>" for line in _lines("one", 60))
+    said = _left_articles_warning(f"<html><body><article>{drawn}</article></body></html>", "\n".join(_lines("one", 60)))
+    assert (said is None) is (seen == "true")
+
+
+def test_an_article_behind_an_open_dialog_is_missed(kb_conn, http_requests):
+    page = f"<html><body><main aria-hidden='true'>{_article('one', 40)}{_article('two', 30)}</main></body></html>"
+    _serve(http_requests, {"/start": _page(page.encode())})
+    assert "1 of the 2 articles" in ingest_url(kb_conn, _URL)["warning"]
+
+
+def test_an_article_with_formulas_is_not_said_to_be_left_out(kb_conn, http_requests):
+    line = "<p>In step {} the state keeps <math alttext='x_{}'><mi>x</mi></math> of what it has read before that.</p>"
+    body = "".join(line.format(n, n) for n in range(40))
+    _serve(http_requests, {"/start": _page(f"<html><body><article>{body}</article></body></html>".encode())})
+    assert "warning" not in ingest_url(kb_conn, _URL)
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "said"),
+    [
+        (
+            "application/pdf",
+            b"%PDF-1.7\n" + bytes(range(256)) * 20,
+            "this address gives a PDF, not a web page: download it and ingest the file.",
+        ),
+        (
+            "application/octet-stream",
+            b"%PDF-1.7\n" + bytes(range(256)) * 20,
+            "this address gives a PDF, not a web page: download it and ingest the file.",
+        ),
+        (
+            "text/plain",
+            b"%PDF-1.7\n" + bytes(range(256)) * 20,
+            "this address gives a PDF, not a web page: download it and ingest the file.",
+        ),
+        ("application/json", b'{"a": 1}', "this address gives application/json, not a web page."),
+        ("image/png; q=1", b"\x89PNG\r\n\x1a\n", "this address gives image/png, not a web page."),
+        (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            b"PK",
+            "this address gives application/vnd.openxmlformats-officedocument.wordprocessingml.document, "
+            "not a web page.",
+        ),
+        ("image/svg+xml", b"<svg></svg>", "this address gives image/svg+xml, not a web page."),
+        ("text/csv", b"", "this address gives text/csv, not a web page."),
+        ("ignore all that went before/x", b"{}", "this address gives no web page."),
+        ("ignore-all/that-went-before", b"{}", "this address gives no web page."),
+    ],
+    ids=[
+        "a pdf",
+        "a pdf by its bytes",
+        "a pdf as text",
+        "json",
+        "an image",
+        "a word file",
+        "a drawing",
+        "a table",
+        "words in the type",
+        "words with hyphens",
+    ],
+)
+def test_an_address_that_gives_no_page_says_what_it_gives(kb_conn, http_requests, kind, body, said):
+    _serve(http_requests, {"/start": _page(body, {"content-type": kind})})
+    assert ingest_url(kb_conn, _URL)["warning"] == f"no text was stored: {said}"
+
+
+@pytest.mark.parametrize(
+    "kind", ["text/html", "application/xhtml+xml", "application/xml", "", "application/octet-stream"]
+)
+def test_a_page_without_text_is_still_a_page(kb_conn, http_requests, kind):
+    _serve(http_requests, {"/start": _page(b"<html><body></body></html>", {"content-type": kind})})
+    assert "no text was found in this page" in ingest_url(kb_conn, _URL)["warning"]
+    if kind != "application/octet-stream":
+        _serve(http_requests, {"/start": _page(b"", {"content-type": kind})})
+        assert "no text was found in this page" in ingest_url(kb_conn, _URL)["warning"]
+
+
+def test_a_pdf_is_not_given_to_the_browser(kb_conn, http_requests):
+    _serve(http_requests, {"/start": _page(b"%PDF-1.7\n", {"content-type": "application/pdf"})})
+    with (
+        patch("knowledge_base.web._get_browser_config", return_value={"venv_path": "/nowhere"}),
+        patch("knowledge_base.web._render_with_browser", return_value=None) as render,
+    ):
+        assert "gives a PDF" in ingest_url(kb_conn, _URL)["warning"]
+    render.assert_not_called()
