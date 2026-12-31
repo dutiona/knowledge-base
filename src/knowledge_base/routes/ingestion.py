@@ -166,7 +166,7 @@ def ingest_url(url: str, session_id: str | None = None, allow_less_text: bool = 
     are a login or consent form, or a notice. ``revision`` is the page's current one, and
     ``chunks_superseded`` how many passages of the one before it no longer has. Token-shaped secrets
     and URL passwords are stored as ``[REDACTED:<rule>]``, and the page under its URL without its
-    userinfo.
+    userinfo, in one spelling: ``source_uri`` is its name.
 
     Args:
         url: The URL to fetch and ingest.

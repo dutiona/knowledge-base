@@ -18,7 +18,9 @@ import httpx
 import pytest
 
 from knowledge_base import utils
-from knowledge_base.exceptions import ValidationError
+from knowledge_base.exceptions import NotFoundError, ValidationError
+from knowledge_base.ingest import ingest_text, remove_document
+from knowledge_base.papers import register_paper
 from knowledge_base.web import _extract_html_images, _keeps, ingest_url
 from tests.conftest import fake_embedding_provider
 
@@ -825,3 +827,104 @@ def test_the_caption_of_a_table_is_no_addition(kb_conn, http_requests):
         {"/start": _page(f"<html><body><article><p>{_PROSE}</p>{figure}</article></body></html>".encode())},
     )
     assert "warning" not in ingest_url(kb_conn, _URL) and "Scores of both." in _stored(kb_conn)
+
+
+# --- one page, one name (#895) ---
+
+
+def _documents(conn) -> list[str]:
+    return [row["source_uri"] for row in conn.execute("SELECT source_uri FROM documents ORDER BY source_uri")]
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("HTTPS://Page.Example.TEST/start", _URL),
+        ("https://page.example.test:443/start", _URL),
+        ("https://user:pw@page.example.test:/start#part-2", _URL),
+        ("https://page.example.test/start?A=b#", _URL + "?A=b"),
+        ("https://page.example.test/start?", _URL + "?"),
+        (" https://user:pw@page.example.test/start", _URL),
+        ("https://page.example.test/déjà lu?q=été", "https://page.example.test/d%C3%A9j%C3%A0%20lu?q=%C3%A9t%C3%A9"),
+        ("https://page.example.test", "https://page.example.test/"),
+        ("https://page.example.test?q=1", "https://page.example.test/?q=1"),
+        ("http://page.example.test:80/start", "http://page.example.test/start"),
+        ("https://page.example.test:80/Start", "https://page.example.test:80/Start"),
+        ("https://page.example.test/start#/chapter/2", _URL + "#/chapter/2"),
+        ("https://page.example.test/start#!chapter", _URL + "#!chapter"),
+        ("https://page.example.test/a//b/%7Ec;d", "https://page.example.test/a//b/%7Ec;d"),
+    ],
+)
+def test_a_page_is_stored_under_one_spelling_of_its_address(kb_conn, http_requests, url, name):
+    http_requests.handlers["page.example.test"] = lambda _request: _page()()
+    assert ingest_url(kb_conn, url)["source_uri"] == name and _documents(kb_conn) == [name]
+
+
+def test_a_page_stored_earlier_goes_on_under_its_name(kb_conn, http_requests):
+    old = "https://Page.example.test/start#part-2"
+    ingest_text(kb_conn, "What the page said at first. " * 30, source_uri=old, source_type="web")
+    _serve(http_requests, {"/start": _page()})
+    result = ingest_url(kb_conn, _URL)
+    assert (result["source_uri"], result["revision"], _documents(kb_conn)) == (old, 2, [old])
+    assert "warning" not in result
+
+
+def test_other_spellings_that_stand_already_are_named(kb_conn, http_requests):
+    others = ["https://PAGE.example.test/start", "https://page.example.test/start#part-2"]
+    for name in (*others, "https://page.example.test/another", "https://page.example.test/start?q=1"):
+        ingest_text(kb_conn, f"What {name} said at first. " * 30, source_uri=name, source_type="web")
+    _serve(http_requests, {"/start": _page()})
+    before = _documents(kb_conn)
+
+    given = ingest_url(kb_conn, others[1])
+    assert given["source_uri"] == others[1] and _documents(kb_conn) == before
+    assert given["warning"] == (
+        "This page is also stored under another spelling of its address, and that text stays as it was: "
+        "https://PAGE.example.test/start"
+    )
+    _serve(http_requests, {"/start": _page(b"<html><body><p>Please sign in.</p></body></html>")})
+    refused = ingest_url(kb_conn, others[1])["warning"]
+    assert refused.startswith("nothing was changed") and refused.endswith(given["warning"])
+    _serve(http_requests, {"/start": _page(b"<html></html>")})
+    assert ingest_url(kb_conn, others[1])["warning"].endswith(f"earlier stays. {given['warning']}")
+    _serve(http_requests, {"/start": _page()})
+    ingest_text(kb_conn, "What it said under its plain name. " * 30, source_uri=_URL, source_type="web")
+    plain = ingest_url(kb_conn, _URL.replace(".test", ".test:443"), allow_less_text=True)
+    assert plain["source_uri"] == _URL and plain["warning"].endswith(": " + ", ".join(sorted(others)))
+    assert ingest_url(kb_conn, others[1])["source_uri"] == others[1]
+
+
+@pytest.mark.parametrize(
+    "url", ["\x01https://user:hunter2@page.example.test/", "https:\n//user:hunter2@page.example.test/a"]
+)
+def test_an_address_with_a_control_character_is_refused_without_its_userinfo(kb_conn, http_requests, url):
+    with pytest.raises(ValidationError, match="no control characters") as refused:
+        ingest_url(kb_conn, url)
+    assert "hunter2" not in str(refused.value) and list(http_requests) == []
+
+
+def test_a_name_with_userinfo_is_never_taken_up_or_told(kb_conn, http_requests):
+    """A store from before #592 may hold one: ``redact`` renames it."""
+    ingest_text(kb_conn, "What it said at first. " * 30, source_uri=_URL, source_type="web")
+    old = _URL.replace("//", "//user:hunter2@")
+    kb_conn.execute("UPDATE documents SET source_uri = ?", (old,))
+    kb_conn.commit()
+    _serve(http_requests, {"/start": _page()})
+    result = ingest_url(kb_conn, _URL)
+    assert result["source_uri"] == _URL and "hunter2" not in json.dumps(result)
+
+
+def test_a_page_is_registered_by_any_spelling_and_removed_by_its_name(kb_conn, http_requests):
+    _serve(http_requests, {"/start": _page()})
+    ingest_url(kb_conn, _URL)
+    given = "https://PAGE.example.test:443/start#part-2"
+    paper = register_paper(kb_conn, "Attention", source_uri=given)["paper_id"]
+    assert kb_conn.execute("SELECT path FROM paper_paths WHERE paper_id = ?", (paper,)).fetchone()["path"] == _URL
+
+    other = "https://PAGE.example.test/start"
+    ingest_text(kb_conn, "Another text of it. " * 30, source_uri=other, source_type="web")
+    remove_document(kb_conn, other)
+    for gone in (other, given):  # the page under its other name is never taken for it
+        with pytest.raises(NotFoundError, match=re.escape(f"stored under {gone}; the page is stored under {_URL}")):
+            remove_document(kb_conn, gone)
+    assert _documents(kb_conn) == [_URL]
