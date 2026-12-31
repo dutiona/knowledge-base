@@ -1106,7 +1106,7 @@ def _write_captions(tree) -> None:
     """Make each caption a paragraph after its figure, which trafilatura drops whole unless it holds a table."""
     for hidden in tree.xpath("(.//figure | .//figcaption)[@hidden or @aria-hidden='true']"):
         for caption in list(hidden.iter("figcaption")):
-            caption.clear()
+            caption.clear(keep_tail=True)
     seen = set(tree.xpath(".//figure[descendant::table]"))
     for figure in list(tree.iter("figure")):
         if figure in seen or figure.getparent() is None:
@@ -1136,8 +1136,10 @@ def _mark_code(tree) -> Callable[[str], str]:
         for broken in block.iter("br"):
             broken.text = "\n"
         for line in block.iter("div", "li", "p"):  # a line that is an element begins and ends one
-            line.text, line.tail = edge + (line.text or ""), edge + (line.tail or "")
-        code, tail = re.sub(f"(?:\n?{edge})+\n?", "\n", "".join(block.itertext())).strip("\n"), block.tail
+            empty = "" if line.text_content().strip() else blank
+            line.text, line.tail = edge + empty + (line.text or ""), edge + (line.tail or "")
+        code, tail = re.sub(f"(?:\n?{edge})+\n?", "\n", "".join(block.itertext())), block.tail
+        code = code.replace(f"{blank}\n", "\n").strip("\n")
         block.clear()
         # The reader weighs a block by its words, so one blank stays between two of them: the last of several, or one
         # more after the end of a line whose next one is not indented.
