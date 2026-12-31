@@ -580,6 +580,11 @@ _TEX = '<annotation encoding="application/x-tex">E=mc^{2}</annotation>'
         ('<math alttext="E=mc^{2}"><mi>E</mi><mo>=</mo><mi>m</mi></math>', "$E=mc^{2}$"),
         (f"<math><semantics><mrow><mi>E</mi><mo>=</mo></mrow>{_TEX}</semantics></math>", "$E=mc^{2}$"),
         (f'<math alttext="E is m times c squared"><semantics><mi>E</mi>{_TEX}</semantics></math>', "$E=mc^{2}$"),
+        (
+            '<math alttext="E=mc^{2}"><mi>E</mi><annotation encoding="text/plain">energy</annotation>'
+            '<annotation encoding="TeX"> </annotation></math>',
+            "$E=mc^{2}$",
+        ),
         ('<math alttext="a\n  +b"><mi>a</mi></math>', "$a +b$"),
         ("<math><mi>E</mi><mo>=</mo><mn>2</mn></math>", "E=2"),
         (
@@ -591,6 +596,7 @@ _TEX = '<annotation encoding="application/x-tex">E=mc^{2}</annotation>'
         "its alternative text",
         "its annotation",
         "both",
+        "a plain annotation and an empty one",
         "over two lines",
         "letters alone",
         "another language",
@@ -627,8 +633,21 @@ def test_code_of_a_page_keeps_its_lines_and_blanks(kb_conn, http_requests, block
     assert _CODE in stored and "Copy" not in stored and "Its tail." in stored
 
 
-def test_code_with_an_element_for_each_line_keeps_its_lines(kb_conn, http_requests):
-    assert "a = 1\nb = 2" in _read(kb_conn, http_requests, "<pre><div>a = 1</div><div>b = 2</div></pre>")
+@pytest.mark.parametrize(
+    "block",
+    [
+        "<div>a = 1</div><div>b = 2</div><div>c = 3</div>",
+        "<div>a = 1</div>\n<div>b = 2\n</div><div>c = 3</div>\n",
+        "<div>a = 1</div><div>b = 2</div>c = 3",
+    ],
+    ids=["nothing between them", "some line ends between them", "the last one bare"],
+)
+def test_code_with_an_element_for_each_line_keeps_its_lines(kb_conn, http_requests, block):
+    assert "\na = 1\nb = 2\nc = 3\n" in _read(kb_conn, http_requests, f"<pre>{block}</pre>")
+
+
+def test_code_keeps_the_blank_that_it_begins_with(kb_conn, http_requests):
+    assert "\n x = 1\n   y = 2\n" in _read(kb_conn, http_requests, "<pre> x = 1\n   y = 2</pre>")
 
 
 @pytest.mark.parametrize("written", ["{}", "&#{};"], ids=["as they are", "as references"])
@@ -660,6 +679,14 @@ def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests
     assert "\nPart a.\n" in stored
 
 
-def test_the_caption_of_a_hidden_figure_stays_out(kb_conn, http_requests):
-    hidden = "<figure hidden><img src='a.png'><figcaption>A draft's note.</figcaption></figure>"
-    assert "draft" not in _read(kb_conn, http_requests, hidden)
+@pytest.mark.parametrize(
+    "figure",
+    [
+        "<figure hidden><figcaption>A draft's note.</figcaption></figure>",
+        "<figure><figure aria-hidden='true'><figcaption>A draft's note.</figcaption></figure></figure>",
+        "<figure><figcaption hidden>A draft's note.</figcaption></figure>",
+    ],
+    ids=["hidden", "inside another", "the caption alone"],
+)
+def test_a_hidden_caption_stays_out(kb_conn, http_requests, figure):
+    assert "draft" not in _read(kb_conn, http_requests, figure)

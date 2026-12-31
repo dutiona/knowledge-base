@@ -1086,44 +1086,28 @@ _PAGE_START = re.compile(
 # ---------------------------------------------------------------------------
 
 
-def _page_text(html: str) -> str:
-    """The main text of a page, by trafilatura, with the formulas, the form of code and the captions it leaves out.
+#: The encoding of a MathML annotation that holds LaTeX: ``application/x-tex``, ``TeX``; not ``text/plain``.
+_LATEX_ENCODING = re.compile(r"(?i)\b(la)?tex\b")
 
-    Each is made plain text in its place first (#893). The blanks of code would still go, so Braille patterns that the
-    page does not hold stand for them meanwhile. The code of a page that leaves none free is read as it was.
-    """
-    tree = trafilatura.load_html(html)
-    if tree is None:
-        return ""
+
+def _write_formulas(tree) -> None:
+    """Put the LaTeX of each MathML formula, or else its letters, in its place."""
     for formula in list(tree.iter("math")):
-        tex = formula.xpath("string(.//annotation[contains(@encoding, 'tex')])") or formula.get("alttext") or ""
+        given = [n.text_content() for n in formula.iter("annotation") if _LATEX_ENCODING.search(n.get("encoding", ""))]
+        tex = next(filter(str.strip, [*given, formula.get("alttext", "")]), "")
         letters = "".join(formula.xpath(".//text()[not(ancestor::annotation or ancestor::annotation-xml)]"))
-        said = f"${' '.join(tex.split())}$" if tex.strip() else " ".join(letters.split())
-        if formula.get("display") == "block" or not tex.strip():  # set apart, as the page shows it
-            said = f" {said} "
-        tail = formula.tail
+        said, tail = f"${' '.join(tex.split())}$" if tex else " ".join(letters.split()), formula.tail
+        apart = formula.get("display") == "block" or not tex  # as the page shows it
         formula.clear()
-        formula.tag, formula.text, formula.tail = "span", said, tail
-    used = set(tree.text_content())
-    signs = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used][:4]
-    for block in tree.xpath(".//pre[not(ancestor::pre)]") if len(signs) == 4 else []:
-        for part in list(block.iter("button", "script", "style", "svg")):
-            part.drop_tree()
-        for broken in block.iter("br"):
-            broken.text = "\n"
-        if "\n" not in block.text_content():  # each line is an element of its own
-            for line in block.iter("div", "li", "p"):
-                line.tail = "\n" + (line.tail or "")
-        code, tail = "\n" + "".join(block.itertext()).strip("\n"), block.tail
-        block.clear()
-        # The reader weighs a block by its words, so one blank stays between two of them: the last of several, or one
-        # more after the end of a line whose next one is not indented.
-        blank, tab, line_end, indented = signs
-        code = re.sub(" +(?= )", lambda blanks, sign=blank: sign * len(blanks[0]), code)
-        code = code.replace(f"\n{blank}", indented + blank).replace("\n ", f"{indented} ").replace("\n", f"{line_end} ")
-        block.text, block.tail = code[1:].replace("\t", tab), tail
-    # trafilatura drops a figure whole, but for one that holds a table. The caption of a hidden one goes with it.
-    seen = set(tree.xpath(".//figure[descendant::table or @hidden or @aria-hidden='true']"))
+        formula.tag, formula.text, formula.tail = "span", f" {said} " if apart else said, tail
+
+
+def _write_captions(tree) -> None:
+    """Make each caption a paragraph after its figure, which trafilatura drops whole unless it holds a table."""
+    for hidden in tree.xpath("(.//figure | .//figcaption)[@hidden or @aria-hidden='true']"):
+        for caption in list(hidden.iter("figcaption")):
+            caption.clear()
+    seen = set(tree.xpath(".//figure[descendant::table]"))
     for figure in list(tree.iter("figure")):
         if figure in seen or figure.getparent() is None:
             continue
@@ -1133,13 +1117,47 @@ def _page_text(html: str) -> str:
             figure.addnext(caption)
     for caption in tree.iter("figcaption"):
         caption.tag = "p"
-        caption.attrib.clear()  # it drops an element whose class says "caption", too
-    text = trafilatura.extract(tree, include_links=False, include_tables=True) or ""
-    if len(signs) == 4:
-        blank, tab, line_end, indented = signs
-        text = text.replace(f"{line_end} ", "\n")
-        text = text.translate({ord(blank): " ", ord(tab): "\t", ord(line_end): "\n", ord(indented): "\n"})
-    return text
+        caption.attrib.clear()  # trafilatura drops an element whose class says "caption", too
+
+
+def _mark_code(tree) -> Callable[[str], str]:
+    """Put signs for the blanks and line ends of code, which trafilatura drops; returns what takes them back.
+
+    The signs are Braille patterns that the page does not hold. Code stays as it is in a page that leaves none free.
+    """
+    used = set(tree.text_content())
+    free = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used]
+    if len(free) < 5:
+        return lambda text: text
+    blank, tab, line_end, indented, edge = free[:5]
+    for block in tree.xpath(".//pre[not(ancestor::pre)]"):
+        for part in list(block.iter("button", "script", "style", "svg")):
+            part.drop_tree()
+        for broken in block.iter("br"):
+            broken.text = "\n"
+        for line in block.iter("div", "li", "p"):  # a line that is an element begins and ends one
+            line.text, line.tail = edge + (line.text or ""), edge + (line.tail or "")
+        code, tail = re.sub(f"(?:\n?{edge})+\n?", "\n", "".join(block.itertext())).strip("\n"), block.tail
+        block.clear()
+        # The reader weighs a block by its words, so one blank stays between two of them: the last of several, or one
+        # more after the end of a line whose next one is not indented.
+        code = re.sub(" +(?= )", lambda blanks: blank * len(blanks[0]), code)
+        code = code.replace(f"\n{blank}", indented + blank).replace("\n ", f"{indented} ").replace("\n", f"{line_end} ")
+        code = blank + code[1:] if code.startswith(" ") else code
+        block.text, block.tail = code.replace("\t", tab), tail
+    back = {ord(blank): " ", ord(tab): "\t", ord(line_end): "\n", ord(indented): "\n"}
+    return lambda text: text.replace(f"{line_end} ", "\n").translate(back)
+
+
+def _page_text(html: str) -> str:
+    """The main text of a page, by trafilatura, with the formulas, the form of code and the captions it drops (#893)."""
+    tree = trafilatura.load_html(html)
+    if tree is None:
+        return ""
+    _write_formulas(tree)
+    _write_captions(tree)
+    code_back = _mark_code(tree)
+    return code_back(trafilatura.extract(tree, include_links=False, include_tables=True) or "")
 
 
 def _partial_text_warning(html: str, text: str) -> str | None:
