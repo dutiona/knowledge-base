@@ -1099,6 +1099,12 @@ def _is_hidden(element) -> bool:
     return element.get("hidden") is not None or element.get("aria-hidden") == "true" or "display:none" in style
 
 
+def _drop_unseen(element) -> None:
+    for part in list(element.iterdescendants()):
+        if (part.tag in _NO_TEXT or _is_hidden(part)) and part.getparent() is not None:
+            part.drop_tree()
+
+
 def _as_text(text: str) -> str:
     """*text* without the control characters that lxml takes from a page and does not take back."""
     return re.sub(r"[\x00-\x08\x0b-\x1f\ufffe\uffff]", "", text)
@@ -1137,9 +1143,7 @@ def _write_captions(tree, sign: str) -> None:
             figure.tag = "div"
             figure.attrib.clear()  # trafilatura drops an element whose class says "caption"
     for caption in list(tree.iter("figcaption")):
-        for part in list(caption.iterdescendants()):
-            if (part.tag in _NO_TEXT or _is_hidden(part)) and part.getparent() is not None:
-                part.drop_tree()
+        _drop_unseen(caption)
         for block in caption.iterdescendants("div", "p", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6"):
             block.text, block.tail = f" {block.text or ''}", f" {block.tail or ''}"
         said, tail = _as_text(" ".join(caption.text_content().replace(sign, "").split())), caption.tail
@@ -1154,8 +1158,7 @@ def _mark_code(tree, signs: list[str]) -> Callable[[str], str]:
     """Put five *signs* for the blanks and line ends of code, which trafilatura drops; returns what takes them back."""
     blank, tab, line_end, indented, edge = signs
     for block in tree.xpath(".//pre[not(ancestor::pre)]"):
-        for part in list(block.iter(*_NO_TEXT)):
-            part.drop_tree()
+        _drop_unseen(block)
         for broken in block.iter("br"):
             broken.text = "\n"
         for line in block.iter("div", "li", "p"):  # a line that is an element begins and ends one
