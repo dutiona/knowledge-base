@@ -33,6 +33,7 @@ __all__ = [
     "FETCH_MAX_REDIRECTS_VAR",
     "HOST_ADDRESSES_VAR",
     "IDENTITY_FIELDS",
+    "INGEST_HOLD_VAR",
     "LLM_API_KEY_VAR",
     "LLM_VAR",
     "SEARCH_DEADLINE_VAR",
@@ -49,6 +50,7 @@ __all__ = [
     "fetch_limits",
     "host_networks",
     "identity_mismatch",
+    "ingest_hold",
     "load_embed_settings",
     "normalize_embed_url",
     "require_identity",
@@ -100,6 +102,7 @@ FETCH_MAX_REDIRECTS_VAR = "KNOWLEDGE_BASE_FETCH_MAX_REDIRECTS"
 FETCH_DEADLINE_VAR = "KNOWLEDGE_BASE_FETCH_DEADLINE"
 SEARCH_DEADLINE_VAR = "KNOWLEDGE_BASE_SEARCH_DEADLINE"
 CORPUS_ROOT_VAR = "KNOWLEDGE_BASE_CORPUS_ROOT"
+INGEST_HOLD_VAR = "KNOWLEDGE_BASE_INGEST_HOLD"
 _ONNX_MODEL_VAR = "ONNX_EMBED_MODEL_PATH"
 _DEPRECATED_VAR = "EMBED_PROVIDER"
 
@@ -472,6 +475,11 @@ def fetch_limits() -> FetchLimits:
 def search_deadline() -> int:
     """Seconds one search may take, its keyword leg and every wait for the embedder included (#675)."""
     return _count(SEARCH_DEADLINE_VAR, 10, minimum=1)
+
+
+def ingest_hold() -> str | None:
+    """The operator's sentence while ``ingest_text`` and ``ingest_url`` take nothing (#887), else ``None``."""
+    return _get(INGEST_HOLD_VAR)
 
 
 def corpus_root() -> Path | None:

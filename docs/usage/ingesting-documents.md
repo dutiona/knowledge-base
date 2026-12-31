@@ -159,6 +159,26 @@ The content is chunked like a markdown file and stored with `source_type` `markd
 stored is not stored again: this document [holds it too](#passages-shared-by-documents). Changed text under the same name
 becomes the document's current [revision](#revisions).
 
+## Holding Back New Texts
+
+While a store is rebuilt from a copy, a text that a session adds to the old one is lost when the new one takes its
+place. Set a sentence that says why, and until when, and restart the server:
+
+```bash
+export KNOWLEDGE_BASE_INGEST_HOLD="The store is being rebuilt until 9 January."
+```
+
+`ingest_text` and `ingest_url` then fetch and store nothing, over stdio and HTTP. The session gets an error that tells it
+to keep the whole text in a file, or the address, and to send it again later, and that ends with your sentence:
+
+> nothing was stored: KB takes no new texts for now. Keep the whole text in a file, or ask the user to keep it, and send
+> it again later; sending it now gives this answer again. The store is being rebuilt until 9 January.
+
+Searches, `read_on`, `judge_query` and `related_papers` go on. The log of the HTTP server names the machine and the tool
+of every call, so it shows who was refused. A request over 4 MiB is refused as always, without these words. The hold
+does not touch the other tools of the stdio server, nor the commands. Unset the variable, or leave it empty, and restart
+to take texts again.
+
 ## Revisions
 
 A document is a name and the text last ingested under it: a file, a page's URL, or the name given to `ingest_text`.
