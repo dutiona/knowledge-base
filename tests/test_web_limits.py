@@ -977,6 +977,8 @@ def _lines(name: str, count: int) -> list[str]:
         ([line.replace("one", "two") for line in _lines("one", 60)], "1 of the 1"),
         ([line.replace(" ", " $y$ ") for line in _lines("one", 60)], None),
         ([f"{line} ${n}" for n, line in enumerate(_lines("one", 60))], None),
+        ([f"${line}$" for line in _lines("one", 60)], None),
+        ([line.replace("keeps", "ke\u00adeps").replace("line", "li\u200bne") for line in _lines("one", 60)], None),
     ],
     ids=[
         "whole",
@@ -987,11 +989,13 @@ def _lines(name: str, count: int) -> list[str]:
         "a like one",
         "full of formulas",
         "a shell's signs",
+        "prices",
+        "invisible signs",
     ],
 )
 def test_an_article_is_known_by_its_lines(text, told):
     code = f"<script>{'let x = 1; ' * 500}</script>" + _article("a comment inside it", 5)
-    formula = " <math><mi>y</mi></math> " if "$y$" in text[0] else " "
+    formula = " <math><mi>z</mi></math> " if "$y$" in text[0] else " "
     coloured = "".join(f"<p>{line.replace(',', '<i>,</i>')}</p>" for line in _lines("one", 60))
     for lines in ("<br>".join(_lines("one", 60)), coloured):
         inner = lines.replace(" ", formula) + code

@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -1239,6 +1240,11 @@ def _partial_text_warning(html: str, text: str) -> str | None:
     )
 
 
+def _words(text: str) -> list[str]:
+    """The words of *text* without its signs, one way of writing an accent, and no invisible place to break a word."""
+    return re.findall(r"\w+", unicodedata.normalize("NFC", re.sub("[\u00ad\u200b]", "", text)))
+
+
 def _left_articles_warning(html: str, text: str) -> str | None:
     """How many articles of the page *html* are not in *text*, taken from it, or None (#897).
 
@@ -1247,13 +1253,16 @@ def _left_articles_warning(html: str, text: str) -> str | None:
     """
     tree = trafilatura.load_html(html)
     articles = [] if tree is None else tree.xpath("//article[not(ancestor::article)]")
-    stored = re.findall(r"\w+", re.sub(r"\$[^$\n]*\$", " ", text)) if articles else []
-    taken = {tuple(stored[n : n + 5]) for n in range(len(stored))}
+    # With the formulas and without them: what stands between two dollar signs can be two prices, too.
+    taken = set()
+    for some in (text, re.sub(r"\$[^$]*\$", " ", text)) if articles else ():
+        stored = _words(some)
+        taken.update(hash(tuple(stored[n : n + 5])) for n in range(len(stored)))
     left = 0
     for article in articles:
         own = article.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::math)]")
-        words = re.findall(r"\w+", " ".join(own))
-        gone = 5 * sum(tuple(words[n : n + 5]) not in taken for n in range(0, len(words) - 4, 5))
+        words = _words(" ".join(own))
+        gone = 5 * sum(hash(tuple(words[n : n + 5])) not in taken for n in range(0, len(words) - 4, 5))
         left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > len(words)
     if not left:
         return None
