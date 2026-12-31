@@ -1086,6 +1086,54 @@ _PAGE_START = re.compile(
 # ---------------------------------------------------------------------------
 
 
+#: What stands for the blanks, line ends and tabs of a code block that trafilatura would drop while it reads the page.
+_BLANK_SIGNS = {" ": "\u2420", "\n": "\u240a", "\t": "\u2409"}
+
+
+def _page_text(html: str) -> str:
+    """The main text of a page, by trafilatura, with the formulas, the form of code and the captions it leaves out.
+
+    Each is made plain text in its place first (#893). A page that shows the signs of :data:`_BLANK_SIGNS` itself keeps
+    them, and its code is read as trafilatura reads it.
+    """
+    tree = trafilatura.load_html(html)
+    if tree is None:
+        return ""
+    for formula in list(tree.iter("math")):
+        tex = formula.get("alttext") or formula.findtext(".//annotation[@encoding='application/x-tex']") or ""
+        letters = "".join(formula.xpath(".//text()[not(ancestor::annotation or ancestor::annotation-xml)]"))
+        said = f"${' '.join(tex.split())}$" if tex.strip() else " ".join(letters.split())
+        if formula.get("display") == "block" or not tex.strip():  # set apart, as the page shows it
+            said = f" {said} "
+        tail = formula.tail
+        formula.clear()
+        formula.tag, formula.text, formula.tail = "span", said, tail
+    marked = not any(sign in html for sign in _BLANK_SIGNS.values())
+    for block in list(tree.iter("pre")) if marked else []:
+        for part in list(block.iter("button", "script", "style", "svg")):
+            part.drop_tree()
+        for line_end in block.iter("br"):
+            line_end.text = "\n"
+        code, tail = "".join(block.itertext()).strip("\n"), block.tail
+        block.clear()
+        # The words stay as many, with a blank between them: the reader weighs a block by its words.
+        code = re.sub(r"(?m)^ | {2,}|\t", lambda blanks: blanks[0].translate(str.maketrans(_BLANK_SIGNS)), code)
+        block.text, block.tail = code.replace("\n", f"{_BLANK_SIGNS['\n']} "), tail
+    # trafilatura drops a figure whole, but for one that holds a table.
+    kept = {figure for table in tree.iter("table") for figure in table.iterancestors("figure")}
+    for caption in reversed(list(tree.iter("figcaption"))):  # reversed: each goes right after its figure
+        caption.tag = "p"
+        dropped = [figure for figure in caption.iterancestors("figure") if figure not in kept]
+        if dropped and dropped[-1].getparent() is not None:
+            caption.tail, dropped[-1].tail = dropped[-1].tail, None
+            dropped[-1].addnext(caption)
+    text = trafilatura.extract(tree, include_links=False, include_tables=True) or ""
+    if not marked:
+        return text
+    text = re.sub(f"{_BLANK_SIGNS['\n']} ?", "\n", text)
+    return text.translate({ord(sign): blank for blank, sign in _BLANK_SIGNS.items()})
+
+
 def _partial_text_warning(html: str, text: str) -> str | None:
     """Why *text*, taken from *html*, may be a part of the page, or None (#869).
 
@@ -1160,7 +1208,7 @@ def ingest_url(
     if is_text:
         text = html
     else:
-        text = trafilatura.extract(html, include_links=False, include_tables=True) or ""
+        text = _page_text(html)
         metadata = trafilatura.extract_metadata(html)
         if metadata and metadata.title:
             extracted_title = metadata.title
@@ -1185,14 +1233,7 @@ def ingest_url(
             render_result = _render_with_browser(url, browser_config)
             if render_result:
                 try:
-                    rendered_text = (
-                        trafilatura.extract(
-                            render_result["html"],
-                            include_links=False,
-                            include_tables=True,
-                        )
-                        or ""
-                    )
+                    rendered_text = _page_text(render_result["html"])
                     meta2 = trafilatura.extract_metadata(render_result["html"])
                     if meta2 and meta2.title and not extracted_title:
                         extracted_title = meta2.title

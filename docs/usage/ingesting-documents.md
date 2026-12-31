@@ -271,6 +271,10 @@ A file that the server sends as `text/plain` or `text/markdown`, such as a READM
 it comes, without figures or a title, unless it begins as an HTML page. One that still holds NUL characters near its
 start once it is read in its character set is refused as a binary file.
 
+A formula written in MathML is stored as its own LaTeX between `$`, when the page gives it, as arXiv's pages do; else as
+its letters. A block of code (`<pre>`) keeps its lines and their blanks. A figure's caption is stored as a paragraph in
+the figure's place.
+
 The page is read in the character set that its `Content-Type` header names. Without one it is read as UTF-8 when all of
 it is UTF-8, else in the set that the page names itself in its first 4,096 bytes (`<meta charset="windows-1252">`). A
 name that Python does not know, such as `windows-31j`, counts as none, and so does a tag that says UTF-16 or

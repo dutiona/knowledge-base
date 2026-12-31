@@ -556,3 +556,89 @@ def test_a_hostname_codec_charset_reads_the_page_as_utf8(kb_conn, http_requests,
     # punycode decodes a run of digits in quadratic time, after the fetch and outside its deadline
     _serve(http_requests, {"/start": _page(headers={"content-type": f"text/html; charset={charset}"})})
     assert ingest_url(kb_conn, _URL)["chunks_added"] >= 1
+
+
+# --- formulas, code and captions (#893) ---
+
+_PROSE = " ".join(f"The network keeps the state of step {n} and reads it when a query asks." for n in range(20))
+
+
+def _read(kb_conn, http_requests, inner: str) -> str:
+    """What is stored of a page that holds *inner* between two paragraphs."""
+    page = f"<html><body><article><h1>Memory</h1><p>{_PROSE}</p>{inner}<p>The end of it.</p></article></body></html>"
+    _serve(http_requests, {"/start": _page(page.encode(), {"content-type": "text/html; charset=utf-8"})})
+    assert "warning" not in ingest_url(kb_conn, _URL)
+    return _stored(kb_conn)
+
+
+_TEX = '<annotation encoding="application/x-tex">E=mc^{2}</annotation>'
+
+
+@pytest.mark.parametrize(
+    ("formula", "stored"),
+    [
+        ('<math alttext="E=mc^{2}"><mi>E</mi><mo>=</mo><mi>m</mi></math>', "$E=mc^{2}$"),
+        (f"<math><semantics><mrow><mi>E</mi><mo>=</mo></mrow>{_TEX}</semantics></math>", "$E=mc^{2}$"),
+        ('<math alttext="a\n  +b"><mi>a</mi></math>', "$a +b$"),
+        ("<math><mi>E</mi><mo>=</mo><mn>2</mn></math>", "E=2"),
+        (
+            '<math><semantics><mi>E</mi><annotation encoding="StarMath 5.0">size 12 E</annotation></semantics></math>',
+            "E",
+        ),
+    ],
+    ids=[
+        "its alternative text",
+        "its annotation",
+        "over two lines",
+        "letters alone",
+        "another language",
+    ],
+)
+def test_a_formula_of_a_page_is_stored_where_it_stands(kb_conn, http_requests, formula, stored):
+    assert f"We set {stored} here, and go on." in _read(
+        kb_conn, http_requests, f"<p>We set {formula} here, and go on.</p>"
+    )
+
+
+def test_a_formula_on_a_line_of_its_own_is_apart_from_the_words_around_it(kb_conn, http_requests):
+    inner = '<p>We set<math display="block" alttext="E"></math>here, with<math><mi>m</mi></math>so.</p>'
+    assert "We set $E$ here, with m so." in _read(kb_conn, http_requests, inner)
+
+
+_CODE = "def f(x):\n    if x:\n\treturn 1\n\n    return 0"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        f"<pre>{_CODE}</pre>",
+        f"<pre><code>{_CODE}</code></pre>",
+        "<pre>" + _CODE.replace("\n", "<br>") + "</pre>",
+        "<pre><button>Copy</button><span></span><span class='k'>def</span> <span>f(x):</span>\n"
+        + _CODE.split("\n", 1)[1]
+        + "</pre>",
+    ],
+    ids=["bare", "code inside", "broken by tags", "coloured, with a button"],
+)
+def test_code_of_a_page_keeps_its_lines_and_blanks(kb_conn, http_requests, block):
+    stored = _read(kb_conn, http_requests, block + "Its tail.")
+    assert _CODE in stored and "Copy" not in stored and "Its tail." in stored
+
+
+def test_the_signs_that_stand_for_blanks_are_kept_when_a_page_has_them(kb_conn, http_requests):
+    assert "A blank is \u2420 and a line end \u240a here." in _read(
+        kb_conn, http_requests, "<p>A blank is \u2420 and a line end \u240a here.</p><pre>a = 1\n  b = 2</pre>"
+    )
+
+
+def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests):
+    parts = "".join(f"<figure><img src='{n}.png'><figcaption>Part {n}.</figcaption></figure>" for n in "ab")
+    table = "<figure><figcaption>Table 1: scores.</figcaption><table><tr><td>71.5</td><td>2</td></tr></table></figure>"
+    stored = _read(
+        kb_conn, http_requests, f"<figure>{parts}<figcaption>Figure 1: both parts.</figcaption></figure>A tail.{table}"
+    )
+    places = [
+        stored.index(x)
+        for x in ("Part a.", "Part b.", "Figure 1: both parts.", "A tail.", "Table 1: scores.", "71.5", "The end")
+    ]
+    assert places == sorted(places)
