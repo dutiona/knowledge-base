@@ -19,7 +19,7 @@ import pytest
 
 from knowledge_base import utils
 from knowledge_base.exceptions import ValidationError
-from knowledge_base.web import _extract_html_images, ingest_url
+from knowledge_base.web import _extract_html_images, _keeps, ingest_url
 from tests.conftest import fake_embedding_provider
 
 _URL = "https://page.example.test/start"
@@ -571,6 +571,18 @@ def _read(kb_conn, http_requests, inner: str, prose: str = f"<p>{_PROSE}</p>") -
     return _stored(kb_conn)
 
 
+@pytest.mark.parametrize("place", [0, 5, 11])
+def test_a_line_that_is_gone_is_noticed(place):
+    lines = [f"Step {n} keeps what the query asks, déjà lu, and reads it again." for n in range(12)]
+    added = [
+        x
+        for n, line in enumerate(lines)
+        for x in (line.replace("query", "query (added)"), f"Added after {n}: {line[7:]}")
+    ]
+    assert _keeps("\n".join(added), "\n".join(lines))
+    assert not _keeps("\n".join(x for x in added if not x.startswith(f"Step {place} ")), "\n".join(lines))
+
+
 _TEX = '<annotation encoding="application/x-tex">E=mc^{2}</annotation>'
 
 
@@ -629,7 +641,7 @@ _CODE = "def f(x):\n   if  x:\n\treturn 1\n\n return 0"
     ids=["bare", "code inside", "broken by tags", "coloured, with a button"],
 )
 def test_code_of_a_page_keeps_its_lines_and_blanks(kb_conn, http_requests, block):
-    stored = _read(kb_conn, http_requests, block + "Its tail.")
+    stored = _read(kb_conn, http_requests, f"{block}<p>Its tail.</p>")
     assert _CODE in stored and "Copy" not in stored and "Its tail." in stored
 
 
@@ -694,8 +706,21 @@ def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests
         "<figure><figcaption style='display: none'>A draft's note.</figcaption></figure>",
         "<figure><figcaption aria-hidden='true'>A draft's note.</figcaption></figure>",
         "<pre style='display: none'>A draft's note.</pre>",
+        "<figure><figcaption>The gate. <span hidden>A draft's note.</span></figcaption></figure>",
+        "<figure><figcaption>The gate. <button>Copy the draft</button></figcaption></figure>",
+        "<p>We set <span style='display: none'><math alttext='draft'><mi>d</mi></math></span> here.</p>",
     ],
-    ids=["hidden", "inside another", "the caption alone", "by its style", "from readers aloud", "code"],
+    ids=[
+        "hidden",
+        "inside another",
+        "the caption alone",
+        "by its style",
+        "from readers aloud",
+        "code",
+        "in a caption",
+        "a button",
+        "a formula",
+    ],
 )
 def test_what_a_page_hides_stays_out(kb_conn, http_requests, figure):
     assert "draft" not in _read(kb_conn, http_requests, figure)
@@ -711,7 +736,9 @@ def test_what_a_page_hides_stays_out(kb_conn, http_requests, figure):
     ids=["in blocks", "in a class of its own", "in spans"],
 )
 def test_a_caption_is_kept_however_it_is_wrapped(kb_conn, http_requests, caption):
-    assert "\nThe gate at night.\n" in _read(kb_conn, http_requests, f"<figure><img src='a.png'>{caption}</figure>")
+    assert "\nThe gate at night.\n" in _read(
+        kb_conn, http_requests, f"<figure class='wp-caption'><img src='a.png'>{caption}</figure>"
+    )
 
 
 @pytest.mark.parametrize(
@@ -730,7 +757,8 @@ def test_code_is_kept_where_blogs_put_it(kb_conn, http_requests, block):
 
 
 def test_a_formula_that_a_wiki_hides_behind_its_picture_is_kept(kb_conn, http_requests):
-    formula = '<span style="display: none;"><math alttext="E=mc^{2}"><mi>E</mi></math></span><img src="e.svg">'
+    formula = '<math alttext="E=mc^{2}"><mi>E</mi></math>'
+    formula = f'<span class="mwe-math-mathml-inline" style="display: none;">{formula}</span><img src="e.svg">'
     assert "We set $E=mc^{2}$ here." in _read(kb_conn, http_requests, f"<p>We set <span>{formula}</span> here.</p>")
 
 
@@ -752,28 +780,29 @@ def test_a_control_character_does_not_cost_the_page(kb_conn, http_requests, inne
     assert stored in _read(kb_conn, http_requests, inner)
 
 
+_LEFT_OUT = "formulas, captions and the form of code may be missing from the stored text: compare it with the page."
+
+
 @pytest.mark.parametrize(
-    ("prose", "inner"),
+    ("prose", "words"),
     [
-        (
-            "".join(
-                f"<div>Paragraph {n} tells what the day at the harbour was like, and who was there.</div>"
-                for n in range(12)
-            ),
-            "".join(
-                f"<figure><figcaption>{'A long caption of what is seen here. ' * 4}</figcaption></figure>"
-                for _ in "123456789"
-            ),
-        ),
-        (f"<p>{_PROSE}</p>", "<figure><figcaption>The gate.</figcaption></figure>Paragraph 7 tells it without a tag."),
+        ("".join(f"<div>Paragraph {n} tells what the day at the harbour was like.</div>" for n in range(12)), 30),
+        ("<div>Paragraph 7 tells it.</div>", 100),
     ],
-    ids=["captions longer than the article", "loose text after a figure"],
+    ids=["an article in blocks", "one that is short beside its captions"],
 )
-def test_no_part_of_a_page_is_lost_for_what_is_added(kb_conn, http_requests, prose, inner):
-    assert "Paragraph 7 tells" in _read(kb_conn, http_requests, inner, prose)
+def test_no_line_of_a_page_is_lost_for_its_captions(kb_conn, http_requests, prose, words):
+    caption = (
+        f"<figure><figcaption>{'Paragraph of a caption that tells what is seen. ' * (words // 8)}</figcaption></figure>"
+    )
+    page = f"<html><body><article>{prose}{caption * 9}</article></body></html>"
+    _serve(http_requests, {"/start": _page(page.encode())})
+    assert _LEFT_OUT in ingest_url(kb_conn, _URL)["warning"]
+    assert "Paragraph 7 tells" in _stored(kb_conn)
 
 
 def test_a_page_that_cannot_be_prepared_is_read_without_it(kb_conn, http_requests):
     with patch("knowledge_base.web._write_captions", side_effect=ValueError("no such page")):
         stored = _read(kb_conn, http_requests, "<figure><figcaption>The gate.</figcaption></figure>")
+        assert _LEFT_OUT in ingest_url(kb_conn, _URL)["warning"]
     assert "the state of step 19" in stored and "The gate." not in stored

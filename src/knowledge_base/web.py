@@ -12,7 +12,6 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -1091,6 +1090,10 @@ _PAGE_START = re.compile(
 _LATEX_ENCODING = re.compile(r"(?i)\b(la)?tex\b")
 
 
+#: Elements whose words are no part of the caption or the code that they stand in.
+_NO_TEXT = ("button", "script", "style", "svg")
+
+
 def _is_hidden(element) -> bool:
     style = (element.get("style") or "").replace(" ", "").lower()
     return element.get("hidden") is not None or element.get("aria-hidden") == "true" or "display:none" in style
@@ -1101,8 +1104,8 @@ def _as_text(text: str) -> str:
     return re.sub(r"[\x00-\x08\x0b-\x1f\ufffe\uffff]", "", text)
 
 
-def _write_formulas(tree) -> None:
-    """Put the LaTeX of each MathML formula, or else its letters, in its place."""
+def _write_formulas(tree, sign: str) -> None:
+    """Put the LaTeX of each MathML formula, or else its letters, in its place, between two *sign*s."""
     for formula in list(tree.iter("math")):
         given = [n.text_content() for n in formula.iter("annotation") if _LATEX_ENCODING.search(n.get("encoding", ""))]
         tex = next(filter(str.strip, [*given, formula.get("alttext", "")]), "")
@@ -1115,8 +1118,10 @@ def _write_formulas(tree) -> None:
         formula.clear()
         # As the page shows it: on a line of its own, or, when it is letters alone, apart from the words around it.
         formula.tag = "p" if apart and not in_line else "span"
+        said = f"{sign}{said}{sign}"
         formula.text, formula.tail = f" {said} " if apart or not tex else said, tail
-        if _is_hidden(parent) and parent.text_content().strip() == said:  # a wiki shows a picture of it instead
+        # A wiki shows a picture of it instead.
+        if "math" in parent.get("class", "") and _is_hidden(parent) and len(parent) == 1 and not (parent.text or tail):
             parent.attrib.clear()
 
 
@@ -1125,26 +1130,23 @@ def _write_captions(tree) -> None:
     for figure in tree.iter("figure"):
         if not _is_hidden(figure):
             figure.tag = "div"
+            figure.attrib.clear()  # trafilatura drops an element whose class says "caption"
     for caption in list(tree.iter("figcaption")):
+        for part in list(caption.iterdescendants()):
+            if (part.tag in _NO_TEXT or _is_hidden(part)) and part.getparent() is not None:
+                part.drop_tree()
         for block in caption.iter("div", "p", "li", "br"):
             block.tail = f" {block.tail or ''}"
         said, tail = "" if _is_hidden(caption) else _as_text(" ".join(caption.text_content().split())), caption.tail
-        caption.clear()  # trafilatura drops an element whose class says "caption", too
+        caption.clear()
         caption.tag, caption.text, caption.tail = "p", said, tail
 
 
-def _mark_code(tree) -> Callable[[str], str]:
-    """Put signs for the blanks and line ends of code, which trafilatura drops; returns what takes them back.
-
-    The signs are Braille patterns that the page does not hold. Code stays as it is in a page that leaves none free.
-    """
-    used = set(tree.text_content())
-    free = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used]
-    if len(free) < 5:
-        return lambda text: text
-    blank, tab, line_end, indented, edge = free[:5]
+def _mark_code(tree, signs: list[str]) -> Callable[[str], str]:
+    """Put five *signs* for the blanks and line ends of code, which trafilatura drops; returns what takes them back."""
+    blank, tab, line_end, indented, edge = signs
     for block in tree.xpath(".//pre[not(ancestor::pre)]"):
-        for part in list(block.iter("button", "script", "style", "svg")):
+        for part in list(block.iter(*_NO_TEXT)):
             part.drop_tree()
         for broken in block.iter("br"):
             broken.text = "\n"
@@ -1164,26 +1166,49 @@ def _mark_code(tree) -> Callable[[str], str]:
     return lambda text: text.replace(f"{line_end} ", "\n").translate(back)
 
 
-def _page_text(html: str) -> str:
+def _keeps(text: str, alone: str) -> bool:
+    """Whether *text* has every line of *alone*, in their order: whole, or word by word with something added between.
+
+    Blanks and signs do not count. A line that is gone is not found by chance: its words would be taken from the lines
+    after it, which are then missing.
+    """
+    letters, place = "".join(filter(str.isalnum, text)), 0
+    for line in alone.splitlines():
+        words = re.findall(r"[^\W_]+", line)
+        whole = "".join(words)
+        for part in [whole] if letters.find(whole, place) >= 0 else words:
+            place = letters.find(part, place) + len(part)
+            if place < len(part):
+                return False
+    return True
+
+
+def _page_text(html: str) -> tuple[str, str | None]:
     """The main text of a page, by trafilatura, with the formulas, the form of code and the captions it drops (#893).
 
-    It weighs the parts of a page by their text, so what is added can cost a part that it took without. Then, or when
-    the page cannot be prepared, the text is trafilatura's alone.
+    It weighs the parts of a page by their text, so what is added can cost a line that it took without. Then, or when
+    the page cannot be prepared, the text is trafilatura's alone, and a second value says so. What is added stands
+    beside signs meanwhile: Braille patterns that the page does not hold.
     """
     alone = trafilatura.extract(html, include_links=False, include_tables=True) or ""
     try:
         tree = trafilatura.load_html(html)
         if tree is None:
-            return alone
-        _write_formulas(tree)
+            return alone, None
+        used = set(tree.text_content())
+        formula, *signs = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used][:6]
+        _write_formulas(tree, formula)
         _write_captions(tree)
-        code_back = _mark_code(tree)
+        code_back = _mark_code(tree, signs)
         text = code_back(trafilatura.extract(tree, include_links=False, include_tables=True) or "")
+        if _keeps(re.sub(f"{formula}.*?{formula}", "", text), alone):
+            return text.replace(formula, ""), None
     except Exception:
         logger.warning("The formulas, code and captions of a page could not be read", exc_info=True)
-        return alone
-    lost = Counter(filter(str.isalnum, alone)) - Counter(filter(str.isalnum, text))
-    return alone if lost else text
+    return (
+        alone,
+        "formulas, captions and the form of code may be missing from the stored text: compare it with the page.",
+    )
 
 
 def _partial_text_warning(html: str, text: str) -> str | None:
@@ -1256,11 +1281,11 @@ def ingest_url(
         raise ValidationError(
             f"Failed to read {source_uri}: it is sent as text and holds NUL bytes, as a binary file does"
         )
-    extracted_title = None
+    extracted_title = left_out = None
     if is_text:
         text = html
     else:
-        text = _page_text(html)
+        text, left_out = _page_text(html)
         metadata = trafilatura.extract_metadata(html)
         if metadata and metadata.title:
             extracted_title = metadata.title
@@ -1285,13 +1310,13 @@ def ingest_url(
             render_result = _render_with_browser(url, browser_config)
             if render_result:
                 try:
-                    rendered_text = _page_text(render_result["html"])
+                    rendered_text, rendered_left_out = _page_text(render_result["html"])
                     meta2 = trafilatura.extract_metadata(render_result["html"])
                     if meta2 and meta2.title and not extracted_title:
                         extracted_title = meta2.title
                     # Only use rendered content if it's actually better
                     if len(rendered_text.strip()) > len(text.strip()):
-                        text, read_html = rendered_text, render_result["html"]
+                        text, read_html, left_out = rendered_text, render_result["html"], rendered_left_out
                         browser_rendered = True
 
                     # Capture rendered HTML for Phase 2 image extraction (#131).
@@ -1342,7 +1367,7 @@ def ingest_url(
     # Before the text is stored.
     said = [_broken_text_warning(text)] if text.strip() and not less else []
     if said and not is_text:  # a text file is stored whole
-        said.append(_partial_text_warning(read_html, text))
+        said += [left_out, _partial_text_warning(read_html, text)]
     warning = " ".join(filter(None, said))
 
     # Extract inline images from HTML.
