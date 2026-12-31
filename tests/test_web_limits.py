@@ -819,7 +819,7 @@ def test_a_page_that_cannot_be_prepared_is_read_without_it(kb_conn, http_request
 def test_the_caption_of_a_table_is_no_addition(kb_conn, http_requests):
     """trafilatura keeps it by itself, so the text without the additions has it too."""
     cells = "<table><tr><td>71.5</td><td>2</td></tr></table>"
-    figure = f"<figure><figcaption>Scores of both.</figcaption>{cells}</figure>"
+    figure = f"<figure><figcaption><p>Scores of both.</p></figcaption>{cells}</figure>"
     _serve(
         http_requests,
         {"/start": _page(f"<html><body><article><p>{_PROSE}</p>{figure}</article></body></html>".encode())},
