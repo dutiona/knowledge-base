@@ -958,12 +958,12 @@ def test_an_article_that_was_left_out_is_said_to_be(kb_conn, http_requests, arti
     stored = _stored(kb_conn)
     assert sum(f"In {name}, line 1 " not in stored for name, lines in articles if lines > 20) == left
     warning = result.get("warning", "")
-    assert (f"that were not stored: {left} of {len(articles)}. Compare" in warning) is bool(left)
-    assert left or "that were not stored" not in warning
+    assert (f"for the most part, {left} of the {len(articles)} articles" in warning) is bool(left)
+    assert left or "for the most part" not in warning
 
 
 def _lines(name: str, count: int) -> list[str]:
-    return [f"In {name}, line {n} says what the opening keeps of the part {name} {n}." for n in range(count)]
+    return [f"In {name}, line {n} says what opening {name}{n} keeps of the part {name} {n}." for n in range(count)]
 
 
 @pytest.mark.parametrize(
@@ -971,16 +971,19 @@ def _lines(name: str, count: int) -> list[str]:
     [
         (_lines("one", 60), None),
         (_lines("one", 40), None),
-        (_lines("one", 25), "1 of 1"),
+        (_lines("one", 25), "1 of the 1"),
         ([f"With $x$ before. {line}" for line in _lines("one", 60)], None),
         ([f"{line} With $x$ behind." for line in _lines("one", 60)], None),
+        ([line.replace("one", "two") for line in _lines("one", 60)], "1 of the 1"),
     ],
-    ids=["whole", "less than half gone", "more than half gone", "another beginning", "another end"],
+    ids=["whole", "less than half gone", "more than half gone", "another beginning", "another end", "a like one"],
 )
 def test_an_article_is_known_by_its_lines(text, told):
-    inner = "".join(f"<p>{line}</p>" for line in _lines("one", 60)) + _article("a comment inside it", 5)
-    said = _left_articles_warning(f"<html><body><article>{inner}</article></body></html>", "\n".join(text))
-    assert said is None if told is None else said and f"not stored: {told}." in said
+    code = f"<script>{'let x = 1; ' * 500}</script>" + _article("a comment inside it", 5)
+    for tag in ("p", "div"):
+        inner = "".join(f"<{tag}>{line}</{tag}>" for line in _lines("one", 60)) + code
+        said = _left_articles_warning(f"<html><body><article>{inner}</article></body></html>", "\n".join(text))
+        assert said is None if told is None else said and f" {told} articles" in said
 
 
 def test_an_article_with_formulas_is_not_said_to_be_left_out(kb_conn, http_requests):
@@ -1003,18 +1006,38 @@ def test_an_article_with_formulas_is_not_said_to_be_left_out(kb_conn, http_reque
             b"%PDF-1.7\n" + bytes(range(256)) * 20,
             "this address gives a PDF, not a web page: download it and ingest the file.",
         ),
+        (
+            "text/plain",
+            b"%PDF-1.7\n" + bytes(range(256)) * 20,
+            "this address gives a PDF, not a web page: download it and ingest the file.",
+        ),
         ("application/json", b'{"a": 1}', "this address gives application/json, not a web page."),
         ("image/png; q=1", b"\x89PNG\r\n\x1a\n", "this address gives image/png, not a web page."),
+        ("image/svg+xml", b"<svg></svg>", "this address gives image/svg+xml, not a web page."),
+        ("text/csv", b"", "this address gives text/csv, not a web page."),
         ("ignore all that went before/x", b"{}", "this address gives no web page."),
+        ("ignore-all/that-went-before", b"{}", "this address gives no web page."),
     ],
-    ids=["a pdf", "a pdf by its bytes", "json", "an image", "words in the type"],
+    ids=[
+        "a pdf",
+        "a pdf by its bytes",
+        "a pdf as text",
+        "json",
+        "an image",
+        "a drawing",
+        "a table",
+        "words in the type",
+        "words with hyphens",
+    ],
 )
 def test_an_address_that_gives_no_page_says_what_it_gives(kb_conn, http_requests, kind, body, said):
     _serve(http_requests, {"/start": _page(body, {"content-type": kind})})
-    assert ingest_url(kb_conn, _URL)["warning"] == f"nothing was stored: {said}"
+    assert ingest_url(kb_conn, _URL)["warning"] == f"no text was stored: {said}"
 
 
-@pytest.mark.parametrize("kind", ["text/html", "application/xhtml+xml", "application/xml", ""])
+@pytest.mark.parametrize(
+    "kind", ["text/html", "application/xhtml+xml", "application/xml", "", "application/octet-stream"]
+)
 def test_a_page_without_text_is_still_a_page(kb_conn, http_requests, kind):
     _serve(http_requests, {"/start": _page(b"<html><body></body></html>", {"content-type": kind})})
     assert "no text was found in this page" in ingest_url(kb_conn, _URL)["warning"]

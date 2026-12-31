@@ -1242,33 +1242,33 @@ def _partial_text_warning(html: str, text: str) -> str | None:
 def _left_articles_warning(html: str, text: str) -> str | None:
     """How many articles of the page *html* are not in *text*, taken from it, or None (#897).
 
-    An article counts from 200 words on, when more than half of them are missing: a teaser has the same tag. A paragraph
-    is known by its beginning or its end, since a formula inside it reads otherwise in *text*.
+    An article counts from 200 words on, when more than half of them are missing: a teaser has the same tag. Its words
+    are looked for five at a time, so what two articles have in common, or a formula written otherwise, weighs little.
     """
     tree = trafilatura.load_html(html)
     articles = [] if tree is None else tree.xpath("//article[not(ancestor::article)]")
-    lines = [" ".join(line.split()) for line in text.splitlines()]
-    begins, ends = {line[:30] for line in lines}, {line[-30:] for line in lines}
+    stored = re.sub(r"\$[^$]*\$", " ", text).split() if articles else []
+    taken = {tuple(stored[n : n + 5]) for n in range(len(stored))}
     left = 0
     for article in articles:
-        paragraphs = [" ".join(p.text_content().split()) for p in article.iter("p")]
-        missing = [p for p in paragraphs if p[:30] not in begins and p[-30:] not in ends]
-        words, gone = (sum(len(p.split()) for p in some) for some in (paragraphs, missing))
-        left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > words
+        words = " ".join(article.xpath(".//text()[not(ancestor::script or ancestor::style or ancestor::math)]")).split()
+        gone = 5 * sum(tuple(words[n : n + 5]) not in taken for n in range(0, len(words) - 4, 5))
+        left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > len(words)
     if not left:
         return None
     return (
-        f"articles of {_PARTIAL_MIN_WORDS} words or more on this page that were not stored: {left} of {len(articles)}. "
-        "Compare the stored text with the page."
+        f"for the most part, {left} of the {len(articles)} articles on this page were not stored: compare the stored "
+        "text with the page."
     )
 
 
 def _no_page_warning(kind: str) -> str | None:
     """What an address gives whose content type is *kind*, when that is no page, or None (#897)."""
-    if not kind or kind.startswith("text/") or kind.endswith("xml"):
+    if kind in ("", "text/html", *_TEXT_KINDS) or (kind.endswith("xml") and not kind.startswith("image/")):
         return None
-    named = kind if re.fullmatch(r"[\w.+-]{1,60}/[\w.+-]{1,60}", kind) else ""  # a server's words, shown to a session
-    return f"nothing was stored: this address gives {f'{named}, not a' if named else 'no'} web page."
+    # A server's words, shown to a session: only what a type can be.
+    known = re.fullmatch(r"(application|audio|font|image|model|text|video)/[\w.+-]{1,40}", kind)
+    return f"no text was stored: this address gives {f'{kind}, not a' if known else 'no'} web page."
 
 
 def ingest_url(
@@ -1325,13 +1325,13 @@ def ingest_url(
 
     html = _decoded(fetched).removeprefix("\ufeff")
     # A README or an RFC by its address is its own text (#885); a server may send a page under that type, too.
-    is_text = fetched.kind in _TEXT_KINDS and not _PAGE_START.match(html)
+    is_pdf = html.startswith("%PDF-")
+    is_text = fetched.kind in _TEXT_KINDS and not _PAGE_START.match(html) and not is_pdf
     if is_text and "\0" in html[:_BINARY_PROBE_BYTES]:
         raise ValidationError(
             f"Failed to read {source_uri}: it is sent as text and holds NUL bytes, as a binary file does"
         )
     extracted_title = left_out = None
-    is_pdf = html.startswith("%PDF-")
     if is_text or is_pdf:
         text = html if is_text else ""
     else:
@@ -1455,8 +1455,8 @@ def ingest_url(
         if rendered_html_for_phase2 is None and not is_text:
             warning += " A page that builds its text with a script needs browser rendering."
         if is_pdf:
-            warning = "nothing was stored: this address gives a PDF, not a web page: download it and ingest the file."
-        elif no_page := _no_page_warning(fetched.kind):
+            warning = "no text was stored: this address gives a PDF, not a web page: download it and ingest the file."
+        elif not _PAGE_START.match(html) and (no_page := _no_page_warning(fetched.kind)):
             warning = no_page
         if stored_letters(conn, source_uri):
             warning += " The text stored from it earlier stays."

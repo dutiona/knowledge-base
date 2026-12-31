@@ -267,8 +267,8 @@ You can force a file to be treated as code (or as any other type but `figure`, w
 Use the `ingest_url` tool. Content is extracted with trafilatura (strips boilerplate, extracts main text and tables).
 Over HTTP the server stores the page's text only: `--http` refuses to run with vision or the browser fallback on.
 
-The reader takes one block of a page. When an article of 200 words or more on it was not stored, `warning` says how many.
-When the address gives no page, such as a PDF or an image, nothing is stored and `warning` names what it gives.
+The reader takes one block of a page. When most of an article on it was not stored, 200 words or more, `warning` says so.
+When no text is found because the address gives no page, such as a PDF or an image, `warning` names what it gives.
 
 A file that the server sends as `text/plain` or `text/markdown`, such as a README on a code host or an RFC, is stored as
 it comes, without figures or a title, unless it begins as an HTML page. One that still holds NUL characters near its
