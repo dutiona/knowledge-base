@@ -1239,6 +1239,38 @@ def _partial_text_warning(html: str, text: str) -> str | None:
     )
 
 
+def _left_articles_warning(html: str, text: str) -> str | None:
+    """How many articles of the page *html* are not in *text*, taken from it, or None (#897).
+
+    An article counts from 200 words on, when more than half of them are missing: a teaser has the same tag. A paragraph
+    is known by its beginning or its end, since a formula inside it reads otherwise in *text*.
+    """
+    tree = trafilatura.load_html(html)
+    articles = [] if tree is None else tree.xpath("//article[not(ancestor::article)]")
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    begins, ends = {line[:30] for line in lines}, {line[-30:] for line in lines}
+    left = 0
+    for article in articles:
+        paragraphs = [" ".join(p.text_content().split()) for p in article.iter("p")]
+        missing = [p for p in paragraphs if p[:30] not in begins and p[-30:] not in ends]
+        words, gone = (sum(len(p.split()) for p in some) for some in (paragraphs, missing))
+        left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > words
+    if not left:
+        return None
+    return (
+        f"articles of {_PARTIAL_MIN_WORDS} words or more on this page that were not stored: {left} of {len(articles)}. "
+        "Compare the stored text with the page."
+    )
+
+
+def _no_page_warning(kind: str) -> str | None:
+    """What an address gives whose content type is *kind*, when that is no page, or None (#897)."""
+    if not kind or kind.startswith("text/") or kind.endswith("xml"):
+        return None
+    named = kind if re.fullmatch(r"[\w.+-]{1,60}/[\w.+-]{1,60}", kind) else ""  # a server's words, shown to a session
+    return f"nothing was stored: this address gives {f'{named}, not a' if named else 'no'} web page."
+
+
 def ingest_url(
     conn: sqlite3.Connection,
     url: str,
@@ -1299,8 +1331,9 @@ def ingest_url(
             f"Failed to read {source_uri}: it is sent as text and holds NUL bytes, as a binary file does"
         )
     extracted_title = left_out = None
-    if is_text:
-        text = html
+    is_pdf = html.startswith("%PDF-")
+    if is_text or is_pdf:
+        text = html if is_text else ""
     else:
         text, left_out = _page_text(html)
         metadata = trafilatura.extract_metadata(html)
@@ -1321,7 +1354,7 @@ def ingest_url(
         return None if allow_less_text and text.strip() else less_than_stored(conn, source_uri, text)
 
     # Browser fallback: if trafilatura got insufficient content, try rendering
-    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS and not is_text:
+    if len(text.strip()) < _BROWSER_FALLBACK_MIN_CHARS and not is_text and not is_pdf:
         browser_config = _get_browser_config(conn)
         if browser_config:
             render_result = _render_with_browser(url, browser_config)
@@ -1384,7 +1417,7 @@ def ingest_url(
     # Before the text is stored.
     said = [_broken_text_warning(text)] if text.strip() and not less else []
     if said and not is_text:  # a text file is stored whole
-        said += [left_out, _partial_text_warning(read_html, text)]
+        said += [left_out, _partial_text_warning(read_html, text), _left_articles_warning(read_html, text)]
     warning = " ".join(filter(None, said))
 
     # Extract inline images from HTML.
@@ -1421,6 +1454,10 @@ def ingest_url(
         warning = "the page's text was not stored: no text was found in this page."
         if rendered_html_for_phase2 is None and not is_text:
             warning += " A page that builds its text with a script needs browser rendering."
+        if is_pdf:
+            warning = "nothing was stored: this address gives a PDF, not a web page: download it and ingest the file."
+        elif no_page := _no_page_warning(fetched.kind):
+            warning = no_page
         if stored_letters(conn, source_uri):
             warning += " The text stored from it earlier stays."
         return {**_base_result, "chunks_added": 0, "chunks_skipped": 0, "warning": warning + also}
