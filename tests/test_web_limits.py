@@ -709,6 +709,7 @@ def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests
         "<figure><figcaption>The gate. <span hidden>A draft's note.</span></figcaption></figure>",
         "<figure><figcaption>The gate. <button>Copy the draft</button></figcaption></figure>",
         "<p>We set <span style='display: none'><math alttext='draft'><mi>d</mi></math></span> here.</p>",
+        "<p>We set <span class='math' style='display: none'>a draft: <math alttext='x'></math></span> here.</p>",
     ],
     ids=[
         "hidden",
@@ -720,6 +721,7 @@ def test_the_captions_of_a_page_are_stored_in_their_order(kb_conn, http_requests
         "in a caption",
         "a button",
         "a formula",
+        "words beside one",
     ],
 )
 def test_what_a_page_hides_stays_out(kb_conn, http_requests, figure):
@@ -730,10 +732,11 @@ def test_what_a_page_hides_stays_out(kb_conn, http_requests, figure):
     "caption",
     [
         "<figcaption><div>The gate</div><div>at night.</div></figcaption>",
+        "<figcaption>The gate<h4>at</h4>night.</figcaption>",
         "<figcaption class='caption'><div class='image-caption'><p>The gate at night.</p></div></figcaption>",
         "<figcaption><span class='caption__text'>The gate at</span> <span class='credit'>night.</span></figcaption>",
     ],
-    ids=["in blocks", "in a class of its own", "in spans"],
+    ids=["in blocks", "with a heading", "in a class of its own", "in spans"],
 )
 def test_a_caption_is_kept_however_it_is_wrapped(kb_conn, http_requests, caption):
     assert "\nThe gate at night.\n" in _read(
@@ -788,8 +791,13 @@ _LEFT_OUT = "formulas, captions and the form of code may be missing from the sto
     [
         ("".join(f"<div>Paragraph {n} tells what the day at the harbour was like.</div>" for n in range(12)), 30),
         ("<div>Paragraph 7 tells it.</div>", 100),
+        (
+            f"<p>{_PROSE}</p>"
+            "<p>So.<figure><figcaption>Paragraph 7 of it tells</figcaption></figure>Paragraph 7 tells.</p>",
+            8,
+        ),
     ],
-    ids=["an article in blocks", "one that is short beside its captions"],
+    ids=["an article in blocks", "one that is short beside its captions", "a sentence that repeats its caption"],
 )
 def test_no_line_of_a_page_is_lost_for_its_captions(kb_conn, http_requests, prose, words):
     caption = (
@@ -806,3 +814,14 @@ def test_a_page_that_cannot_be_prepared_is_read_without_it(kb_conn, http_request
         stored = _read(kb_conn, http_requests, "<figure><figcaption>The gate.</figcaption></figure>")
         assert _LEFT_OUT in ingest_url(kb_conn, _URL)["warning"]
     assert "the state of step 19" in stored and "The gate." not in stored
+
+
+def test_the_caption_of_a_table_is_no_addition(kb_conn, http_requests):
+    """trafilatura keeps it by itself, so the text without the additions has it too."""
+    cells = "<table><tr><td>71.5</td><td>2</td></tr></table>"
+    figure = f"<figure><figcaption>Scores of both.</figcaption>{cells}</figure>"
+    _serve(
+        http_requests,
+        {"/start": _page(f"<html><body><article><p>{_PROSE}</p>{figure}</article></body></html>".encode())},
+    )
+    assert "warning" not in ingest_url(kb_conn, _URL) and "Scores of both." in _stored(kb_conn)

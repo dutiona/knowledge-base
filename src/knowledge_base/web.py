@@ -1121,12 +1121,17 @@ def _write_formulas(tree, sign: str) -> None:
         said = f"{sign}{said}{sign}"
         formula.text, formula.tail = f" {said} " if apart or not tex else said, tail
         # A wiki shows a picture of it instead.
-        if "math" in parent.get("class", "") and _is_hidden(parent) and len(parent) == 1 and not (parent.text or tail):
+        alone = formula.getprevious() is None and formula.getnext() is None and not (parent.text or tail)
+        if "math" in parent.get("class", "") and _is_hidden(parent) and alone:
             parent.attrib.clear()
 
 
-def _write_captions(tree) -> None:
-    """Make each caption a paragraph, and keep the figure, which trafilatura drops whole unless it holds a table."""
+def _write_captions(tree, sign: str) -> None:
+    """Make each caption a paragraph, between two *sign*s when it is new, and keep the figure.
+
+    trafilatura drops a figure whole, unless it holds a table.
+    """
+    with_table = set(tree.xpath(".//figure[descendant::table]"))
     for figure in tree.iter("figure"):
         if not _is_hidden(figure):
             figure.tag = "div"
@@ -1135,9 +1140,12 @@ def _write_captions(tree) -> None:
         for part in list(caption.iterdescendants()):
             if (part.tag in _NO_TEXT or _is_hidden(part)) and part.getparent() is not None:
                 part.drop_tree()
-        for block in caption.iter("div", "p", "li", "br"):
-            block.tail = f" {block.tail or ''}"
-        said, tail = "" if _is_hidden(caption) else _as_text(" ".join(caption.text_content().split())), caption.tail
+        for block in caption.iterdescendants("div", "p", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6"):
+            block.text, block.tail = f" {block.text or ''}", f" {block.tail or ''}"
+        said, tail = _as_text(" ".join(caption.text_content().replace(sign, "").split())), caption.tail
+        said = "" if _is_hidden(caption) else said
+        if said and with_table.isdisjoint(caption.iterancestors("figure", "div")):
+            said = f"{sign}{said}{sign}"
         caption.clear()
         caption.tag, caption.text, caption.tail = "p", said, tail
 
@@ -1167,19 +1175,17 @@ def _mark_code(tree, signs: list[str]) -> Callable[[str], str]:
 
 
 def _keeps(text: str, alone: str) -> bool:
-    """Whether *text* has every line of *alone*, in their order: whole, or word by word with something added between.
+    """Whether *text* has every word of *alone*, in their order, blanks and signs aside.
 
-    Blanks and signs do not count. A line that is gone is not found by chance: its words would be taken from the lines
-    after it, which are then missing.
+    A line that is gone is not found by chance: its words would be taken from the lines after it, and those are then
+    missing.
     """
     letters, place = "".join(filter(str.isalnum, text)), 0
-    for line in alone.splitlines():
-        words = re.findall(r"[^\W_]+", line)
-        whole = "".join(words)
-        for part in [whole] if letters.find(whole, place) >= 0 else words:
-            place = letters.find(part, place) + len(part)
-            if place < len(part):
-                return False
+    for word in re.findall(r"[^\W_]+", alone):
+        found = letters.find(word, place)
+        if found < 0:
+            return False
+        place = found + len(word)
     return True
 
 
@@ -1196,13 +1202,13 @@ def _page_text(html: str) -> tuple[str, str | None]:
         if tree is None:
             return alone, None
         used = set(tree.text_content())
-        formula, *signs = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used][:6]
-        _write_formulas(tree, formula)
-        _write_captions(tree)
+        added, *signs = [sign for sign in map(chr, range(0x2800, 0x2900)) if sign not in used][:6]
+        _write_formulas(tree, added)
+        _write_captions(tree, added)
         code_back = _mark_code(tree, signs)
         text = code_back(trafilatura.extract(tree, include_links=False, include_tables=True) or "")
-        if _keeps(re.sub(f"{formula}.*?{formula}", "", text), alone):
-            return text.replace(formula, ""), None
+        if _keeps(re.sub(f"{added}.*?{added}", "", text), alone):
+            return text.replace(added, ""), None
     except Exception:
         logger.warning("The formulas, code and captions of a page could not be read", exc_info=True)
     return (
