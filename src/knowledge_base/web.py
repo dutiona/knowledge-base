@@ -1248,6 +1248,13 @@ def _words(text: str) -> list[str]:
     return re.findall(r"\w+", unicodedata.normalize("NFC", re.sub("[\u00ad\u200b]", "", text)))
 
 
+#: The words of an article, but for its formulas and what it keeps from readers aloud: the stored text differs there.
+_OWN_WORDS = (
+    ".//text()[not(ancestor::script or ancestor::style or ancestor::math"
+    " or ancestor::*[@aria-hidden='true'][ancestor::article])]"
+)
+
+
 def _left_articles_warning(html: str, text: str) -> str | None:
     """How many articles of the page *html* are not in *text*, taken from it, or None (#897).
 
@@ -1263,9 +1270,7 @@ def _left_articles_warning(html: str, text: str) -> str | None:
         taken.update(hash(tuple(stored[n : n + 5])) for n in range(len(stored)))
     left = 0
     for article in articles:
-        own = article.xpath(
-            ".//text()[not(ancestor::script or ancestor::style or ancestor::math or ancestor::*[@aria-hidden='true'])]"
-        )
+        own = article.xpath(_OWN_WORDS)
         words = _words(" ".join(own))
         gone = 5 * sum(hash(tuple(words[n : n + 5])) not in taken for n in range(0, len(words) - 4, 5))
         left += gone >= _PARTIAL_MIN_WORDS and 2 * gone > len(words)

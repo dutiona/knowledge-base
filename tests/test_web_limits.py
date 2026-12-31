@@ -1017,6 +1017,12 @@ def test_words_that_a_page_keeps_from_readers_aloud_are_not_missed(seen):
     assert (said is None) is (seen == "true")
 
 
+def test_an_article_behind_an_open_dialog_is_missed(kb_conn, http_requests):
+    page = f"<html><body><main aria-hidden='true'>{_article('one', 40)}{_article('two', 30)}</main></body></html>"
+    _serve(http_requests, {"/start": _page(page.encode())})
+    assert "1 of the 2 articles" in ingest_url(kb_conn, _URL)["warning"]
+
+
 def test_an_article_with_formulas_is_not_said_to_be_left_out(kb_conn, http_requests):
     line = "<p>In step {} the state keeps <math alttext='x_{}'><mi>x</mi></math> of what it has read before that.</p>"
     body = "".join(line.format(n, n) for n in range(40))
