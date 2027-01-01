@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from knowledge_base import server
-from tests.conftest import add_chunk, machine_token, names_the_embedder
+from tests.conftest import add_chunk, assert_current_chunks, machine_token, names_the_embedder
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -461,6 +461,8 @@ def test_no_http_tool_deletes(
         elif table == "documents":  # a head may grow; no document goes
             heads = {uri: head for uri, head, _ in after[table]}
             assert all(heads[uri] >= head for uri, head, _ in rows)
+        elif table == "current_chunks":  # it follows the heads, which may pass a chunk over but lose none
+            assert_current_chunks(conn)
         elif table == "embed_spaces":  # only the active space's chunk_count, which may only grow
             columns = [c[1] for c in conn.execute("PRAGMA table_info(embed_spaces)")]
             k, name, status = (columns.index(c) for c in ("chunk_count", "name", "status"))
