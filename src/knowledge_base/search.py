@@ -9,6 +9,7 @@ from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
+from .common_words import telling
 from .db import (
     _batched_select,
     require_active_space,
@@ -17,7 +18,7 @@ from .db import (
 from .embed_swap import declared_provider_config, get_space, supplied_query_vector
 from .embeddings import embed_query, truncate_embedding
 from .exceptions import KnowledgeBaseError, NotFoundError, ValidationError
-from .keywords import build_fts_query, compile_fts_query, extract_keywords
+from .keywords import build_fts_query, extract_keywords, query_words
 from .search_names import spell
 from .utils import DeadlineExceeded, deadline_left
 from .utils import serialize_f32 as _serialize_f32
@@ -345,7 +346,8 @@ def search(
         conn: Open SQLite connection to the knowledge-base DB.
         query: Natural language search query. Its words are matched as plain
             terms (OR-joined, ranked by BM25); FTS5 operators have no special
-            meaning.
+            meaning. A word that half or more of the stored texts hold is left
+            out, unless no other word of the query is in any text.
         top_k: Number of results to return.
         source_type: Filter by source type (pdf, markdown, code, web, note, figure).
             Filters are applied inside both retrieval legs, before fusion. A chunk
@@ -428,8 +430,13 @@ def search(
     vec_results: list[tuple[int, float]] = []
 
     if mode in ("hybrid", "fts"):
-        words = spell(conn, query)
-        fts_query = build_fts_query(extract_keywords(words)) if keyword_prefilter else compile_fts_query(words)
+        asked = spell(conn, query)
+        if keyword_prefilter:
+            words = extract_keywords(asked)
+        else:
+            with _until_deadline(conn):
+                words = telling(conn, query_words(asked))
+        fts_query = build_fts_query(words)
         if fts_query:
             fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy, among, include_superseded)
             trace.fts = [cid for cid, _ in fts_results]

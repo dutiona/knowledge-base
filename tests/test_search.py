@@ -204,7 +204,7 @@ def test_search_hybrid_reports_a_lexical_hit_for_an_identifier(tmp_path):
     assert [r.match_type for r in results] == ["hybrid"]
 
 
-def test_search_hybrid_keeps_the_rare_term_chunk_above_a_stopword_only_chunk(tmp_path, stub_document_embedder):
+def test_a_chunk_that_only_holds_a_common_word_is_no_keyword_hit(tmp_path, stub_document_embedder):
     # Strictly separated scores: the vectors make the attention chunk the only near neighbour of the query, so no tie
     # order decides the result.
     stub_document_embedder.answer = lambda texts, model=None, expected_dim=None: [
@@ -217,8 +217,7 @@ def test_search_hybrid_keeps_the_rare_term_chunk_above_a_stopword_only_chunk(tmp
     fts = search(conn, "the attention", mode="fts")
     hybrid = search(conn, "the attention", mode="hybrid")
 
-    assert len(fts) == 3  # OR: a chunk holding only "the" is a lexical hit, ranked below the rare term's
-    assert "attention" in fts[0].content
+    assert ["attention" in hit.content for hit in fts] == [True]  # every chunk holds "the" (#900)
     assert "attention" in hybrid[0].content
     assert hybrid[0].match_type == "hybrid"
 

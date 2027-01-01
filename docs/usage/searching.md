@@ -27,7 +27,7 @@ Keyword search only. Uses FTS5 BM25 scoring. Useful when you want term matching 
 }
 ```
 
-The query is matched as plain terms: each distinct whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for any chunk holding at least one of the three words (a phrase can no longer be required), and an unbalanced quote or a `?` cannot break the query. The tokenizer drops the punctuation inside a term too, so `ResNet-50` is searched as the phrase `resnet 50`, but the signs of a [listed name](#names-with-signs) count: `C++` does not match a chunk that only contains `C`.
+The query is matched as plain terms: each distinct whitespace-separated word is matched on its own and a chunk needs only some of them, and BM25 scores the overlap (matching more terms, and rarer ones, raises a chunk's score, but term frequency and chunk length count too). FTS5 syntax has no special meaning: `AND`, `OR`, `NOT` and `NEAR` are plain words, `*`, `^` and `:` are punctuation the tokenizer drops, and double quotes do not delimit a phrase, so `attention NOT vision` searches for those three words, `"graph neural network"` for any chunk holding at least one of the three words (a phrase can no longer be required), and an unbalanced quote or a `?` cannot break the query. The tokenizer drops the punctuation inside a term too, so `ResNet-50` is searched as the phrase `resnet 50`, but the signs of a [listed name](#names-with-signs) count: `C++` does not match a chunk that only contains `C`. The [commonest words](#common-words) of the store are left out.
 
 When the FTS leg runs, a broken full-text index (for example a missing `chunks_fts` table) is an error, not an empty result. A blank query, or one whose every keyword `keyword_prefilter` strips, never runs it.
 
@@ -51,6 +51,17 @@ passages that hold the name, those of superseded revisions included.
 Adding a name has a price: once `Blitz++` is listed, a search for `Blitz` no longer finds it. The list is part of the database,
 so a backup or a copy carries it. A running server holds the [store lock](https://github.com/dutiona/knowledge-base/blob/master/README.md#the-store-lock), so stop it to change
 the list; it uses the new one from its first search after the next start. `list` and `--dry-run` run beside it.
+
+### Common words
+
+A word that half or more of the stored texts hold, superseded ones included, is left out of the keyword search: BM25 gives it
+next to no weight, and scoring every text that holds `the` or `in` took most of the search's time. So a text that shares only
+such words with the query is no keyword hit. There is no list of them: the keyword index counts each word as the query has
+it. In a small store an ordinary word can be one. When no other word of the query is in any text, all its words are searched.
+
+The server counts a word at its first search and remembers the count. It counts again after any change of the stored texts: an
+ingest, a deletion, a redaction, or another list of names. A search does not change them, nor does the vector search know of
+any of this.
 
 ## Vec-Only Mode
 
@@ -76,7 +87,7 @@ Where a document is stored does not change its rank.
 
 ## Keyword Pre-filter
 
-By default every word of the query reaches the FTS5 leg. When `keyword_prefilter` is set to `true`, the search engine instead extracts high-level intent keywords from the query before running that leg. This strips stopwords, context-specific filler, and query phrasing artifacts, and keeps at most 5 content terms.
+By default every word of the query reaches the FTS5 leg, but for the [commonest](#common-words). When `keyword_prefilter` is set to `true`, the search engine instead extracts high-level intent keywords from the query before running that leg. This strips stopwords, context-specific filler, and query phrasing artifacts, and keeps at most 5 content terms.
 
 This is based on research from **Agentic Plan Caching** (Zhang et al., Stanford, NeurIPS 2025, arXiv:2506.14852, §3.2): keyword-based matching on extracted intent outperforms full-query semantic similarity for identifying relevant documents. Full queries overemphasize entity names and context-specific details rather than broader intent — their Figure 3 shows lower false positive AND false negative rates with keyword extraction at all similarity thresholds.
 
@@ -100,7 +111,7 @@ The above query extracts keywords like `rust`, `error`, `async`, `practices` and
 **When NOT to use:**
 
 - Short, precise queries ("ResNet-50 ImageNet accuracy") — these are already mostly keywords
-- FTS-only mode where every word should count — the prefilter drops stopwords and keeps at most 5 terms
+- FTS-only mode where every telling word should count — the prefilter drops stopwords and keeps at most 5 terms
 
 ## Cross-Encoder Reranking
 

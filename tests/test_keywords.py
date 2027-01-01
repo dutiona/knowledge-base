@@ -1,6 +1,6 @@
 """Tests for keyword intent extraction."""
 
-from knowledge_base.keywords import build_fts_query, compile_fts_query, extract_keywords
+from knowledge_base.keywords import build_fts_query, extract_keywords, query_words
 
 
 def test_extracts_intent_keywords():
@@ -126,30 +126,35 @@ def test_single_char_lowercase_not_kept():
     assert extract_keywords("the value of x in testing") == ["value", "testing"]
 
 
-def test_compile_fts_query_quotes_every_token_and_joins_with_or():
-    assert compile_fts_query("C++ ResNet-50") == '"C++" OR "ResNet-50"'
+def _compiled(query: str) -> str:
+    """The expression that the whole question makes."""
+    return build_fts_query(query_words(query))
 
 
-def test_compile_fts_query_keeps_operator_words_as_words():
-    assert compile_fts_query("AND OR NOT") == '"AND" OR "OR" OR "NOT"'
+def test_a_query_s_words_quotes_every_token_and_joins_with_or():
+    assert _compiled("C++ ResNet-50") == '"C++" OR "ResNet-50"'
 
 
-def test_compile_fts_query_escapes_an_unbalanced_quote():
-    assert compile_fts_query('"unbalanced quote') == '"""unbalanced" OR "quote"'
+def test_a_query_s_words_keeps_operator_words_as_words():
+    assert _compiled("AND OR NOT") == '"AND" OR "OR" OR "NOT"'
 
 
-def test_compile_fts_query_matches_a_repeated_word_once():
+def test_a_query_s_words_escapes_an_unbalanced_quote():
+    assert _compiled('"unbalanced quote') == '"""unbalanced" OR "quote"'
+
+
+def test_a_query_s_words_matches_a_repeated_word_once():
     """BM25 would score it once per occurrence, whatever its case and the punctuation around it (#706)."""
-    assert compile_fts_query("The model, the MODEL and (model)") == '"The" OR "model," OR "and"'
-    assert compile_fts_query("«model» “model” model’") == '"«model»"'
-    assert compile_fts_query("Straße STRASSE") == '"Straße" OR "STRASSE"'  # two words in the index
-    assert compile_fts_query("GPT-4 GPT-3.5 GPT") == '"GPT-4" OR "GPT-3.5" OR "GPT"'
+    assert _compiled("The model, the MODEL and (model)") == '"The" OR "model," OR "and"'
+    assert _compiled("«model» “model” model’") == '"«model»"'
+    assert _compiled("Straße STRASSE") == '"Straße" OR "STRASSE"'  # two words in the index
+    assert _compiled("GPT-4 GPT-3.5 GPT") == '"GPT-4" OR "GPT-3.5" OR "GPT"'
 
 
-def test_compile_fts_query_has_no_nul():
-    assert "\x00" not in compile_fts_query("a\x00b")
+def test_a_query_s_words_has_no_nul():
+    assert "\x00" not in _compiled("a\x00b")
 
 
-def test_compile_fts_query_blank_is_empty():
-    assert compile_fts_query("  ") == ""
-    assert compile_fts_query("") == ""
+def test_a_query_s_words_blank_is_empty():
+    assert _compiled("  ") == ""
+    assert _compiled("") == ""

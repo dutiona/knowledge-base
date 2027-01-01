@@ -69,6 +69,7 @@ src/knowledge_base/
   html_tables.py   # The HTML tables of a supplied page as Markdown tables
   redact.py        # Secret redaction (memory-engine's rules); redact_assignment.py: its password rule; redact_store.py: the redact command
   search.py        # Hybrid search (FTS5 + sqlite-vec + RRF)
+  common_words.py  # The words that half or more of the texts hold, left out of the keyword search
   search_names.py  # The names whose signs count in the keyword search (C++ is not C)
   query_log.py     # Every search_index call, and the user's verdict on it
   extraction.py    # LLM-powered structured extraction (map-reduce)
