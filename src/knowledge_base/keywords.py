@@ -20,8 +20,8 @@ from .utils import STOPWORDS as _STOPWORDS
 
 __all__ = [
     "build_fts_query",
-    "compile_fts_query",
     "extract_keywords",
+    "query_words",
 ]
 
 # Pattern: split on whitespace and strip surrounding punctuation, but keep
@@ -102,23 +102,16 @@ def build_fts_query(keywords: list[str]) -> str:
     return " OR ".join(terms)
 
 
-def compile_fts_query(query: str) -> str:
-    """Compile a natural-language query into an FTS5 expression that cannot be malformed.
+def query_words(query: str) -> list[str]:
+    """The different words of *query*, each as first written, for :func:`build_fts_query`.
 
-    Every whitespace-delimited token is matched as a quoted term, so no FTS5 operator, prefix, column filter
-    or grouping is reachable from user text. A NUL is the one character a quoted FTS5 string cannot hold
-    (``"x\\x00y"`` raises ``unterminated string``), so it is treated as whitespace.
+    Every whitespace-delimited token is one. A NUL is the one character a quoted FTS5 string cannot hold (``"x\\x00y"``
+    raises ``unterminated string``), so it is treated as whitespace.
 
-    A repeated word is matched once: BM25 would score it again at each occurrence (#706). Case and the punctuation
-    around a word do not tell two apart, since the index drops both.
-
-    Args:
-        query: Natural language search query.
-
-    Returns:
-        The tokens OR-joined by :func:`build_fts_query`, or an empty string for a blank query.
+    A repeated word is given once: BM25 would score it again at each occurrence (#706). Case and the punctuation around
+    a word do not tell two apart, since the index drops both.
     """
     first: dict[str, str] = {}
     for token in query.replace("\x00", " ").split():
         first.setdefault(token.strip(_PUNCTUATION).lower(), token)
-    return build_fts_query(list(first.values()))
+    return list(first.values())

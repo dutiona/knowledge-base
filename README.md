@@ -258,6 +258,31 @@ The kernel releases the lock when its holder exits, however it exits, so a kille
 Never delete the lock file: deleting a held one lets a second writer in. The lock holds between processes of one host,
 containers sharing the database's volume included, never across hosts or on a network filesystem.
 
+**Upgrading to schema v10** (#900, the table of the current passages): stop the unit and run
+`knowledge-base-ingest migrate` once; it backs the database up first, adds the table `current_chunks`, the passages that a
+document's current revision holds, and six triggers that keep it. A search reads it instead of working the passages out each
+time, unless it has a filter or asks for the history. Until then the server exits 78 naming that command. The table changes
+no result, and no passage, chunk id or vector changes. The same release leaves the
+[commonest words](docs/usage/searching.md#common-words) out of the keyword search, so a text that shares only such words
+with the query is no keyword hit any more.
+
+A build on schema v9 refuses the store from then on. To roll back, stop the unit, run this on the database with
+`sqlite3 -bail <knowledge.db>`, then start the previous build on the same file. Nothing that was ingested meanwhile is lost.
+
+```sql
+BEGIN IMMEDIATE;
+INSERT INTO config SELECT key, value FROM config WHERE key = 'schema_version' AND value <> '10';
+DROP TRIGGER current_chunks_chunk_occurrences_ai;
+DROP TRIGGER current_chunks_chunk_occurrences_ad;
+DROP TRIGGER current_chunks_chunk_occurrences_au;
+DROP TRIGGER current_chunks_documents_ai;
+DROP TRIGGER current_chunks_documents_ad;
+DROP TRIGGER current_chunks_documents_au;
+DROP TABLE current_chunks;
+UPDATE config SET value = '9' WHERE key = 'schema_version' AND value = '10';
+COMMIT;
+```
+
 **Upgrading to schema v9** (#684, the names whose signs count in the keyword search): stop the unit and run
 `knowledge-base-ingest migrate` once; it backs the database up first, adds the table `search_names`, which
 holds `C++`, `C#` and `F#`, and the view `chunks_named`, and rebuilds the keyword index: `C++` then no longer finds what only
@@ -650,6 +675,7 @@ reads `KNOWLEDGE_BASE_DB`. Key tables:
   joins the two for the current revisions, and `all_passages` for every revision
 - `chunks_fts` — FTS5 full-text index (auto-synced via triggers), which reads the names of `search_names` as words
 - `search_names` — the names whose signs count in the keyword search (schema v9)
+- `current_chunks` — the chunks that a document's current revision holds, kept by triggers (schema v10)
 - `chunks_vec` — sqlite-vec vector index
 - `papers` / `papers_fts` — paper metadata with full-text search
 - `relationships` — inter-paper relationships
@@ -703,7 +729,7 @@ database and checked at every start (see [Configuration](#configuration)).
 | `llm_provider`   | `ollama`      | LLM provider: `ollama` (native API) or `openai_compat` (OpenAI-compatible) |
 | `llm_model`      | `qwen3.5:27b` | Model name passed to the provider                                          |
 | `llm_base_url`   | _(unset)_     | Base URL for `openai_compat` provider (e.g. `http://192.168.1.41:1234`)    |
-| `schema_version` | `9`           | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
+| `schema_version` | `10`          | Applied DB schema version (managed by `migrate`; see Upgrading above)      |
 
 ## Limitations
 

@@ -9,6 +9,7 @@ from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
+from .common_words import telling
 from .db import (
     _batched_select,
     require_active_space,
@@ -17,7 +18,7 @@ from .db import (
 from .embed_swap import declared_provider_config, get_space, supplied_query_vector
 from .embeddings import embed_query, truncate_embedding
 from .exceptions import KnowledgeBaseError, NotFoundError, ValidationError
-from .keywords import build_fts_query, compile_fts_query, extract_keywords
+from .keywords import build_fts_query, extract_keywords, query_words
 from .search_names import spell
 from .utils import DeadlineExceeded, deadline_left
 from .utils import serialize_f32 as _serialize_f32
@@ -164,6 +165,20 @@ _IN_HEAD = (
 )
 
 
+def _holders(
+    source_type: str | None, chunk_strategy: str | None, among: Collection[int] | None, include_superseded: bool
+) -> tuple[str, str, list[str]]:
+    """The table whose ``chunk_id`` names every eligible chunk, the condition on it, and the condition's parameters.
+
+    Without a filter it is the table that the store keeps of the current ones (#900). The condition is ``""`` when every
+    chunk is eligible.
+    """
+    condition, params = _eligibility(source_type, chunk_strategy, among)
+    if not condition and not include_superseded:
+        return "current_chunks", "true", params
+    return "chunk_occurrences", " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD))), params
+
+
 class KeywordSearchExpired(DeadlineExceeded):
     """The keyword leg did not end by the deadline; the same query would not either, so a retry is not offered."""
 
@@ -181,7 +196,7 @@ def _deadline_passed() -> bool:
 
 @contextmanager
 def _until_deadline(conn: sqlite3.Connection) -> Iterator[None]:
-    """End the block's statement once the enclosing deadline passes; outside one, nothing changes (#675)."""
+    """End the block, and a statement in it, once the enclosing deadline passes; outside one, nothing changes (#675)."""
     try:
         left = deadline_left()
     except DeadlineExceeded as e:
@@ -192,6 +207,8 @@ def _until_deadline(conn: sqlite3.Connection) -> Iterator[None]:
     conn.set_progress_handler(_deadline_passed, 1000)
     try:
         yield
+    except DeadlineExceeded as e:
+        raise KeywordSearchExpired from e
     except sqlite3.OperationalError as e:
         if e.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
             raise
@@ -214,11 +231,10 @@ def _fts_search(
     Only chunks passing *source_type*, *chunk_strategy* and *among* in a document's current revision, or in any with
     *include_superseded*, are returned. Raises ``KeywordSearchExpired`` at the enclosing deadline.
     """
-    condition, params = _eligibility(source_type, chunk_strategy, among)
-    condition = " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD)))
+    table, condition, params = _holders(source_type, chunk_strategy, among, include_superseded)
     # EXISTS, not rowid IN (SELECT ...): 8 ms against 5.9 s on a corpus of 35,066 chunks.
     eligible = (
-        f" AND EXISTS (SELECT 1 FROM chunk_occurrences WHERE chunk_id = chunks_fts.rowid AND {condition})"  # noqa: S608  # fixed column names
+        f" AND EXISTS (SELECT 1 FROM {table} WHERE chunk_id = chunks_fts.rowid AND {condition})"  # noqa: S608  # fixed names
         if condition
         else ""
     )
@@ -246,11 +262,10 @@ def _vec_search(
     Only chunks passing *source_type*, *chunk_strategy* and *among* in a document's current revision, or in any with
     *include_superseded*, are returned.
     """
-    condition, params = _eligibility(source_type, chunk_strategy, among)
-    condition = " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD)))
+    table, condition, params = _holders(source_type, chunk_strategy, among, include_superseded)
     # sqlite-vec applies a rowid IN during the KNN, so LIMIT counts eligible rows; a JOIN would filter after the
     # LIMIT. Every vec writer stores rowid = chunk_id, and the subquery binds no id list (no variable limit).
-    eligible = f" AND rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE {condition})" if condition else ""  # noqa: S608  # fixed column names
+    eligible = f" AND rowid IN (SELECT chunk_id FROM {table} WHERE {condition})" if condition else ""  # noqa: S608  # fixed names
     rows = conn.execute(
         f"SELECT chunk_id, distance FROM [{table_name}] WHERE embedding MATCH ?{eligible} ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier and fixed column names, not user input
         (_serialize_f32(query_embedding), *params, limit),
@@ -333,7 +348,8 @@ def search(
         conn: Open SQLite connection to the knowledge-base DB.
         query: Natural language search query. Its words are matched as plain
             terms (OR-joined, ranked by BM25); FTS5 operators have no special
-            meaning.
+            meaning. A word that half or more of the stored texts hold is left
+            out, unless no other word of the query is in any text.
         top_k: Number of results to return.
         source_type: Filter by source type (pdf, markdown, code, web, note, figure).
             Filters are applied inside both retrieval legs, before fusion. A chunk
@@ -416,8 +432,13 @@ def search(
     vec_results: list[tuple[int, float]] = []
 
     if mode in ("hybrid", "fts"):
-        words = spell(conn, query)
-        fts_query = build_fts_query(extract_keywords(words)) if keyword_prefilter else compile_fts_query(words)
+        asked = spell(conn, query)
+        if keyword_prefilter:
+            words = extract_keywords(asked)
+        else:
+            with _until_deadline(conn):
+                words = telling(conn, query_words(asked))
+        fts_query = build_fts_query(words)
         if fts_query:
             fts_results = _fts_search(conn, fts_query, depth, source_type, chunk_strategy, among, include_superseded)
             trace.fts = [cid for cid, _ in fts_results]

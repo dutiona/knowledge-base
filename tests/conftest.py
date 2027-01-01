@@ -15,7 +15,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -33,6 +33,8 @@ from tests.declared_env import DECLARATION, TEST_EMBED_DIM
 def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
     """A fresh, schema-initialized SQLite connection backed by a temp-dir DB.
 
+    Whatever the test wrote, the table of current passages must be true at its end (#900).
+
     Every test gets an isolated database file under its own ``tmp_path`` — the
     real DB at ``~/.local/share/knowledge-base`` is never touched. Use together
     with ``patch("knowledge_base.routes.<mod>._get_conn", return_value=kb_conn)``
@@ -42,6 +44,9 @@ def kb_conn(tmp_path) -> Iterator[sqlite3.Connection]:
     init_schema(conn)
     try:
         yield conn
+        with suppress(sqlite3.ProgrammingError):  # the test closed it
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'current_chunks'").fetchone():
+                assert_current_chunks(conn)
     finally:
         # Closed per test so WAL handles don't accumulate across the session —
         # leaked connections raise resource/timing pressure that can surface
@@ -57,8 +62,14 @@ def _way_back_to(conn: sqlite3.Connection, version: int) -> None:
     conn.executescript(way_back)
 
 
+def roll_back_v10(conn: sqlite3.Connection) -> None:
+    """Take a store of the current schema back to v9."""
+    _way_back_to(conn, 9)
+
+
 def roll_back_v9(conn: sqlite3.Connection) -> None:
     """Take a store of the current schema back to v8."""
+    roll_back_v10(conn)
     _way_back_to(conn, 8)
 
 
@@ -96,6 +107,19 @@ def add_chunk(
         chunk_strategy=chunk_strategy,
         metadata=metadata,
     )
+
+
+#: The passages that a current revision holds, worked out from the rows that say so.
+DERIVED_CURRENT = (
+    "SELECT DISTINCT o.chunk_id FROM chunk_occurrences o"
+    " JOIN documents d ON d.source_uri = o.source_uri AND d.head = o.revision"
+)
+
+
+def assert_current_chunks(conn: sqlite3.Connection) -> None:
+    """The table that both search legs read holds what the documents and their rows say (#900)."""
+    kept = {r[0] for r in conn.execute("SELECT chunk_id FROM current_chunks")}
+    assert kept == {r[0] for r in conn.execute(DERIVED_CURRENT)}
 
 
 def add_revision(conn: sqlite3.Connection, source_uri: str, *texts: str, source_type: str = "markdown") -> None:

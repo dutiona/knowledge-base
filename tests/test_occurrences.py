@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -43,7 +45,7 @@ from knowledge_base.papers import (
 )
 from knowledge_base.vision import CaptionMap, _collect_extracted_images, _extract_captions, _persist_figures
 from knowledge_base.web import _replace_figures
-from tests.conftest import StubEmbedder, add_chunk, add_revision
+from tests.conftest import StubEmbedder, add_chunk, add_revision, assert_current_chunks
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 NOTE = "content:///note.md"
@@ -1015,7 +1017,142 @@ def test_the_others_current_text_wins_over_a_figure_that_says_the_same(store):
     assert _revisions(store, NOTE) == [(1, "web", SHARED)]
 
 
+# --- the table of the current passages (#900) --------------------------------------
+
+
+def test_a_passage_of_two_documents_stays_current_until_both_let_go(kb_conn):
+    shared = add_chunk(kb_conn, SHARED, source_uri=PAGE)
+    add_revision(kb_conn, NOTE, SHARED)
+    current = "SELECT chunk_id FROM current_chunks"
+    for uri, left in ((PAGE, [(shared,)]), (NOTE, [])):
+        kb_conn.execute("DELETE FROM chunk_occurrences WHERE source_uri = ?", (uri,))
+        assert [tuple(r) for r in kb_conn.execute(current)] == left
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_any_write_to_either_table_keeps_the_current_passages(kb_conn, seed):
+    """Not only what today's writers do: a head moved back or to a revision that holds nothing, a document gone before
+    its rows, a row given another passage, revision or document. OR FAIL, since a trigger's own conflict clause would
+    give way to it."""
+    rng = random.Random(seed)
+    names = [f"/d/{i}.md" for i in range(4)]
+    chunks = [add_chunk(kb_conn, f"passage {i}", source_uri=names[i % 4]) for i in range(8)]
+
+    def name_and_revision() -> tuple[str, int]:
+        return rng.choice(names), rng.randint(0, 3)
+
+    steps = {
+        "document": lambda: ("INSERT OR IGNORE INTO documents VALUES (?, ?, 'now')", name_and_revision()),
+        "no document": lambda: ("DELETE FROM documents WHERE source_uri = ?", (rng.choice(names),)),
+        "head": lambda: ("UPDATE OR FAIL documents SET head = ? WHERE source_uri = ?", name_and_revision()[::-1]),
+        "renamed": lambda: (
+            "UPDATE OR IGNORE documents SET source_uri = ? WHERE source_uri = ?",
+            rng.choices(names, k=2),
+        ),
+        "seen": lambda: ("UPDATE documents SET observed_at = 'later' WHERE source_uri = ?", (rng.choice(names),)),
+        "held": lambda: (
+            "INSERT OR IGNORE INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index, revision)"
+            " VALUES (?, ?, 'note', 0, ?)",
+            (rng.choice(chunks), *name_and_revision()),
+        ),
+        "let go": lambda: (
+            "DELETE FROM chunk_occurrences WHERE chunk_id = ? AND source_uri = ?",
+            (rng.choice(chunks), rng.choice(names)),
+        ),
+        "moved": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET source_uri = ?, revision = revision + ? WHERE source_uri = ?",
+            (*name_and_revision(), rng.choice(names)),
+        ),
+        "another document": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET source_uri = ? WHERE source_uri = ?",
+            rng.choices(names, k=2),
+        ),
+        "another revision": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET revision = ? WHERE source_uri = ?",
+            name_and_revision()[::-1],
+        ),
+        "another passage": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET chunk_id = ? WHERE chunk_id = ?",
+            rng.choices(chunks, k=2),
+        ),
+    }
+    seen = set()
+    for step in range(400):
+        kind = rng.choice(list(steps))
+        sql, values = steps[kind]()
+        try:
+            changed = kb_conn.execute(sql, tuple(values)).rowcount
+        except sqlite3.IntegrityError as e:  # a row whose document has no row is refused
+            assert "needs the row of its document" in str(e)
+            continue
+        if changed:
+            seen.add(kind)
+        try:
+            assert_current_chunks(kb_conn)
+        except AssertionError as e:
+            raise AssertionError(f"after step {step}, {kind}") from e
+    assert seen == set(steps), "each kind of write took place"
+
+
+def test_no_writer_replaces_a_row_of_the_two_tables():
+    """SQLite's default fires no trigger for the row that REPLACE takes away, so the table would keep its passages."""
+    replaces = re.compile(r"(?i)\bREPLACE\s+(?:INTO\s+)?(?:documents|chunk_occurrences)\b")
+    assert replaces.search("INSERT OR REPLACE INTO documents") and replaces.search("UPDATE OR REPLACE documents SET")
+    sources = Path(__file__).parents[1].joinpath("src").rglob("*.py")
+    assert [p.name for p in sources if replaces.search(" ".join(re.sub(r'["\n]', " ", p.read_text()).split()))] == []
+
+
 # --- search serves the head, and history on request --------------------------------
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_the_table_gives_each_leg_the_list_that_the_documents_give(store):
+    """Naming every chunk in ``among`` filters nothing out, and has the current ones worked out from the documents."""
+    texts = [f"{n} opening {'of the mask ' * (n % 5)}" for n in range(12)]
+    for n, text in enumerate(texts):
+        ingest_text(store, text, source_uri=f"content:///{n}.md", source_type="markdown")
+    add_revision(store, "content:///1.md", texts[2], "a later opening")  # shared, and its first text superseded
+    add_revision(store, "content:///3.md", "another later opening")
+    rename_document(store, "content:///4.md", "content:///5.md")  # two become one, the one's text history
+    rename_document(store, "content:///6.md", "content:///moved.md")
+    store.commit()
+    everything = [r[0] for r in store.execute("SELECT id FROM chunks")]
+    for query in ("opening", "later opening mask", "7 opening"):
+        table, worked_out = SearchTrace(), SearchTrace()
+        search(store, query, trace=table)
+        search(store, query, trace=worked_out, among=everything)
+        assert table.fts and table.vec
+        assert (table.fts, table.vec) == (worked_out.fts, worked_out.vec)
+        assert len(table.vec) < len(everything)
+
+
+CONDITIONS: list[dict] = [
+    {"source_type": "web"},
+    {"chunk_strategy": "mechanical"},
+    {"among": range(1, 99)},
+    {"include_superseded": True},
+]
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_only_a_search_without_a_condition_reads_the_table(store):
+    def legs(**condition) -> tuple[list[int] | None, list[int] | None]:
+        trace = SearchTrace()
+        search(store, "opening", trace=trace, **condition)
+        return trace.fts, trace.vec
+
+    ingest_text(store, STRONGER, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, SHARED, source_type="web")
+    add_revision(store, NOTE, SHARED, OWN + " An opening.")
+    before = [legs(**condition) for condition in CONDITIONS]
+    fts, vec = legs()
+    assert fts and vec and set(fts) == set(vec)
+
+    store.execute("DELETE FROM current_chunks")
+    assert legs() == ([], [])
+    assert [legs(**condition) for condition in CONDITIONS] == before
+    store.rollback()
+
 
 EVERY_MODE = pytest.mark.parametrize("mode", ["fts", "vec", "hybrid"])
 STRONGER = "Opening, opening, opening: the opening of an opening."  # beats SHARED for the word in every keyword leg
