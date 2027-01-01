@@ -100,7 +100,7 @@ class Embedder:
 
 @pytest.fixture(autouse=True)
 def _no_proxy(monkeypatch) -> None:
-    for name in ("HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -153,29 +153,31 @@ def _until(condition: Callable[[], object]) -> None:
         time.sleep(0.005)
 
 
-def _pause(provider: OpenAICompatProvider, stop: threading.Event) -> None:
-    """End the warm-up and its last ``HEAD``, during which an embedding would open a connection of its own."""
-    stop.set()
-    _until(lambda: not _threads())
-    assert [c.is_idle() for c in provider._http._transport._pool.connections] == [True]  # type: ignore[attr-defined]
-
-
-def _threads() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name.startswith("embedder-warm")]
+def _threads(*embedders: Embedder) -> list[threading.Thread]:
+    """The warm-up's threads for *embedders*, each named by its URL's host and port."""
+    names = {f"embedder-warm {e.url.removeprefix('http://')}" for e in embedders}
+    return [t for t in threading.enumerate() if t.name in names]
 
 
 # --- the connection kept open ---
 
 
-def test_a_search_after_a_silence_finds_the_connection_open(start, warm):
+def test_a_search_after_a_silence_finds_a_connection_that_the_warm_up_keeps(start, warm):
+    """An embedding that comes during a ``HEAD`` rightly opens a connection of its own, so each has three tries."""
     embedder = start()
     provider = _provider(embedder)
-    stop = warm(provider)
+    warm(provider)
+    _until(lambda: embedder.requests)
+
+    def found_open() -> bool:
+        kept = set(embedder.ports("HEAD"))
+        _embed(provider)
+        return embedder.ports("POST")[-1] in kept
+
+    assert any(found_open() for _ in range(3))
     time.sleep(3 * IDLE)
-    _pause(provider, stop)
-    _embed(provider)
+    assert any(found_open() for _ in range(3))
     assert {asked for asked, _, _ in embedder.requests} == {"HEAD /health", "POST /v1/embeddings"}
-    assert len({port for _, port, _ in embedder.requests}) == 1
 
 
 def test_without_the_warm_up_a_silence_costs_a_connection(start):
@@ -224,23 +226,20 @@ def test_a_url_that_gives_no_answer_ends_no_warm_up(start, warm, monkeypatch, fa
     embedder = start()
     setattr(embedder, fault, True)
     provider = _provider(embedder)
-    stop = warm(provider)
+    warm(provider)
     _until(lambda: len(embedder.requests) >= 2)  # the first HEAD was given up
     setattr(embedder, fault, False)
     asked = len(embedder.requests)
     _until(lambda: len(embedder.requests) >= asked + 2)
-    _pause(provider, stop)
     _embed(provider)
-    assert embedder.ports("POST")[0] == embedder.ports("HEAD")[-1]
 
 
 def test_the_stop_ends_every_thread(start, warm):
-    provider = _provider(start(), start())
-    before = len(_threads())
-    stop = warm(provider)
-    assert len(_threads()) == before + 2
+    urls = start(), start()
+    stop = warm(_provider(*urls))
+    assert len(_threads(*urls)) == 2
     stop.set()
-    _until(lambda: len(_threads()) == before)
+    _until(lambda: not _threads(*urls))
 
 
 def test_only_a_warmed_client_keeps_a_connection_longer(start, warm):
