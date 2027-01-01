@@ -8,16 +8,18 @@ Ollama URL auto-detection below serves only the LLM and vision defaults.
 
 from __future__ import annotations
 
+import base64
 import enum
 import logging
 import math
 import os
+import struct
 import subprocess
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from urllib.parse import urlparse
 from typing import TYPE_CHECKING, NamedTuple, Protocol, cast, runtime_checkable
@@ -393,6 +395,18 @@ class _Turns:
 _CONNECT_TIMEOUT = 0.25
 
 
+#: httpx's own limits, a silent connection's 5 s included.
+_PLAIN_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)
+
+#: How often :meth:`OpenAICompatProvider.keep_warm` asks each URL. The proxy in front of KB's own embedder keeps a
+#: connection silent for 300 s and more (measured 2027-01-01, #899). llama-server itself closes one after 5 s, so one
+#: reached directly gets a new connection, as without this.
+WARM_INTERVAL = 60.0
+
+#: How long a warm-up request may take in all, its connection included.
+_WARM_LIMIT = 5.0
+
+
 class _GaveUp(Exception):  # a signal inside a call, not an error: nothing was sent
     """A call queued on a URL's turn found the URL marked down when its turn came, and gave it up unsent."""
 
@@ -562,6 +576,18 @@ def _rank(exc: Exception) -> int | None:
     return None
 
 
+def _numbers(embedding: object) -> list[float]:
+    """An answer's vector as numbers: the list it is, or the little-endian float32 that its base64 holds (#899)."""
+    if isinstance(embedding, list):
+        return embedding
+    if not isinstance(embedding, str):
+        raise ValueError("the embedder's answer is not a list of indexed embeddings")
+    raw = base64.b64decode(embedding, validate=True)
+    if not raw or len(raw) % 4:
+        raise ValueError("the embedder's base64 vector is not a whole number of float32")
+    return list(struct.unpack(f"<{len(raw) // 4}f", raw))
+
+
 #: One turn queue per endpoint: every provider of an embedder shares it, whatever else its configuration says.
 _TURNS: dict[str, _Turns] = {}
 
@@ -611,13 +637,55 @@ class OpenAICompatProvider:
         self._allow_loopback = allow_loopback
         self._max_input_tokens = max_input_tokens
         self._batch_size = batch_size
+        #: The URLs that refused ``encoding_format``: asked for plain numbers from then on.
+        self._as_numbers: set[int] = set()
         # FastMCP runs every sync tool in a thread pool, so concurrent tool calls would each put a request in flight.
         self._turns = tuple(_TURNS.setdefault(url, _Turns()) for url in self._urls)
         # Kept alive for the per-input counts and the embedding requests: one input per request (#614) would
         # otherwise pay a new connection, and its TLS handshake, per input.
         # A list gives up connecting after _CONNECT_TIMEOUT, so a black-holed URL fails over (#669); reads stay 120 s.
-        timeout = httpx.Timeout(120, connect=_CONNECT_TIMEOUT) if fallbacks else httpx.Timeout(120)
-        self._http = bound_by_deadline(httpx.Client(timeout=timeout, follow_redirects=False))
+        self._timeout = httpx.Timeout(120, connect=_CONNECT_TIMEOUT) if fallbacks else httpx.Timeout(120)
+        self._http = self._client()
+
+    def _client(self, limits: httpx.Limits = _PLAIN_LIMITS) -> httpx.Client:
+        return bound_by_deadline(httpx.Client(timeout=self._timeout, follow_redirects=False, limits=limits))
+
+    def keep_warm(self, interval: float = WARM_INTERVAL) -> threading.Event:
+        """Keep a connection open to every URL, so that a search rarely pays for a new one (#899).
+
+        Call it before the provider serves: its client is replaced by one that keeps a silent connection for two and a
+        half intervals, where httpx drops it after 5 s. One thread a URL then sends ``HEAD /health`` at once and every
+        *interval*, outside the turns and without the key. What comes of it changes no URL's health: only a real call
+        judges a URL. Returns the event that ends the threads, each at its next wait.
+        """
+        self._http.close()
+        self._http = self._client(httpx.Limits(max_connections=100, keepalive_expiry=2.5 * interval))
+        stop = threading.Event()
+        for url in self._urls:
+            threading.Thread(
+                target=self._warm, args=(url, interval, stop), name=f"embedder-warm {_label(url)}", daemon=True
+            ).start()
+        return stop
+
+    def _warm(self, url: str, interval: float, stop: threading.Event) -> None:
+        while not stop.is_set():
+            with suppress(httpx.HTTPError, DeadlineExceeded, ValidationError, OSError), egress_deadline(_WARM_LIMIT):
+                validate_base_url(url, allow_loopback=self._allow_loopback, exempt_hosts=declared_embed_hosts())
+                self._http.head(f"{url}/health", timeout=_WARM_LIMIT)
+            stop.wait(interval)
+
+    def _post(self, url: str, headers: dict[str, str], body: dict) -> httpx.Response:
+        """POST *body*; with one URL, once more when the connection breaks before its answer is whole (#899).
+
+        A kept connection may have died since its last use, and nothing is stored by a request sent twice. A timeout is
+        not repeated, and with several URLs the next one is asked instead.
+        """
+        try:
+            return self._http.post(url, headers=headers, json=body)
+        except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
+            if self._health is not None:
+                raise
+            return self._http.post(url, headers=headers, json=body)
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={_sanitize_url(self._base_url)!r})"
@@ -726,7 +794,7 @@ class OpenAICompatProvider:
         body = {"add_special": True, "parse_special": True}
 
         def count(text: str) -> int:
-            resp = self._http.post(f"{self._urls[i]}/tokenize", headers=headers, json={**body, "content": text})
+            resp = self._post(f"{self._urls[i]}/tokenize", headers, {**body, "content": text})
             if resp.status_code not in (400, 404, 405, 422):  # what a server without llama-server's /tokenize answers
                 resp.raise_for_status()
                 try:
@@ -825,21 +893,27 @@ class OpenAICompatProvider:
         body: dict = {"model": model, "input": texts}
         if dimensions is not None:
             body["dimensions"] = dimensions
-        resp = self._http.post(f"{self._urls[i]}/v1/embeddings", headers=headers, json=body)
+        url = f"{self._urls[i]}/v1/embeddings"
+        # In base64 a vector is a quarter of its size as text, which spares a far embedder's answer a round trip (#899).
+        asked = {} if i in self._as_numbers else {"encoding_format": "base64"}
+        resp = self._post(url, headers, body | asked)
+        if asked and resp.status_code in (400, 422):  # the form refused, or the input: the same without the form tells
+            resp = self._post(url, headers, body)
+            if resp.is_success:
+                self._as_numbers.add(i)
         resp.raise_for_status()
         data = resp.json()["data"]
         # An answer is usable only with exactly one result per input, indexed 0..n-1, each a list of numbers: a short,
         # duplicated or extra list, or a body of another shape, fails inside the call (and so fails over) instead of
         # later, where the vectors are zipped to the inputs.
         if not isinstance(data, list) or not all(
-            isinstance(item, dict) and type(item.get("index")) is int and isinstance(item.get("embedding"), list)
-            for item in data
+            isinstance(item, dict) and type(item.get("index")) is int and "embedding" in item for item in data
         ):
             raise ValueError("the embedder's answer is not a list of indexed embeddings")
         data.sort(key=lambda x: x["index"])
         if [item["index"] for item in data] != list(range(len(texts))):
             raise ValueError(f"Expected {len(texts)} results indexed 0..{len(texts) - 1}, got {len(data)}")
-        return [item["embedding"] for item in data]
+        return [_numbers(item["embedding"]) for item in data]
 
 
 class ONNXProvider:
@@ -945,6 +1019,12 @@ def embed_with_cuts(
     if isinstance(provider, OpenAICompatProvider):
         return provider._embed_with_cuts(texts, model, expected_dim)
     return provider.embed(texts, model=model, expected_dim=expected_dim), {}
+
+
+def keep_warm(cfg: ProviderConfig) -> threading.Event | None:
+    """Keep *cfg*'s embedder connections open (#899); None for a family that holds none."""
+    provider = get_provider(cfg=cfg)
+    return provider.keep_warm() if isinstance(provider, OpenAICompatProvider) else None
 
 
 def split_inputs(texts: list[str], cfg: ProviderConfig) -> list[list[tuple[int, str]]]:

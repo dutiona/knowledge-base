@@ -44,6 +44,7 @@ class Embedder:
     def __init__(self) -> None:
         self.mode = "answer"
         self.only = ""
+        self.refuses_base64 = False  # answers 400 to a request that asks for it, whatever the mode
         self.gates: dict[str, threading.Event] = {}
         self.embedded: list[str] = []  # the inputs of the embedding requests, in arrival order
         self.clients: list[int] = []  # the client port of every request
@@ -80,6 +81,9 @@ class Embedder:
             answer = {"data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}
             if request.path == "/api/embed":
                 answer = {"embeddings": vectors}
+        if self.refuses_base64 and "encoding_format" in body:
+            request.send_error(400)
+            return
         for text in texts:
             if text in self.gates:
                 self.gates[text].wait(_HOLD)
@@ -262,6 +266,28 @@ def test_a_stalled_primary_is_answered_by_the_backup(start, caplog, mode, option
     assert len(primary.clients) == asked, "the next search goes straight to the backup"
     (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert warning.endswith(f"(entry 1 of 2, {primary.url.removeprefix('http://')}, searches): DeadlineExceeded")
+
+
+def test_a_url_that_refuses_the_form_and_then_stalls_costs_one_share(start, caplog):
+    primary, backup = start(), start()
+    provider = _provider(primary, backup)
+    primary.refuses_base64, primary.mode = True, "stall"
+
+    def search(text: str) -> None:
+        with _within(2.5), egress_deadline(2):
+            _embed(provider, text)
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(search, "first")
+        _until(lambda: primary.embedded == ["first"] * 2)
+        queued = pool.submit(search, "queued")
+        _until(lambda: len(provider._turns[0]._queue) == 2)
+        first.result(5)
+        queued.result(5)
+
+    assert primary.embedded == ["first"] * 2, "the turn is held through both requests, and the queued call gives up"
+    assert sorted(backup.embedded) == ["first", "queued"]
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
 
 
 def test_an_expired_search_does_not_restart_an_ingest(start):
