@@ -89,7 +89,7 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
     finally:
         if ours:
             conn.rollback()
-    held = {**counts.held, **new}
+    held = {**counts.held, **new} if new else counts.held
     if ours and file and new:
         _remembered[file] = _Counts(mark, counts.texts, held if len(held) <= _MOST_WORDS else {})
     return [word for word in words if 0 < 2 * held[word] < counts.texts] or words
