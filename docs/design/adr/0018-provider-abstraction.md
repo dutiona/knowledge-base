@@ -426,6 +426,13 @@ the fallbacks behind it is not. The failover rule is memory-engine#1182's, share
 same way; #614's one request in flight holds per URL. The rule and its schedule are in
 [the ingesting guide](../../usage/ingesting-documents.md#several-embedder-urls).
 
+## Amendment (2027-01-01, #899): a connection kept open, and the vector in base64
+
+The HTTP server sends each declared URL a `HEAD /health` every 60 s, which keeps a connection open between searches. It
+embeds nothing, carries no key and is no health check: only a real call changes the failover record, and #614's one embedding
+request in flight holds. Vectors are asked for with `encoding_format: base64`; a server that refuses the field is asked
+without it. Details in [the ingesting guide](../../usage/ingesting-documents.md#the-connection-to-the-embedder).
+
 ## References
 
 - Current code: `src/knowledge_base/embeddings.py` (`EmbeddingProvider` Protocol,

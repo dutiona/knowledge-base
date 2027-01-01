@@ -640,7 +640,7 @@ class TestLlamaCppProvider:
         (request,) = http_requests
         assert str(request.url) == "https://embedder.example.test/v1/embeddings"
         assert request.headers["Authorization"] == "Bearer sk-test-only"
-        body = {"model": "Qwen/Qwen3-Embedding-0.6B", "input": ["hello"], "dimensions": 8}
+        body = {"model": "Qwen/Qwen3-Embedding-0.6B", "input": ["hello"], "dimensions": 8, "encoding_format": "base64"}
         assert json.loads(request.content) == body
 
 

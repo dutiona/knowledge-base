@@ -15,7 +15,9 @@ import uvicorn
 from fastmcp import FastMCP
 
 from .auth import CallingMachine, RequireMachine, TokenTable, log_to_stderr
-from .db import open_declared_db, resolve_db_path
+from .db import open_declared_db, require_active_space, resolve_db_path
+from .embed_swap import declared_provider_config
+from .embeddings import keep_warm
 from .exceptions import KnowledgeBaseError, ValidationError
 from .jobs import shutdown_worker
 from .settings import BROWSER_VAR, VISION_VAR, check_environment, switch_on
@@ -239,7 +241,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             # the job worker stops before the lock is released.
             held.enter_context(hold(db, "knowledge-base (stdio)" if app is None else "knowledge-base --http"))
             held.callback(shutdown_worker)
-            open_declared_db(db).close()
+            conn = open_declared_db(db)
+            if app is not None:  # a server that stays up between searches
+                warm = keep_warm(declared_provider_config(conn, dict(require_active_space(conn))))
+                if warm is not None:
+                    held.callback(warm.set)
+            conn.close()
         except KnowledgeBaseError as exc:
             print(f"knowledge-base: {exc}", file=sys.stderr)
             sys.exit(78)

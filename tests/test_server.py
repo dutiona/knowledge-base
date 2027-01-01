@@ -13,6 +13,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -268,6 +269,35 @@ def test_main_serves_http_through_the_gate(served, token_file):
     assert isinstance(run.config.app, RequireMachine)
     assert (run.config.host, run.config.port) == ("127.0.0.1", 65000)
     stdio.assert_not_called()
+
+
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+def test_only_the_http_server_keeps_the_searches_embedder_warm(served, monkeypatch, token_file, transport):
+    from knowledge_base.db import get_connection, require_active_space
+    from knowledge_base.embed_swap import declared_provider_config
+    from knowledge_base.embeddings import OpenAICompatProvider, get_provider
+
+    monkeypatch.setenv("KNOWLEDGE_BASE_EMBED_PROVIDER", "llama.cpp")
+    warmed: list[tuple[OpenAICompatProvider, threading.Event]] = []
+
+    def _keep_warm(self) -> threading.Event:
+        warmed.append((self, threading.Event()))
+        return warmed[-1][1]
+
+    monkeypatch.setattr(OpenAICompatProvider, "keep_warm", _keep_warm)
+    while_serving: list[bool] = []
+    _on_serve(monkeypatch, served, transport, lambda: while_serving.extend(stop.is_set() for _, stop in warmed))
+    server.main(_serve_argv(transport, token_file))
+
+    if transport == "stdio":
+        assert not warmed
+        return
+    conn = get_connection()
+    searched = get_provider(cfg=declared_provider_config(conn, dict(require_active_space(conn))))
+    conn.close()
+    ((provider, stop),) = warmed
+    assert provider is searched
+    assert while_serving == [False] and stop.is_set()
 
 
 def test_a_bracketed_ipv6_host_is_served_without_its_brackets(served, token_file):
