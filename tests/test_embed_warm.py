@@ -19,6 +19,7 @@ import pytest
 
 from knowledge_base import embeddings
 from knowledge_base.embeddings import _TURNS, OpenAICompatProvider, _provider_cache
+from knowledge_base.utils import egress_deadline
 
 #: The server's idle limit and the interval under it, shrunk from minutes.
 IDLE, TICK = 1.5, 0.5
@@ -150,7 +151,8 @@ def _embeds_on(provider: OpenAICompatProvider, embedder: Embedder, ports: list[i
     """Embed until an embedding goes out on one of *ports*: one that comes during a ``HEAD`` rightly opens its own."""
 
     def _embedded() -> bool:
-        _embed(provider)
+        with egress_deadline(5):  # one that hangs is a failure, not a wait
+            _embed(provider)
         return embedder.ports("POST")[-1] in ports
 
     _until(_embedded)
@@ -180,7 +182,7 @@ def test_searches_around_a_silence_use_the_connection_that_the_warm_up_opened(st
     _until(lambda: embedder.requests)
     opened = embedder.ports("HEAD")[:1]
     _embeds_on(provider, embedder, opened)
-    time.sleep(2 * IDLE)
+    time.sleep(3 * IDLE)
     _embeds_on(provider, embedder, opened)
     assert {asked for asked, _, _ in embedder.requests} == {"HEAD /health", "POST /v1/embeddings"}
 
