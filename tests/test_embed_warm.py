@@ -21,7 +21,7 @@ from knowledge_base import embeddings
 from knowledge_base.embeddings import _TURNS, OpenAICompatProvider, _provider_cache
 
 #: The server's idle limit and the interval under it, shrunk from minutes.
-IDLE, TICK = 1.0, 0.2
+IDLE, TICK = 1.5, 0.5
 
 
 class Embedder:
@@ -75,13 +75,14 @@ class Embedder:
                     self.close_connection = True
                     return
                 self.send_response(status)
+                if status != 200:
+                    self.send_header("Connection", "close")  # said, as llama-server does; http.server then closes
                 while outer.drips and not outer._ended.wait(0.02):
                     self.flush_headers()
                     self.wfile.write(b"x")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-                self.close_connection |= status != 200
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.handle_error = lambda *_: None  # type: ignore[method-assign]  # a reset is this server's own
@@ -145,6 +146,16 @@ def _embed(provider: OpenAICompatProvider) -> None:
     assert provider.embed(["x"], "m", 2) == [[1.0, 0.0]]
 
 
+def _embeds_on(provider: OpenAICompatProvider, embedder: Embedder, ports: list[int]) -> None:
+    """Embed until an embedding goes out on one of *ports*: one that comes during a ``HEAD`` rightly opens its own."""
+
+    def _embedded() -> bool:
+        _embed(provider)
+        return embedder.ports("POST")[-1] in ports
+
+    _until(_embedded)
+
+
 def _until(condition: Callable[[], object]) -> None:
     """Wait until *condition* holds; the test fails if it never does."""
     end = time.monotonic() + 5
@@ -162,21 +173,15 @@ def _threads(*embedders: Embedder) -> list[threading.Thread]:
 # --- the connection kept open ---
 
 
-def test_a_search_after_a_silence_finds_a_connection_that_the_warm_up_keeps(start, warm):
-    """An embedding that comes during a ``HEAD`` rightly opens a connection of its own, so each has three tries."""
+def test_searches_around_a_silence_use_the_connection_that_the_warm_up_opened(start, warm):
     embedder = start()
     provider = _provider(embedder)
     warm(provider)
     _until(lambda: embedder.requests)
-
-    def found_open() -> bool:
-        kept = set(embedder.ports("HEAD"))
-        _embed(provider)
-        return embedder.ports("POST")[-1] in kept
-
-    assert any(found_open() for _ in range(3))
-    time.sleep(3 * IDLE)
-    assert any(found_open() for _ in range(3))
+    opened = embedder.ports("HEAD")[:1]
+    _embeds_on(provider, embedder, opened)
+    time.sleep(2 * IDLE)
+    _embeds_on(provider, embedder, opened)
     assert {asked for asked, _, _ in embedder.requests} == {"HEAD /health", "POST /v1/embeddings"}
 
 
@@ -231,7 +236,7 @@ def test_a_url_that_gives_no_answer_ends_no_warm_up(start, warm, monkeypatch, fa
     setattr(embedder, fault, False)
     asked = len(embedder.requests)
     _until(lambda: len(embedder.requests) >= asked + 2)
-    _embed(provider)
+    _embeds_on(provider, embedder, embedder.ports("HEAD")[-1:])
 
 
 def test_the_stop_ends_every_thread(start, warm):
