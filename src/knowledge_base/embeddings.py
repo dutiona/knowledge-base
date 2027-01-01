@@ -675,7 +675,7 @@ class OpenAICompatProvider:
             stop.wait(interval)
 
     def _post(self, url: str, headers: dict[str, str], body: dict) -> httpx.Response:
-        """POST *body*; with one URL, once more when the connection breaks without an answer (#899).
+        """POST *body*; with one URL, once more when the connection breaks before its answer is whole (#899).
 
         A kept connection may have died since its last use, and nothing is stored by a request sent twice. A timeout is
         not repeated, and with several URLs the next one is asked instead.

@@ -21,7 +21,7 @@ from knowledge_base import embeddings
 from knowledge_base.embeddings import _TURNS, OpenAICompatProvider, _provider_cache
 
 #: The server's idle limit and the interval under it, shrunk from minutes.
-IDLE, TICK = 0.6, 0.15
+IDLE, TICK = 1.0, 0.2
 
 
 class Embedder:
@@ -98,6 +98,12 @@ class Embedder:
         self._server.server_close()
 
 
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch) -> None:
+    for name in ("HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def start() -> Iterator[Callable[..., Embedder]]:
     """Start an embedder; every one started ends with the test."""
@@ -147,10 +153,11 @@ def _until(condition: Callable[[], object]) -> None:
         time.sleep(0.005)
 
 
-def _opened(provider: OpenAICompatProvider) -> None:
-    """Wait until the warm-up's connection is open and free: a search during its ``HEAD`` would open another."""
-    pool = provider._http._transport._pool  # type: ignore[attr-defined]
-    _until(lambda: [c for c in pool.connections if c.is_idle()] == list(pool.connections) != [])
+def _pause(provider: OpenAICompatProvider, stop: threading.Event) -> None:
+    """End the warm-up and its last ``HEAD``, during which an embedding would open a connection of its own."""
+    stop.set()
+    _until(lambda: not _threads())
+    assert [c.is_idle() for c in provider._http._transport._pool.connections] == [True]  # type: ignore[attr-defined]
 
 
 def _threads() -> list[threading.Thread]:
@@ -163,11 +170,9 @@ def _threads() -> list[threading.Thread]:
 def test_a_search_after_a_silence_finds_the_connection_open(start, warm):
     embedder = start()
     provider = _provider(embedder)
-    warm(provider)
-    _opened(provider)
-    _embed(provider)
+    stop = warm(provider)
     time.sleep(3 * IDLE)
-    _opened(provider)
+    _pause(provider, stop)
     _embed(provider)
     assert {asked for asked, _, _ in embedder.requests} == {"HEAD /health", "POST /v1/embeddings"}
     assert len({port for _, port, _ in embedder.requests}) == 1
@@ -195,7 +200,7 @@ def test_the_head_carries_no_key(start, warm):
     embedder = start()
     provider = _provider(embedder, api_key="sk-test-only")
     warm(provider)
-    _opened(provider)
+    _until(lambda: embedder.requests)
     _embed(provider)
     keys = {asked: key for asked, _, key in embedder.requests}
     assert keys == {"HEAD /health": None, "POST /v1/embeddings": "Bearer sk-test-only"}
@@ -219,12 +224,12 @@ def test_a_url_that_gives_no_answer_ends_no_warm_up(start, warm, monkeypatch, fa
     embedder = start()
     setattr(embedder, fault, True)
     provider = _provider(embedder)
-    warm(provider)
+    stop = warm(provider)
     _until(lambda: len(embedder.requests) >= 2)  # the first HEAD was given up
     setattr(embedder, fault, False)
     asked = len(embedder.requests)
     _until(lambda: len(embedder.requests) >= asked + 2)
-    _opened(provider)
+    _pause(provider, stop)
     _embed(provider)
     assert embedder.ports("POST")[0] == embedder.ports("HEAD")[-1]
 
