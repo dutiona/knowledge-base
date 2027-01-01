@@ -164,6 +164,20 @@ _IN_HEAD = (
 )
 
 
+def _holders(
+    source_type: str | None, chunk_strategy: str | None, among: Collection[int] | None, include_superseded: bool
+) -> tuple[str, str, list[str]]:
+    """The table whose ``chunk_id`` names every eligible chunk, the condition on it, and the condition's parameters.
+
+    Without a filter it is the table that the store keeps of the current ones (#900). The condition is ``""`` when every
+    chunk is eligible.
+    """
+    condition, params = _eligibility(source_type, chunk_strategy, among)
+    if not condition and not include_superseded:
+        return "current_chunks", "true", params
+    return "chunk_occurrences", " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD))), params
+
+
 class KeywordSearchExpired(DeadlineExceeded):
     """The keyword leg did not end by the deadline; the same query would not either, so a retry is not offered."""
 
@@ -214,11 +228,10 @@ def _fts_search(
     Only chunks passing *source_type*, *chunk_strategy* and *among* in a document's current revision, or in any with
     *include_superseded*, are returned. Raises ``KeywordSearchExpired`` at the enclosing deadline.
     """
-    condition, params = _eligibility(source_type, chunk_strategy, among)
-    condition = " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD)))
+    table, condition, params = _holders(source_type, chunk_strategy, among, include_superseded)
     # EXISTS, not rowid IN (SELECT ...): 8 ms against 5.9 s on a corpus of 35,066 chunks.
     eligible = (
-        f" AND EXISTS (SELECT 1 FROM chunk_occurrences WHERE chunk_id = chunks_fts.rowid AND {condition})"  # noqa: S608  # fixed column names
+        f" AND EXISTS (SELECT 1 FROM {table} WHERE chunk_id = chunks_fts.rowid AND {condition})"  # noqa: S608  # fixed names
         if condition
         else ""
     )
@@ -246,11 +259,10 @@ def _vec_search(
     Only chunks passing *source_type*, *chunk_strategy* and *among* in a document's current revision, or in any with
     *include_superseded*, are returned.
     """
-    condition, params = _eligibility(source_type, chunk_strategy, among)
-    condition = " AND ".join(filter(None, (condition, "" if include_superseded else _IN_HEAD)))
+    table, condition, params = _holders(source_type, chunk_strategy, among, include_superseded)
     # sqlite-vec applies a rowid IN during the KNN, so LIMIT counts eligible rows; a JOIN would filter after the
     # LIMIT. Every vec writer stores rowid = chunk_id, and the subquery binds no id list (no variable limit).
-    eligible = f" AND rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE {condition})" if condition else ""  # noqa: S608  # fixed column names
+    eligible = f" AND rowid IN (SELECT chunk_id FROM {table} WHERE {condition})" if condition else ""  # noqa: S608  # fixed names
     rows = conn.execute(
         f"SELECT chunk_id, distance FROM [{table_name}] WHERE embedding MATCH ?{eligible} ORDER BY distance LIMIT ?",  # noqa: S608  # trusted internal identifier and fixed column names, not user input
         (_serialize_f32(query_embedding), *params, limit),

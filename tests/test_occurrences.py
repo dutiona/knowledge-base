@@ -1103,6 +1103,34 @@ def test_no_writer_replaces_a_row_of_the_two_tables():
 
 # --- search serves the head, and history on request --------------------------------
 
+CONDITIONS: list[dict] = [
+    {"source_type": "web"},
+    {"chunk_strategy": "mechanical"},
+    {"among": range(1, 99)},
+    {"include_superseded": True},
+]
+
+
+@pytest.mark.usefixtures("query_vector")
+def test_only_a_search_without_a_condition_reads_the_table(store):
+    def legs(**condition) -> tuple[list[int] | None, list[int] | None]:
+        trace = SearchTrace()
+        search(store, "opening", trace=trace, **condition)
+        return trace.fts, trace.vec
+
+    ingest_text(store, STRONGER, source_uri=PAGE, source_type="web")
+    add_revision(store, PAGE, SHARED, source_type="web")
+    add_revision(store, NOTE, SHARED, OWN + " An opening.")
+    before = [legs(**condition) for condition in CONDITIONS]
+    fts, vec = legs()
+    assert fts and vec and set(fts) == set(vec)
+
+    store.execute("DELETE FROM current_chunks")
+    assert legs() == ([], [])
+    assert [legs(**condition) for condition in CONDITIONS] == before
+    store.rollback()
+
+
 EVERY_MODE = pytest.mark.parametrize("mode", ["fts", "vec", "hybrid"])
 STRONGER = "Opening, opening, opening: the opening of an opening."  # beats SHARED for the word in every keyword leg
 
