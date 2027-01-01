@@ -238,6 +238,16 @@ def test_an_interrupted_count_leaves_no_more_words_than_the_limit(kb_conn, monke
     assert all(len(kept.held) <= 3 for kept in common_words._remembered.values())
 
 
+def test_a_transaction_counts_its_own_writes(kb_conn):
+    """FTS5 writes the index's mark at the commit, so inside a transaction an old mark says nothing."""
+    _hold(kb_conn, "alpha", "beta", "gamma", "delta", "epsilon")
+    assert telling(kb_conn, ["alpha", "beta"]) == ["alpha", "beta"]
+    kb_conn.execute("UPDATE chunks SET content = 'beta' WHERE content IN ('gamma', 'delta')")
+    assert telling(kb_conn, ["alpha", "beta"]) == ["alpha"]
+    kb_conn.rollback()
+    assert telling(kb_conn, ["alpha", "beta"]) == ["alpha", "beta"]
+
+
 def test_a_search_inside_a_transaction_leaves_what_is_remembered(kb_conn):
     _hold(kb_conn, "the opening", "the closing", "an erosion")
     telling(kb_conn, ["the", "opening"])

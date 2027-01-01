@@ -67,8 +67,8 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
     A word that no text holds finds nothing either way. Counted as one that is left, it would leave a question of
     common words and one misspelt word without a hit.
 
-    Read in one transaction, so the counts are of one moment. Inside the caller's own they are not remembered: a
-    rollback would take back what they counted.
+    Read in one transaction, so the counts are of one moment. Inside the caller's own every word is counted, and none
+    remembered: FTS5 writes the mark at the commit, and a rollback would take back what was counted.
     """
     if not words:
         return words
@@ -78,7 +78,7 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
     try:
         (file,) = conn.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()
         mark = _mark(conn)
-        counts = _remembered.get(file)
+        counts = _remembered.get(file) if ours else None
         if counts is None or counts.mark != mark:
             counts = _Counts(mark, conn.execute("SELECT count(*) FROM chunks_fts_docsize").fetchone()[0], {})
         new: dict[str, int] = {}
