@@ -800,7 +800,7 @@ restarts whole on the next when the URL fails, so a vector or a count never mixe
 A KB-local error (the SSRF floor, a missing key source, an input nothing fits in) is the same at every URL: it ends the
 call and changes no state. A failed URL is ordered after the ones that are up, never skipped, so a call fails only after
 asking every URL once. It rests for 1 s, doubling to 60 s, and is retried by a real call, one claimed per step:
-nothing probes on its own. It leads again when it answers. A call queued behind a hung request on a URL that then fails
+nothing probes on its own, and [what keeps a connection open](#the-connection-to-the-embedder) changes no URL's state. It leads again when it answers. A call queued behind a hung request on a URL that then fails
 gives the URL up unsent and asks the next, instead of each sending to it in turn. When every URL fails, the error that
 asks the most of a retry is raised unchanged: a rejected key, then an answer with no vector, then no answer, then no
 connection. A client with two or more URLs gives up connecting (TCP and TLS, not the name lookup) after 250 ms, so a
@@ -820,6 +820,24 @@ again` and `an embedder URL answers again`, naming the URL by its position (`ent
 first URL: moving it is a `rebind` with the server stopped, while changing the fallbacks behind it needs only a restart. An older KB image given only
 `KNOWLEDGE_BASE_EMBED_URLS` finds no URL and exits 78; given both variables it silently uses `KNOWLEDGE_BASE_EMBED_URL`,
 so never leave both.
+
+### The connection to the embedder
+
+`knowledge-base --http` keeps a connection open to each URL of an `openai_compat`, `openai` or `llama.cpp` embedder, so that
+a search rarely waits for a new one: with the embedder 104 ms away, 0.33 to 0.36 s before the answer, against 0.10 s. It sends
+each URL a `HEAD /health` when it starts and every 60 s, without the key, and keeps a silent connection for 150 s. A URL
+that does not answer holds up no other, and no answer changes which URL is asked first. The commands and the stdio server
+send none, and drop a silent connection after 5 s.
+
+- **A proxy between KB and the embedder** must keep a silent connection for more than 60 s.
+- **A llama-server reached directly** closes one after 5 s (b12048), so a search after a longer silence opens a new one, as
+  it would without this.
+- **A connection that broke** without an answer: with one URL the request is sent once more, on a new connection; with several,
+  the next URL is asked. A request that got no answer in time is not repeated.
+
+Vectors are asked for in base64 (`encoding_format`), a quarter of their size as numbers, and taken in either form. A server
+that answers 400 or 422 is asked again without the field. When that works, the field is left out for this URL until KB
+restarts, so an input that the server refuses for itself costs two requests.
 
 ### How much KB sends at once
 
