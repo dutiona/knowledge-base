@@ -10,7 +10,8 @@ redaction or another list of names.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 
 from .keywords import build_fts_query
 from .search_names import listed
@@ -22,13 +23,16 @@ __all__ = ["telling"]
 Mark = tuple[object, ...]
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Counts:
-    """How many texts there are, and how many hold each word counted so far, while the index has one mark."""
+    """How many texts there are, and how many hold each word counted so far, while the index has one mark.
+
+    Never changed, only replaced whole: searches on other threads read it meanwhile.
+    """
 
     mark: Mark
     texts: int
-    held: dict[str, int] = field(default_factory=dict)
+    held: Mapping[str, int]
 
 
 #: By store file, not by connection: the server's threads, and their connections, come and go between two searches.
@@ -76,17 +80,16 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
         mark = _mark(conn)
         counts = _remembered.get(file)
         if counts is None or counts.mark != mark:
-            counts = _Counts(mark, conn.execute("SELECT count(*) FROM chunks_fts_docsize").fetchone()[0])
-        if len(counts.held) + len(words) > _MOST_WORDS:  # before the counting, which the deadline may end
-            _remembered.pop(file, None)
-            counts = _Counts(mark, counts.texts)
+            counts = _Counts(mark, conn.execute("SELECT count(*) FROM chunks_fts_docsize").fetchone()[0], {})
+        new: dict[str, int] = {}
         for word in words:
             if word not in counts.held:
                 deadline_left()  # a short statement ends before SQLite's own look at the time
-                counts.held[word] = _count(conn, word)
+                new[word] = _count(conn, word)
     finally:
         if ours:
             conn.rollback()
-    if ours and file and len(counts.held) <= _MOST_WORDS:
-        _remembered[file] = counts
-    return [word for word in words if 0 < 2 * counts.held[word] < counts.texts] or words
+    held = {**counts.held, **new}
+    if ours and file and new:
+        _remembered[file] = _Counts(mark, counts.texts, held if len(held) <= _MOST_WORDS else {})
+    return [word for word in words if 0 < 2 * held[word] < counts.texts] or words

@@ -247,6 +247,43 @@ def test_a_search_inside_a_transaction_leaves_what_is_remembered(kb_conn):
     assert _counted(kb_conn, "the opening") == []
 
 
+def test_a_transaction_that_writes_nothing_adds_nothing_either(kb_conn):
+    _hold(kb_conn, "the opening", "the closing", "an erosion")
+    telling(kb_conn, ["the"])
+    kb_conn.execute("BEGIN")
+    telling(kb_conn, ["the", "opening"])
+    kb_conn.rollback()
+    assert len(_counted(kb_conn, "the opening")) == 1
+
+
+def test_words_already_counted_cost_nothing_at_the_limit(kb_conn, monkeypatch):
+    _hold(kb_conn, "the opening", "the closing", "an erosion")
+    monkeypatch.setattr(common_words, "_MOST_WORDS", 3)
+    telling(kb_conn, ["the", "opening", "erosion"])
+    assert _counted(kb_conn, "the opening erosion") == []
+
+
+def test_what_is_remembered_is_replaced_and_never_changed(kb_conn, tmp_path, monkeypatch):
+    """Two searches at once: the one that ends last is remembered, and neither sees a count of the other come in."""
+    _hold(kb_conn, "the opening", "the closing", "an erosion")
+    monkeypatch.setattr(common_words, "_MOST_WORDS", 3)
+    telling(kb_conn, ["the", "an"])
+    (before,) = common_words._remembered.values()
+    other = get_connection(tmp_path / "test.db")
+    count = common_words._count
+
+    def _beside_another(conn: sqlite3.Connection, word: str) -> int:
+        if word == "opening":
+            telling(other, ["closing"])
+        return count(conn, word)
+
+    monkeypatch.setattr(common_words, "_count", _beside_another)
+    telling(kb_conn, ["opening"])
+    (after,) = common_words._remembered.values()
+    assert set(before.held) == {"the", "an"} and set(after.held) == {"the", "an", "opening"}
+    other.close()
+
+
 def test_no_more_words_are_remembered_than_the_limit(kb_conn, monkeypatch):
     monkeypatch.setattr(common_words, "_MOST_WORDS", 3)
     _hold(kb_conn, "the opening", "the closing", "an erosion")
