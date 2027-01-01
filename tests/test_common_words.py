@@ -223,7 +223,8 @@ def test_no_more_words_are_remembered_than_the_limit(kb_conn, monkeypatch):
     assert len(kept.held) <= 5
 
 
-def test_the_deadline_ends_the_counting(kb_conn):
+def test_the_deadline_ends_the_counting(kb_conn, monkeypatch):
+    monkeypatch.setattr("knowledge_base.search._fts_search", lambda *_args: pytest.fail("the counting went on"))
     _hold(kb_conn, *(f"{'word ' * 50}{i}" for i in range(300)))
     with pytest.raises(KeywordSearchExpired), egress_deadline(0.0001):
         threading.Event().wait(0.001)

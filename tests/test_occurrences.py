@@ -1032,7 +1032,8 @@ def test_a_passage_of_two_documents_stays_current_until_both_let_go(kb_conn):
 @pytest.mark.parametrize("seed", range(4))
 def test_any_write_to_either_table_keeps_the_current_passages(kb_conn, seed):
     """Not only what today's writers do: a head moved back or to a revision that holds nothing, a document gone before
-    its rows, a row given another passage, revision or document."""
+    its rows, a row given another passage, revision or document. OR FAIL, since a trigger's own conflict clause would
+    give way to it."""
     rng = random.Random(seed)
     names = [f"/d/{i}.md" for i in range(4)]
     chunks = [add_chunk(kb_conn, f"passage {i}", source_uri=names[i % 4]) for i in range(8)]
@@ -1043,7 +1044,7 @@ def test_any_write_to_either_table_keeps_the_current_passages(kb_conn, seed):
     steps = {
         "document": lambda: ("INSERT OR IGNORE INTO documents VALUES (?, ?, 'now')", name_and_revision()),
         "no document": lambda: ("DELETE FROM documents WHERE source_uri = ?", (rng.choice(names),)),
-        "head": lambda: ("UPDATE documents SET head = ? WHERE source_uri = ?", name_and_revision()[::-1]),
+        "head": lambda: ("UPDATE OR FAIL documents SET head = ? WHERE source_uri = ?", name_and_revision()[::-1]),
         "renamed": lambda: (
             "UPDATE OR IGNORE documents SET source_uri = ? WHERE source_uri = ?",
             rng.choices(names, k=2),

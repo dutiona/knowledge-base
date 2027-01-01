@@ -73,7 +73,7 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
     try:
         (file,) = conn.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()
         mark = _mark(conn)
-        counts = _remembered.get(file) if ours else None
+        counts = _remembered.get(file)
         if counts is None or counts.mark != mark or len(counts.held) > _MOST_WORDS:
             counts = _Counts(mark, conn.execute("SELECT count(*) FROM chunks_fts_docsize").fetchone()[0])
         for word in words:
