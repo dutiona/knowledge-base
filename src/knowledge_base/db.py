@@ -1468,13 +1468,14 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
     conn.commit()
 
-    # v7 to v9 and the stamp (#450) commit together: the steps above need the chunk columns v7 moves, so a first start
+    # v7 to v10 and the stamp (#450) commit together: the steps above need the chunk columns v7 moves, so a first start
     # killed before this must find them again. Only a fresh or legacy-unversioned DB gets here.
     conn.execute("BEGIN IMMEDIATE")
     try:
         _migrate.add_v7_chunk_occurrences(conn)
         _migrate.add_v8_revisions(conn)
         _migrate.add_v9_search_names(conn)
+        _migrate.add_v10_current_chunks(conn)
         _migrate.set_schema_version(conn, _migrate.CURRENT_SCHEMA_VERSION)
         conn.commit()
     except BaseException:

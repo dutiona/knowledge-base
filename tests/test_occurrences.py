@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -43,7 +45,7 @@ from knowledge_base.papers import (
 )
 from knowledge_base.vision import CaptionMap, _collect_extracted_images, _extract_captions, _persist_figures
 from knowledge_base.web import _replace_figures
-from tests.conftest import StubEmbedder, add_chunk, add_revision
+from tests.conftest import StubEmbedder, add_chunk, add_revision, assert_current_chunks
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 NOTE = "content:///note.md"
@@ -1013,6 +1015,90 @@ def test_the_others_current_text_wins_over_a_figure_that_says_the_same(store):
     store.commit()
 
     assert _revisions(store, NOTE) == [(1, "web", SHARED)]
+
+
+# --- the table of the current passages (#900) --------------------------------------
+
+
+def test_a_passage_of_two_documents_stays_current_until_both_let_go(kb_conn):
+    shared = add_chunk(kb_conn, SHARED, source_uri=PAGE)
+    add_revision(kb_conn, NOTE, SHARED)
+    current = "SELECT chunk_id FROM current_chunks"
+    for uri, left in ((PAGE, [(shared,)]), (NOTE, [])):
+        kb_conn.execute("DELETE FROM chunk_occurrences WHERE source_uri = ?", (uri,))
+        assert [tuple(r) for r in kb_conn.execute(current)] == left
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_any_write_to_either_table_keeps_the_current_passages(kb_conn, seed):
+    """Not only what today's writers do: a head moved back or to a revision that holds nothing, a document gone before
+    its rows, a row given another passage, revision or document."""
+    rng = random.Random(seed)
+    names = [f"/d/{i}.md" for i in range(4)]
+    chunks = [add_chunk(kb_conn, f"passage {i}", source_uri=names[i % 4]) for i in range(8)]
+
+    def name_and_revision() -> tuple[str, int]:
+        return rng.choice(names), rng.randint(0, 3)
+
+    steps = {
+        "document": lambda: ("INSERT OR IGNORE INTO documents VALUES (?, ?, 'now')", name_and_revision()),
+        "no document": lambda: ("DELETE FROM documents WHERE source_uri = ?", (rng.choice(names),)),
+        "head": lambda: ("UPDATE documents SET head = ? WHERE source_uri = ?", name_and_revision()[::-1]),
+        "renamed": lambda: (
+            "UPDATE OR IGNORE documents SET source_uri = ? WHERE source_uri = ?",
+            rng.choices(names, k=2),
+        ),
+        "seen": lambda: ("UPDATE documents SET observed_at = 'later' WHERE source_uri = ?", (rng.choice(names),)),
+        "held": lambda: (
+            "INSERT OR IGNORE INTO chunk_occurrences (chunk_id, source_uri, source_type, chunk_index, revision)"
+            " VALUES (?, ?, 'note', 0, ?)",
+            (rng.choice(chunks), *name_and_revision()),
+        ),
+        "let go": lambda: (
+            "DELETE FROM chunk_occurrences WHERE chunk_id = ? AND source_uri = ?",
+            (rng.choice(chunks), rng.choice(names)),
+        ),
+        "moved": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET source_uri = ?, revision = revision + ? WHERE source_uri = ?",
+            (*name_and_revision(), rng.choice(names)),
+        ),
+        "another document": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET source_uri = ? WHERE source_uri = ?",
+            rng.choices(names, k=2),
+        ),
+        "another revision": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET revision = ? WHERE source_uri = ?",
+            name_and_revision()[::-1],
+        ),
+        "another passage": lambda: (
+            "UPDATE OR IGNORE chunk_occurrences SET chunk_id = ? WHERE chunk_id = ?",
+            rng.choices(chunks, k=2),
+        ),
+    }
+    seen = set()
+    for step in range(400):
+        kind = rng.choice(list(steps))
+        sql, values = steps[kind]()
+        try:
+            changed = kb_conn.execute(sql, tuple(values)).rowcount
+        except sqlite3.IntegrityError as e:  # a row whose document has no row is refused
+            assert "needs the row of its document" in str(e)
+            continue
+        if changed:
+            seen.add(kind)
+        try:
+            assert_current_chunks(kb_conn)
+        except AssertionError as e:
+            raise AssertionError(f"after step {step}, {kind}") from e
+    assert seen == set(steps), "each kind of write took place"
+
+
+def test_no_writer_replaces_a_row_of_the_two_tables():
+    """SQLite's default fires no trigger for the row that REPLACE takes away, so the table would keep its passages."""
+    replaces = re.compile(r"(?i)\bREPLACE\s+(?:INTO\s+)?(?:documents|chunk_occurrences)\b")
+    assert replaces.search("INSERT OR REPLACE INTO documents") and replaces.search("UPDATE OR REPLACE documents SET")
+    sources = Path(__file__).parents[1].joinpath("src").rglob("*.py")
+    assert [p.name for p in sources if replaces.search(" ".join(re.sub(r'["\n]', " ", p.read_text()).split()))] == []
 
 
 # --- search serves the head, and history on request --------------------------------

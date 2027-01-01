@@ -22,7 +22,16 @@ from knowledge_base.db import (
 )
 from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.utils import content_hash
-from tests.conftest import _way_back_to, add_chunk, add_revision, roll_back_v7, roll_back_v8, roll_back_v9
+from tests.conftest import (
+    _way_back_to,
+    add_chunk,
+    add_revision,
+    assert_current_chunks,
+    roll_back_v7,
+    roll_back_v8,
+    roll_back_v9,
+    roll_back_v10,
+)
 from tests.declared_env import TEST_EMBED_DIM
 
 
@@ -330,9 +339,13 @@ def _v6_store(path, *, stamped: bool = True) -> sqlite3.Connection:
 
 
 def _shape(conn: sqlite3.Connection) -> list[tuple]:
-    """Every object of the schema, with the SQL of those v7 to v9 made, and the columns of ``chunks`` by name."""
+    """Every object of the schema, with the SQL of those v7 to v10 made, and the columns of ``chunks`` by name."""
     made = {"chunk_occurrences", "document_sessions", "passages", "all_passages", "documents"}
     made |= {"search_names", "chunks_named", "chunks_fts", "chunks_ai", "chunks_ad", "chunks_au"}
+    made |= {
+        "current_chunks",
+        *(name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")),
+    }
     objects = conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall()
     columns = conn.execute("SELECT 'column', name, type FROM pragma_table_info('chunks') ORDER BY name").fetchall()
     shown = [(t, name, " ".join(sql.split()) if name in made else None) for t, name, sql in objects]
@@ -352,14 +365,15 @@ def test_every_origin_converges_to_one_shape(tmp_path):
     old.execute("DROP TABLE query_log")
     m.set_schema_version(old, 5)
     old.commit()
-    assert m.migrate(old, backup_dir=tmp_path / "backups")["applied"] == [6, 7, 8, 9]
+    assert m.migrate(old, backup_dir=tmp_path / "backups")["applied"] == [6, 7, 8, 9, 10]
 
     names = {name for _type, name, *_ in _shape(fresh)}
     assert {"chunk_occurrences", "document_sessions", "passages", "all_passages", "documents", "search_names"} <= names
+    assert "current_chunks" in names
     assert not [name for name in names if name.startswith("folder_summ")]
     assert _shape(fresh) == _shape(unversioned) == _shape(old)
     assert _columns(fresh) == {"id", "content_hash", "content", "created_at"}
-    assert [m.get_schema_version(conn) for conn in (fresh, unversioned, old)] == [9, 9, 9]
+    assert [m.get_schema_version(conn) for conn in (fresh, unversioned, old)] == [10, 10, 10]
 
 
 def test_a_first_start_killed_inside_its_last_steps_restarts(tmp_path, monkeypatch):
@@ -379,7 +393,7 @@ def test_a_first_start_killed_inside_its_last_steps_restarts(tmp_path, monkeypat
     assert conn.execute("SELECT source_uri FROM chunks WHERE id = 30").fetchone()[0] == "/d/b.md"
 
     init_schema(conn)
-    assert m.get_schema_version(conn) == 9
+    assert m.get_schema_version(conn) == 10
     assert conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0] == 3
 
 
@@ -439,7 +453,7 @@ def test_the_way_back_keeps_ids_first_holders_and_the_query_log(tmp_path):
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [7, 8, 9]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [7, 8, 9, 10]
     assert conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0] == 4
 
 
@@ -507,7 +521,7 @@ def test_v8_serves_what_v7_served(tmp_path):
     conn = _v7_store(tmp_path / "k.db")
     before = _served(conn)
 
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9, 10]
 
     assert _served(conn) == before
     documents = [tuple(r) for r in conn.execute("SELECT source_uri, head, observed_at FROM documents ORDER BY 1")]
@@ -530,7 +544,7 @@ def test_the_way_back_to_v7_changes_no_row_and_v8_applies_again(tmp_path):
     assert _tables(conn) == before
     assert _shape(conn) == shape
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9, 10]
 
 
 def test_the_way_back_to_v7_gives_the_release_before_its_summary_tables(tmp_path):
@@ -544,7 +558,7 @@ def test_the_way_back_to_v7_gives_the_release_before_its_summary_tables(tmp_path
     conn.execute("UPDATE folder_summaries_vec SET folder_path = '/e' WHERE folder_path = '/d'")
     conn.commit()
 
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9, 10]
     assert not conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'folder_summ%'").fetchall()
 
 
@@ -570,7 +584,7 @@ def test_the_way_back_to_v7_from_two_revisions_keeps_every_text(tmp_path):
         "and returns one",
     ]
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [8, 9, 10]
 
 
 # --- schema v9: the names whose signs count (#684) ------------------------------
@@ -579,7 +593,8 @@ def test_the_way_back_to_v7_from_two_revisions_keeps_every_text(tmp_path):
 def _v8_store(path) -> sqlite3.Connection:
     """A v8 store as the release before made it, not as the way back leaves it."""
     conn = get_connection(path)
-    with patch.object(m, "add_v9_search_names"), patch.object(m, "CURRENT_SCHEMA_VERSION", 8):
+    nothing = dict.fromkeys(("add_v9_search_names", "add_v10_current_chunks"), lambda _conn: None)
+    with patch.multiple(m, CURRENT_SCHEMA_VERSION=8, **nothing):
         init_schema(conn)
     for text in ("the call takes two arguments", "a C++ passage", "a C passage"):
         add_chunk(conn, text, source_uri="/d/a.md")
@@ -590,7 +605,7 @@ def _v8_store(path) -> sqlite3.Connection:
 def test_the_way_back_to_v8_changes_no_row_and_v9_applies_again(tmp_path):
     conn = _v8_store(tmp_path / "k.db")
     shape, rows, served = _shape(conn), _tables(conn), _served(conn)
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [9]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [9, 10]
     assert _served(conn) == served
 
     roll_back_v9(conn)
@@ -599,7 +614,48 @@ def test_the_way_back_to_v8_changes_no_row_and_v9_applies_again(tmp_path):
     assert (_shape(conn), _tables(conn), _served(conn)) == (shape, rows, served)
     conn.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('integrity-check', 1)")
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [9]
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [9, 10]
+
+
+# --- schema v10: the table of the current passages (#900) ------------------------
+
+
+def _v9_store(path) -> sqlite3.Connection:
+    """A v9 store as the release before made it, with a passage that two documents hold and one that is history."""
+    conn = get_connection(path)
+    with patch.object(m, "add_v10_current_chunks"), patch.object(m, "CURRENT_SCHEMA_VERSION", 9):
+        init_schema(conn)
+    add_chunk(conn, "the call takes two arguments", source_uri="/d/a.md")
+    add_chunk(conn, "a passage of both", source_uri="/d/a.md", chunk_index=1)
+    conn.commit()
+    add_revision(conn, "/d/b.md", "a passage of both")
+    add_revision(conn, "/d/a.md", "the call takes three arguments")
+    return conn
+
+
+def test_v10_is_filled_from_what_the_documents_hold(tmp_path):
+    conn = _v9_store(tmp_path / "k.db")
+    served = _served(conn)
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [10]
+
+    assert _served(conn) == served
+    current = "SELECT content FROM chunks JOIN current_chunks ON chunk_id = id ORDER BY id"
+    assert [r[0] for r in conn.execute(current)] == ["a passage of both", "the call takes three arguments"]
+
+
+def test_the_way_back_to_v9_changes_no_row_and_v10_applies_again(tmp_path):
+    conn = _v9_store(tmp_path / "k.db")
+    shape, rows, served = _shape(conn), _tables(conn), _served(conn)
+    m.migrate(conn, backup_dir=tmp_path / "backups")
+
+    roll_back_v10(conn)
+
+    assert m.get_schema_version(conn) == 9
+    assert (_shape(conn), _tables(conn), _served(conn)) == (shape, rows, served)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    add_revision(conn, "/d/a.md", "the release before changes the store meanwhile")
+    assert m.migrate(conn, backup_dir=tmp_path / "backups")["applied"] == [10]
+    assert_current_chunks(conn)
 
 
 def test_a_way_back_refuses_a_store_at_another_version(kb_conn):

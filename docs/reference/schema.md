@@ -26,6 +26,10 @@ erDiagram
         TEXT observed_at
     }
 
+    current_chunks {
+        INTEGER chunk_id PK
+    }
+
     chunk_occurrences {
         INTEGER id PK
         INTEGER chunk_id FK
@@ -160,6 +164,7 @@ erDiagram
 
     chunks ||--|{ chunk_occurrences : "held by"
     documents ||--|{ chunk_occurrences : "source_uri"
+    chunks ||--o| current_chunks : "is current"
     chunk_occurrences }o--o{ document_sessions : "source_uri"
     papers ||--o{ paper_paths : "has paths"
     papers ||--o{ relationships : "source"
@@ -336,6 +341,24 @@ gives the SQL that goes back to v7.
 
 ---
 
+### current_chunks
+
+Schema v10 (#900). The chunks that the current revision of at least one document holds: those of the view `passages`, as a
+table. Both legs of a search without a filter read it.
+
+| Column     | Type    | Constraints | Description |
+| ---------- | ------- | ----------- | ----------- |
+| `chunk_id` | INTEGER | PRIMARY KEY | `chunks.id` |
+
+**Triggers** alone write it, after an insert, an update and a deletion in `chunk_occurrences`
+(`current_chunks_chunk_occurrences_ai`, `_au`, `_ad`) and in `documents` (`current_chunks_documents_ai`, `_au`, `_ad`). They
+run in the plain `sqlite3` shell too. Never use `REPLACE` on those two tables: SQLite fires no trigger for the row that it
+takes away.
+
+**Migration:** `migrate.add_v10_current_chunks()` fills it from the two tables. The README has the way back.
+
+---
+
 ### chunk_occurrences
 
 Schema v7 (#611), with the revision of v8 (#677). One row per (document, revision, chunk): which documents hold a passage,
@@ -443,7 +466,7 @@ they index. A connection without the function, such as the `sqlite3` shell, cann
 | `embedding` | float[N] | Vector embedding (N = configured `embed_dim`, default 1024) |
 | `chunk_id`  | INTEGER  | Auxiliary column linking to `chunks.id`                     |
 
-Each row's `rowid` equals its `chunk_id`: a filtered vector search restricts the KNN with `rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE …)`, which relies on it.
+Each row's `rowid` equals its `chunk_id`: a filtered vector search restricts the KNN with `rowid IN (SELECT chunk_id FROM chunk_occurrences WHERE …)`, and one without a filter with `rowid IN (SELECT chunk_id FROM current_chunks)`, which rely on it.
 
 Dimension is read from `config.embed_dim` at schema creation time. A re-embed creates a new space table rather than recreating this one.
 

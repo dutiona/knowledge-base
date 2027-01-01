@@ -42,6 +42,7 @@ __all__ = [
     "add_v7_chunk_occurrences",
     "add_v8_revisions",
     "add_v9_search_names",
+    "add_v10_current_chunks",
     "backup_database",
     "get_schema_version",
     "migrate",
@@ -54,7 +55,7 @@ __all__ = [
 
 #: The schema version this build targets. A fresh DB is stamped with this; the
 #: read path validates against it.
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 #: The source types a stored passage can have.
 SOURCE_TYPE_CHECK = "CHECK(source_type IN ('pdf', 'markdown', 'code', 'web', 'note', 'figure'))"
@@ -291,6 +292,53 @@ def add_v9_search_names(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
 
 
+def add_v10_current_chunks(conn: sqlite3.Connection) -> None:
+    """v10 (#900): the chunks that a current revision holds, so that a search need not work them out; commits nothing.
+
+    Triggers alone write the table, after every change of the two tables it follows from. They look at what those hold
+    then, so a statement of several rows ends right whatever the order. ``REPLACE`` is the one way past them: SQLite
+    fires no trigger for the row that it takes away.
+    """
+
+    def held(chunk: str) -> str:
+        return (
+            "EXISTS (SELECT 1 FROM chunk_occurrences o JOIN documents d"  # noqa: S608  # our own SQL, here and below
+            f" ON d.source_uri = o.source_uri AND d.head = o.revision WHERE o.chunk_id = {chunk})"
+        )
+
+    def head_of(row: str) -> str:
+        return f"SELECT chunk_id FROM chunk_occurrences WHERE source_uri = {row}.source_uri AND revision = {row}.head"  # noqa: S608
+
+    # No INSERT OR IGNORE: inside a trigger, the conflict clause of the statement that fired it counts instead.
+    new = "NOT EXISTS (SELECT 1 FROM current_chunks c WHERE c.chunk_id = {})"
+    steps = {
+        "chunk_occurrences": (
+            f"DELETE FROM current_chunks WHERE chunk_id = OLD.chunk_id AND NOT {held('OLD.chunk_id')};",  # noqa: S608
+            f"INSERT INTO current_chunks SELECT NEW.chunk_id WHERE {held('NEW.chunk_id')}"
+            f" AND {new.format('NEW.chunk_id')};",
+            "chunk_id, source_uri, revision",
+        ),
+        "documents": (
+            f"DELETE FROM current_chunks WHERE chunk_id IN ({head_of('OLD')})"  # noqa: S608
+            f" AND NOT {held('current_chunks.chunk_id')};",
+            f"INSERT INTO current_chunks {head_of('NEW')} AND {new.format('chunk_occurrences.chunk_id')};",
+            "source_uri, head",
+        ),
+    }
+    conn.execute("CREATE TABLE current_chunks (chunk_id INTEGER PRIMARY KEY)")
+    conn.execute(
+        "INSERT INTO current_chunks SELECT DISTINCT o.chunk_id FROM chunk_occurrences o"
+        " JOIN documents d ON d.source_uri = o.source_uri AND d.head = o.revision"
+    )
+    for table, (leave, enter, columns) in steps.items():
+        for name, event, body in (
+            ("ai", "INSERT", enter),
+            ("ad", "DELETE", leave),
+            ("au", f"UPDATE OF {columns}", f"{leave} {enter}"),
+        ):
+            conn.execute(f"CREATE TRIGGER current_chunks_{table}_{name} AFTER {event} ON {table} BEGIN {body} END")
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: add_v2_space_columns,
     3: add_v3_embed_refusals,
@@ -300,6 +348,7 @@ _MIGRATIONS: dict[int, Migration] = {
     7: add_v7_chunk_occurrences,
     8: add_v8_revisions,
     9: add_v9_search_names,
+    10: add_v10_current_chunks,
 }
 
 
