@@ -3,7 +3,10 @@ over the repository's fake transport, order, failover, recovery and the one-URL 
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import struct
 
 import httpx
 import pytest
@@ -301,7 +304,7 @@ def test_an_input_rejection_ends_the_call_at_that_url(pair, code):
 
 
 def test_a_trial_answered_with_an_input_rejection_leaves_the_url_up(pair):
-    answers = iter([httpx.Response(503), httpx.Response(400), httpx.Response(400)])
+    answers = iter([httpx.Response(503), *(httpx.Response(400) for _ in range(4))])  # a 400 is asked again as text
     pair.handlers[PRIMARY] = lambda r: next(answers)
     provider = _provider()
     assert _embed(provider) == B
@@ -309,7 +312,7 @@ def test_a_trial_answered_with_an_input_rejection_leaves_the_url_up(pair):
     for _ in range(2):  # the trial's 400 is an answer: the URL leads again and is asked first
         with pytest.raises(httpx.HTTPStatusError):
             _embed(provider)
-    assert _hosts(pair) == [PRIMARY, BACKUP, PRIMARY, PRIMARY]
+    assert _hosts(pair) == [PRIMARY, BACKUP, *[PRIMARY] * 4]
 
 
 def test_a_zero_norm_answer_is_an_answer(pair):
@@ -779,3 +782,70 @@ def test_the_failure_is_recorded_before_the_turn_is_released(pair, monkeypatch):
     monkeypatch.setattr(turns, "turn", watched)  # the queue is process-wide: undone at teardown
     assert _embed(provider) == B
     assert seen == [True]
+
+
+# --- the vector in base64 (#899) ---
+
+#: Numbers that float32 rounds, so the two forms agree only when both are read as what the server computed.
+SERVED = struct.unpack("<4f", struct.pack("<4f", 0.1, -0.7, 1 / 3, 2e-9))
+
+
+def _in_base64(request: httpx.Request) -> httpx.Response:
+    raw = base64.b64encode(struct.pack("<4f", *SERVED)).decode()
+    return httpx.Response(200, json={"data": [{"index": 0, "embedding": raw}]})
+
+
+def _forms(recorder, host: str = PRIMARY) -> list[str | None]:
+    """The ``encoding_format`` of each request that *host* received."""
+    return [json.loads(r.content).get("encoding_format") for r in recorder if r.url.host == host]
+
+
+def _only_numbers(code: int = 400, vector: list[float] = A):
+    """A server that refuses ``encoding_format`` with *code*."""
+    return lambda r: httpx.Response(code) if "encoding_format" in json.loads(r.content) else _vectors(vector)
+
+
+def _single():
+    from knowledge_base.embeddings import OpenAICompatProvider
+
+    return OpenAICompatProvider(f"https://{PRIMARY}")
+
+
+def test_the_vector_is_asked_in_base64_and_is_the_same(pair):
+    pair.handlers[PRIMARY] = lambda r: _vectors(list(SERVED))
+    as_numbers = _embed(_single())
+    pair.handlers[PRIMARY] = _in_base64
+    assert _embed(_single()) == as_numbers
+    assert _forms(pair) == ["base64", "base64"], "a server that ignores the field and answers numbers is served too"
+
+
+@pytest.mark.parametrize("code", [400, 422])
+def test_a_server_that_refuses_the_form_is_asked_for_numbers_from_then_on(pair, code):
+    pair.handlers[PRIMARY] = _only_numbers(code)
+    provider = _single()
+    assert [_embed(provider), _embed(provider)] == [A, A]
+    assert _forms(pair) == ["base64", None, None]
+
+
+def test_an_input_refused_in_both_forms_is_no_refusal_of_the_form(pair):
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(400)
+    provider = _single()
+    for _ in range(2):
+        with pytest.raises(httpx.HTTPStatusError):
+            _embed(provider)
+    assert _forms(pair) == ["base64", None] * 2
+
+
+def test_each_url_is_asked_in_the_form_it_takes(pair):
+    pair.handlers[PRIMARY] = _only_numbers()
+    provider = _provider()
+    assert _embed(provider) == A
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(503)
+    assert _embed(provider) == B
+    assert _forms(pair) == ["base64", None, None] and _forms(pair, BACKUP) == ["base64"]
+
+
+@pytest.mark.parametrize("raw", ["no base64!", base64.b64encode(b"12345").decode(), ""])
+def test_an_unreadable_base64_vector_fails_over(pair, raw):
+    pair.handlers[PRIMARY] = lambda r: httpx.Response(200, json={"data": [{"index": 0, "embedding": raw}]})
+    assert _embed(_provider()) == B and _hosts(pair) == [PRIMARY, BACKUP]

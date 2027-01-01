@@ -8,10 +8,12 @@ Ollama URL auto-detection below serves only the LLM and vision defaults.
 
 from __future__ import annotations
 
+import base64
 import enum
 import logging
 import math
 import os
+import struct
 import subprocess
 import threading
 import time
@@ -562,6 +564,18 @@ def _rank(exc: Exception) -> int | None:
     return None
 
 
+def _numbers(embedding: object) -> list[float]:
+    """An answer's vector as numbers: the list it is, or the little-endian float32 that its base64 holds (#899)."""
+    if isinstance(embedding, list):
+        return embedding
+    if not isinstance(embedding, str):
+        raise ValueError("the embedder's answer is not a list of indexed embeddings")
+    raw = base64.b64decode(embedding, validate=True)
+    if not raw or len(raw) % 4:
+        raise ValueError("the embedder's base64 vector is not a whole number of float32")
+    return list(struct.unpack(f"<{len(raw) // 4}f", raw))
+
+
 #: One turn queue per endpoint: every provider of an embedder shares it, whatever else its configuration says.
 _TURNS: dict[str, _Turns] = {}
 
@@ -611,6 +625,8 @@ class OpenAICompatProvider:
         self._allow_loopback = allow_loopback
         self._max_input_tokens = max_input_tokens
         self._batch_size = batch_size
+        #: The URLs that refused ``encoding_format``: asked for plain numbers from then on.
+        self._as_numbers: set[int] = set()
         # FastMCP runs every sync tool in a thread pool, so concurrent tool calls would each put a request in flight.
         self._turns = tuple(_TURNS.setdefault(url, _Turns()) for url in self._urls)
         # Kept alive for the per-input counts and the embedding requests: one input per request (#614) would
@@ -825,21 +841,27 @@ class OpenAICompatProvider:
         body: dict = {"model": model, "input": texts}
         if dimensions is not None:
             body["dimensions"] = dimensions
-        resp = self._http.post(f"{self._urls[i]}/v1/embeddings", headers=headers, json=body)
+        url = f"{self._urls[i]}/v1/embeddings"
+        # In base64 a vector is a quarter of its size as text, which spares a far embedder's answer a round trip (#899).
+        asked = {} if i in self._as_numbers else {"encoding_format": "base64"}
+        resp = self._http.post(url, headers=headers, json=body | asked)
+        if asked and resp.status_code in (400, 422):  # the form refused, or the input: the same without the form tells
+            resp = self._http.post(url, headers=headers, json=body)
+            if resp.is_success:
+                self._as_numbers.add(i)
         resp.raise_for_status()
         data = resp.json()["data"]
         # An answer is usable only with exactly one result per input, indexed 0..n-1, each a list of numbers: a short,
         # duplicated or extra list, or a body of another shape, fails inside the call (and so fails over) instead of
         # later, where the vectors are zipped to the inputs.
         if not isinstance(data, list) or not all(
-            isinstance(item, dict) and type(item.get("index")) is int and isinstance(item.get("embedding"), list)
-            for item in data
+            isinstance(item, dict) and type(item.get("index")) is int and "embedding" in item for item in data
         ):
             raise ValueError("the embedder's answer is not a list of indexed embeddings")
         data.sort(key=lambda x: x["index"])
         if [item["index"] for item in data] != list(range(len(texts))):
             raise ValueError(f"Expected {len(texts)} results indexed 0..{len(texts) - 1}, got {len(data)}")
-        return [item["embedding"] for item in data]
+        return [_numbers(item["embedding"]) for item in data]
 
 
 class ONNXProvider:
