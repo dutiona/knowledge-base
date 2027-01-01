@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from .keywords import build_fts_query
 from .search_names import listed
+from .utils import deadline_left
 
 __all__ = ["telling"]
 
@@ -33,7 +34,7 @@ class _Counts:
 #: By store file, not by connection: the server's threads, and their connections, come and go between two searches.
 _remembered: dict[str, _Counts] = {}
 
-#: Past this many words a store's counts are made anew, so that they cannot grow for ever.
+#: Past this many words a store's counts are forgotten, so that they cannot grow for ever.
 _MOST_WORDS = 50_000
 
 
@@ -74,14 +75,17 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
         (file,) = conn.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()
         mark = _mark(conn)
         counts = _remembered.get(file)
-        if counts is None or counts.mark != mark or len(counts.held) > _MOST_WORDS:
+        if counts is None or counts.mark != mark:
             counts = _Counts(mark, conn.execute("SELECT count(*) FROM chunks_fts_docsize").fetchone()[0])
         for word in words:
             if word not in counts.held:
+                deadline_left()  # a short statement ends before SQLite's own look at the time
                 counts.held[word] = _count(conn, word)
     finally:
         if ours:
             conn.rollback()
-    if ours and file:
+    if ours and file and len(counts.held) <= _MOST_WORDS:
         _remembered[file] = counts
+    else:
+        _remembered.pop(file, None)
     return [word for word in words if 0 < 2 * counts.held[word] < counts.texts] or words

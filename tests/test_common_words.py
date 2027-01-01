@@ -217,10 +217,25 @@ def test_two_stores_do_not_share_their_counts(kb_conn, tmp_path):
 def test_no_more_words_are_remembered_than_the_limit(kb_conn, monkeypatch):
     monkeypatch.setattr(common_words, "_MOST_WORDS", 3)
     _hold(kb_conn, "the opening", "the closing", "an erosion")
-    for word in "abcdefgh":
-        telling(kb_conn, [word, "erosion"])
-    (kept,) = common_words._remembered.values()
-    assert len(kept.held) <= 5
+    for words in (["a", "erosion"], ["b", "erosion"], ["a", "b", "c", "d"], ["a"]):
+        telling(kb_conn, words)
+        assert all(len(kept.held) <= 3 for kept in common_words._remembered.values())
+
+
+def test_the_deadline_ends_the_counting_between_two_words(kb_conn, monkeypatch):
+    """One short count ends before SQLite looks at the time, so a long query's many would go on past it."""
+    _hold(kb_conn, "the opening", "the closing", "an erosion")
+    counted = []
+
+    def _slow(_conn: sqlite3.Connection, word: str) -> int:
+        counted.append(word)
+        threading.Event().wait(0.05)
+        return 1
+
+    monkeypatch.setattr(common_words, "_count", _slow)
+    with pytest.raises(KeywordSearchExpired), egress_deadline(0.12):
+        search(kb_conn, " ".join(f"word{i}" for i in range(20)), mode="fts")
+    assert 0 < len(counted) < 6 and not kb_conn.in_transaction
 
 
 def test_the_deadline_ends_the_counting(kb_conn, monkeypatch):

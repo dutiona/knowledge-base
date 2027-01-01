@@ -261,8 +261,9 @@ containers sharing the database's volume included, never across hosts or on a ne
 **Upgrading to schema v10** (#900, the table of the current passages): stop the unit and run
 `knowledge-base-ingest migrate` once; it backs the database up first, adds the table `current_chunks`, the passages that a
 document's current revision holds, and six triggers that keep it. A search without a filter reads it instead of working the
-passages out each time. Until then the server exits 78 naming that command. No search returns anything else, and no
-passage, chunk id or vector changes.
+passages out each time. Until then the server exits 78 naming that command. The table changes no result, and no passage,
+chunk id or vector changes. The same release leaves the [commonest words](docs/usage/searching.md#common-words) out of the
+keyword search, so a text that shares only such words with the query is no keyword hit any more.
 
 A build on schema v9 refuses the store from then on. To roll back, stop the unit, run this on the database with
 `sqlite3 -bail <knowledge.db>`, then start the previous build on the same file. Nothing that was ingested meanwhile is lost.

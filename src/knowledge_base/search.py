@@ -196,7 +196,7 @@ def _deadline_passed() -> bool:
 
 @contextmanager
 def _until_deadline(conn: sqlite3.Connection) -> Iterator[None]:
-    """End the block's statement once the enclosing deadline passes; outside one, nothing changes (#675)."""
+    """End the block, and a statement in it, once the enclosing deadline passes; outside one, nothing changes (#675)."""
     try:
         left = deadline_left()
     except DeadlineExceeded as e:
@@ -207,6 +207,8 @@ def _until_deadline(conn: sqlite3.Connection) -> Iterator[None]:
     conn.set_progress_handler(_deadline_passed, 1000)
     try:
         yield
+    except DeadlineExceeded as e:
+        raise KeywordSearchExpired from e
     except sqlite3.OperationalError as e:
         if e.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
             raise

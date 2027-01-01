@@ -1104,6 +1104,28 @@ def test_no_writer_replaces_a_row_of_the_two_tables():
 
 # --- search serves the head, and history on request --------------------------------
 
+
+@pytest.mark.usefixtures("query_vector")
+def test_the_table_gives_each_leg_the_list_that_the_documents_give(store):
+    """Naming every chunk in ``among`` filters nothing out, and has the current ones worked out from the documents."""
+    texts = [f"{n} opening {'of the mask ' * (n % 5)}" for n in range(12)]
+    for n, text in enumerate(texts):
+        ingest_text(store, text, source_uri=f"content:///{n}.md", source_type="markdown")
+    add_revision(store, "content:///1.md", texts[2], "a later opening")  # shared, and its first text superseded
+    add_revision(store, "content:///3.md", "another later opening")
+    rename_document(store, "content:///4.md", "content:///5.md")  # two become one, the one's text history
+    rename_document(store, "content:///6.md", "content:///moved.md")
+    store.commit()
+    everything = [r[0] for r in store.execute("SELECT id FROM chunks")]
+    for query in ("opening", "later opening mask", "7 opening"):
+        table, worked_out = SearchTrace(), SearchTrace()
+        search(store, query, trace=table)
+        search(store, query, trace=worked_out, among=everything)
+        assert table.fts and table.vec
+        assert (table.fts, table.vec) == (worked_out.fts, worked_out.vec)
+        assert len(table.vec) < len(everything)
+
+
 CONDITIONS: list[dict] = [
     {"source_type": "web"},
     {"chunk_strategy": "mechanical"},
