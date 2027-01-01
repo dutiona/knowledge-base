@@ -29,8 +29,10 @@ class Embedder:
 
     def __init__(self, idle: float = IDLE) -> None:
         self.requests: list[tuple[str, int, str | None]] = []  # method and path, client port, Authorization
+        self.forms: list[str | None] = []  # the form each embedding asked for
         self.silent = False  # takes a request and never answers it
         self.drips = False  # answers a header byte by byte, without an end
+        self.refuses_base64 = False  # answers 400 to a request that asks for it
         self.breaks = 0  # so many of the next embeddings end in a reset, unanswered
         self._ended = threading.Event()
         outer = self
@@ -48,7 +50,12 @@ class Embedder:
 
             def do_POST(self) -> None:
                 self._note()
-                texts = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                texts = body["input"]
+                outer.forms.append(body.get("encoding_format"))
+                if outer.refuses_base64 and "encoding_format" in body:
+                    self._answer(400, b"")
+                    return
                 if outer.breaks:
                     outer.breaks -= 1
                     self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -140,6 +147,12 @@ def _until(condition: Callable[[], object]) -> None:
         time.sleep(0.005)
 
 
+def _opened(provider: OpenAICompatProvider) -> None:
+    """Wait until the warm-up's connection is open and free: a search during its ``HEAD`` would open another."""
+    pool = provider._http._transport._pool  # type: ignore[attr-defined]
+    _until(lambda: [c for c in pool.connections if c.is_idle()] == list(pool.connections) != [])
+
+
 def _threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name.startswith("embedder-warm")]
 
@@ -151,9 +164,10 @@ def test_a_search_after_a_silence_finds_the_connection_open(start, warm):
     embedder = start()
     provider = _provider(embedder)
     warm(provider)
-    _until(lambda: embedder.requests)
+    _opened(provider)
     _embed(provider)
     time.sleep(3 * IDLE)
+    _opened(provider)
     _embed(provider)
     assert {asked for asked, _, _ in embedder.requests} == {"HEAD /health", "POST /v1/embeddings"}
     assert len({port for _, port, _ in embedder.requests}) == 1
@@ -181,7 +195,7 @@ def test_the_head_carries_no_key(start, warm):
     embedder = start()
     provider = _provider(embedder, api_key="sk-test-only")
     warm(provider)
-    _until(lambda: embedder.requests)
+    _opened(provider)
     _embed(provider)
     keys = {asked: key for asked, _, key in embedder.requests}
     assert keys == {"HEAD /health": None, "POST /v1/embeddings": "Bearer sk-test-only"}
@@ -210,6 +224,7 @@ def test_a_url_that_gives_no_answer_ends_no_warm_up(start, warm, monkeypatch, fa
     setattr(embedder, fault, False)
     asked = len(embedder.requests)
     _until(lambda: len(embedder.requests) >= asked + 2)
+    _opened(provider)
     _embed(provider)
     assert embedder.ports("POST")[0] == embedder.ports("HEAD")[-1]
 
@@ -247,6 +262,15 @@ def test_a_request_whose_connection_breaks_is_sent_once_more(start):
     _embed(provider)
     ports = embedder.ports("POST")
     assert len(ports) == 3 and ports[0] == ports[1] != ports[2]
+
+
+def test_a_request_without_the_form_that_breaks_is_sent_once_more_as_it_was(start):
+    embedder = start()
+    embedder.refuses_base64, embedder.breaks = True, 1
+    provider = _provider(embedder)
+    _embed(provider)
+    _embed(provider)
+    assert embedder.forms == ["base64", None, None, None]
 
 
 def test_a_connection_that_breaks_twice_is_the_call_s_error(start):
