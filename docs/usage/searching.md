@@ -57,11 +57,11 @@ the list; it uses the new one from its first search after the next start. `list`
 A word that half or more of the stored texts hold, superseded ones included, is left out of the keyword search: BM25 gives it
 next to no weight, and scoring every text that holds `the` or `in` took most of the search's time. So a text that shares only
 such words with the query is no keyword hit. There is no list of them: the keyword index counts each word as the query has
-it. In a small store an ordinary word can be one. When no other word of the query is in any text, all its words are searched.
+it. In a small store an ordinary word can be one. When each word of the query is common, or in no text, all of them are
+searched.
 
 The server counts a word at its first search and remembers the count. It counts again after any change of the stored texts: an
-ingest, a deletion, a redaction, or another list of names. A search does not change them, nor does the vector search know of
-any of this.
+ingest, a deletion, a redaction, or another list of names. The vector search takes the query whole.
 
 ## Vec-Only Mode
 

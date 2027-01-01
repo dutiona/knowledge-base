@@ -77,6 +77,9 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
         counts = _remembered.get(file)
         if counts is None or counts.mark != mark:
             counts = _Counts(mark, conn.execute("SELECT count(*) FROM chunks_fts_docsize").fetchone()[0])
+        if len(counts.held) + len(words) > _MOST_WORDS:  # before the counting, which the deadline may end
+            _remembered.pop(file, None)
+            counts = _Counts(mark, counts.texts)
         for word in words:
             if word not in counts.held:
                 deadline_left()  # a short statement ends before SQLite's own look at the time
@@ -86,6 +89,4 @@ def telling(conn: sqlite3.Connection, words: list[str]) -> list[str]:
             conn.rollback()
     if ours and file and len(counts.held) <= _MOST_WORDS:
         _remembered[file] = counts
-    else:
-        _remembered.pop(file, None)
     return [word for word in words if 0 < 2 * counts.held[word] < counts.texts] or words

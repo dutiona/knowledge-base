@@ -16,7 +16,7 @@ from knowledge_base.exceptions import KnowledgeBaseError
 from knowledge_base.indexer import main
 from knowledge_base.ingest import _insert_chunk
 from knowledge_base.utils import content_hash, serialize_f32
-from tests.conftest import StubEmbedder, add_chunk, add_revision, roll_back_v8
+from tests.conftest import StubEmbedder, add_chunk, add_revision, assert_current_chunks, roll_back_v8
 from tests.declared_env import TEST_EMBED_DIM, TEST_EMBED_MODEL
 
 SECRET = "ghp_" + "Zq7Xw3Rt9Lp2Vb6Nm4Kc8Hd1Fs5Gj0Ay"  # an example shape, built here and nowhere committed as one
@@ -144,7 +144,12 @@ def _raw_chunk(conn, content: str, *, uri: str = "/d/doc.md", metadata: str = "{
 def _run(db: Path, *argv: str) -> int:
     with pytest.raises(SystemExit) as done:
         main(["--db", str(db), *argv])
-    return int(done.value.code or 0)
+    if code := int(done.value.code or 0):
+        return code
+    conn = _open(db)
+    assert_current_chunks(conn)  # a merge moves a duplicate's rows, in every revision, to the survivor (#900)
+    conn.close()
+    return code
 
 
 def _seed_dirty(conn) -> dict[str, int]:

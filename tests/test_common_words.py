@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from knowledge_base import common_words, search_names
+from knowledge_base import common_words, search_names, utils
 from knowledge_base.common_words import telling
 from knowledge_base.db import get_connection, init_schema
 from knowledge_base.ingest import ingest_text, remove_document
 from knowledge_base.keywords import query_words
 from knowledge_base.search import KeywordSearchExpired, SearchTrace, search
-from knowledge_base.utils import egress_deadline
+from knowledge_base.utils import DeadlineExceeded, egress_deadline
 from tests.conftest import add_chunk
 
 
@@ -214,6 +214,39 @@ def test_two_stores_do_not_share_their_counts(kb_conn, tmp_path):
     other.close()
 
 
+def _each_count_takes_a_second(monkeypatch) -> list[str]:
+    """Put a clock of the test's own under the deadline; returns the words counted."""
+    now, counted = [1000.0], []
+
+    def _slow(_conn: sqlite3.Connection, word: str) -> int:
+        counted.append(word)
+        now[0] += 1
+        return 1
+
+    monkeypatch.setattr(utils, "monotonic", lambda: now[0])
+    monkeypatch.setattr(common_words, "_count", _slow)
+    return counted
+
+
+def test_an_interrupted_count_leaves_no_more_words_than_the_limit(kb_conn, monkeypatch):
+    _hold(kb_conn, "the opening", "the closing", "an erosion")
+    telling(kb_conn, ["the", "erosion"])
+    monkeypatch.setattr(common_words, "_MOST_WORDS", 3)
+    _each_count_takes_a_second(monkeypatch)
+    with pytest.raises(DeadlineExceeded), egress_deadline(2.5):
+        telling(kb_conn, ["a", "b", "c", "d", "e"])
+    assert all(len(kept.held) <= 3 for kept in common_words._remembered.values())
+
+
+def test_a_search_inside_a_transaction_leaves_what_is_remembered(kb_conn):
+    _hold(kb_conn, "the opening", "the closing", "an erosion")
+    telling(kb_conn, ["the", "opening"])
+    add_chunk(kb_conn, "the third", source_uri="/d/x.md")
+    telling(kb_conn, ["the", "opening"])
+    kb_conn.rollback()
+    assert _counted(kb_conn, "the opening") == []
+
+
 def test_no_more_words_are_remembered_than_the_limit(kb_conn, monkeypatch):
     monkeypatch.setattr(common_words, "_MOST_WORDS", 3)
     _hold(kb_conn, "the opening", "the closing", "an erosion")
@@ -225,17 +258,10 @@ def test_no_more_words_are_remembered_than_the_limit(kb_conn, monkeypatch):
 def test_the_deadline_ends_the_counting_between_two_words(kb_conn, monkeypatch):
     """One short count ends before SQLite looks at the time, so a long query's many would go on past it."""
     _hold(kb_conn, "the opening", "the closing", "an erosion")
-    counted = []
-
-    def _slow(_conn: sqlite3.Connection, word: str) -> int:
-        counted.append(word)
-        threading.Event().wait(0.05)
-        return 1
-
-    monkeypatch.setattr(common_words, "_count", _slow)
-    with pytest.raises(KeywordSearchExpired), egress_deadline(0.12):
+    counted = _each_count_takes_a_second(monkeypatch)
+    with pytest.raises(KeywordSearchExpired), egress_deadline(2.5):
         search(kb_conn, " ".join(f"word{i}" for i in range(20)), mode="fts")
-    assert 0 < len(counted) < 6 and not kb_conn.in_transaction
+    assert counted == ["word0", "word1", "word2"] and not kb_conn.in_transaction
 
 
 def test_the_deadline_ends_the_counting(kb_conn, monkeypatch):

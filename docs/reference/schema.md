@@ -344,7 +344,7 @@ gives the SQL that goes back to v7.
 ### current_chunks
 
 Schema v10 (#900). The chunks that the current revision of at least one document holds: those of the view `passages`, as a
-table. Both legs of a search without a filter read it.
+table. Both legs of a search read it, unless the search has a filter or asks for the history.
 
 | Column     | Type    | Constraints | Description |
 | ---------- | ------- | ----------- | ----------- |
